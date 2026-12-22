@@ -314,7 +314,7 @@ node web/scripts/phone-rules.test.mjs --list    # 列出现在每一处：规则
 
 ### 每日 UI 巡检
 
-`scripts/daily_ui_patrol.py` 复用上面这套自托管网页和演示数据（服务的起停是 `web_shots.py` 的 `selfhost`），另加一张长选项问题卡、给长专项补到 40 个话题，把 9 个重度场景按电脑 1440×900、手机 390×844 和 375×844、深浅色各量一遍，写成群日报读的脱敏 JSON（规则见[每日 UI 巡检](operations.md#每日-ui-巡检)）。它是每天的巡检，不是合入前必过的检查：查到问题退出码照样是 0，起不来才是 1。改了它的场景或检查，先本地跑一次看结果和截图：
+`scripts/daily_ui_patrol.py` 复用上面这套自托管网页和演示数据（服务的起停是 `web_shots.py` 的 `selfhost`），另加长选项问题卡、40 话题长专项、核心主线断档、跨专项征询、窄屏插件表单与待办徽标夹具，把 15 个高频场景按电脑 1440×900、手机 390×844 和 375×844、深浅色共 90 格各量一遍，写成群日报读的脱敏 JSON，并自动调用 `scripts/ui_taste_distill.py` 产出品味日炼候选（规则见[每日 UI 巡检](operations.md#每日-ui-巡检)）。它是每天的巡检，不是合入前必过的检查：查到问题退出码照样是 0，起不来才是 1。改了它的场景或检查，先本地跑一次看结果和截图：
 
 ```bash
 /absolute/venv/bin/python -B scripts/daily_ui_patrol.py --build /absolute/covey-web --out /absolute/patrol.json --shots /absolute/shots

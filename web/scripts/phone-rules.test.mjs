@@ -39,6 +39,7 @@ export const RULES = {
   'raw-hex': '新进层样式表（非 legacy、非 cv/tokens.css）不写裸十六进制色值（#xxx），颜色只在 cv/tokens.css 定义令牌并用 var(--…) 读',
   'column-align': '手机上竖过来的 flex 行要在竖过来的那条规则里自己定横向对齐：更早的 align-items:center、text-align:center（多半是它横排时的旧写法）会让整块内容居中、长行顶出屏幕；<button> 竖过来还要写 text-align，不然字跟着按钮默认居中',
   'hover-reveal': '触屏上可命中的控件不得裸写 :hover 显隐（须把悬停隐藏收进 @media (hover: hover) 并在 @media (hover: none)/.cv.m 默认可见）',
+  'italic-ui': '界面样式不写未豁免的 font-style: italic（仅预览标签 .wt-tab.is-preview .wt-lbl 合法），且非正文 UI 的 <em className="..."> 必须有同页可达的 font-style: normal 样式',
 };
 
 const ALLOWED_WIDTHS = { max: new Set([767, 767.98, 1023, 1023.98]), min: new Set([768, 1024]) };
@@ -374,10 +375,76 @@ export function actionFindings(text, name = 'cv/actions.ts') {
   return out;
 }
 
+const ITALIC_SKIP_FILES = new Set(['cv/Md.tsx', 'cv/RichText.tsx', 'cv/ImChatApp.tsx', 'cv/ImCardView.tsx']);
+
+/** 界面斜体品味检查（italic-ui）：
+ *  1) 样式表除唯一合法的预览工作标签（.wt-tab.is-preview .wt-lbl）外，禁止显式声明 font-style: italic / oblique；
+ *  2) 非正文/编辑器/IM 富文本 TSX 中的 <em className="..."> 必须在样式表里有同文件可达的 font-style: normal 规则，
+ *     防止像 .a-badge 被锁死在 .a-side 或漏写 font-style: normal 时退回浏览器默认斜体。 */
+export function italicUiFindings(cssFiles, codeFiles) {
+  const out = [];
+  const normalEntries = [];
+  for (const [name, css] of cssFiles) {
+    const root = postcss.parse(css, { from: name });
+    (LEGACY_FILES.has(name) ? wrapLegacy(root, postcss.AtRule, name) : root).walkRules((rule) => {
+      if (inKeyframes(rule)) return;
+      const d = declsOf(rule);
+      const fsVal = (d['font-style'] || '').toLowerCase();
+      if (!fsVal) return;
+      for (const sel of fullSelectors(rule)) {
+        const cleanSel = sel.trim();
+        if (/^(italic|oblique)\b/u.test(fsVal)) {
+          if (!/\.wt-tab\.is-preview\s+\.wt-lbl\b/u.test(cleanSel)) {
+            out.push(finding('italic-ui', name, rule, `${cleanSel} { font-style: ${d['font-style']} }`));
+          }
+          continue;
+        }
+        if (!/^normal\b/u.test(fsVal)) continue;
+        const last = lastCompound(cleanSel);
+        if (!last) continue;
+        const stripped = last.replace(/:(is|not|has|where)\([^()]*\)/gu, '');
+        const tag = (/^([a-z][a-z0-9-]*)/iu.exec(stripped) || [])[1]?.toLowerCase() || '';
+        const classes = [...stripped.matchAll(/\.([\w-]+)/gu)].map((x) => x[1]).filter((c) => c !== 'cv' && c !== 'm');
+        if (classes.length === 0 && tag !== 'em') continue;
+        const outer = [...cleanSel.slice(0, cleanSel.length - last.length).matchAll(/\.([\w-]+)/gu)]
+          .map((x) => x[1]).filter((c) => !OUTER_ROOTS.has(c));
+        normalEntries.push({ tag, classes, outer });
+      }
+    });
+  }
+  const lists = classLists(codeFiles);
+  const inFile = new Map();
+  for (const el of lists) inFile.set(el.file, new Set([...(inFile.get(el.file) || []), ...el.classes]));
+  for (const el of lists) {
+    if (el.tag !== 'em' || ITALIC_SKIP_FILES.has(el.file)) continue;
+    const seen = inFile.get(el.file) || new Set();
+    const ok = normalEntries.some((e) => {
+      if (e.tag && e.tag !== 'em') return false;
+      if (e.classes.length === 0 && e.tag === 'em') return e.outer.length === 0 || e.outer.every((c) => seen.has(c));
+      return e.classes.every((c) => el.classes.has(c)) && e.outer.every((c) => seen.has(c));
+    });
+    if (!ok) {
+      out.push({
+        rule: 'italic-ui',
+        file: el.file,
+        line: el.line,
+        what: `<em class="${[...el.classes].join(' ')}"> 缺少同页可达的 font-style: normal 规则`,
+      });
+    }
+  }
+  return out;
+}
+
 export function allFindings() {
   const { css, code } = sources();
   const actions = code.find(([name]) => name === 'cv/actions.ts');
-  return [...cssFindings(css), ...codeFindings(code), ...columnAlignFindings(css, code), ...actionFindings(actions ? actions[1] : '')];
+  return [
+    ...cssFindings(css),
+    ...codeFindings(code),
+    ...columnAlignFindings(css, code),
+    ...italicUiFindings(css, code),
+    ...actionFindings(actions ? actions[1] : ''),
+  ];
 }
 
 /** {规则: {文件: 处数}}，键都排好序，写进基线 */
@@ -581,6 +648,20 @@ test('actions.ts 双端对等：共用操作清单存在、覆盖话题/专项/�
     const src = fs.readFileSync(path.join(CV, rel), 'utf8');
     assert.match(src, /from\s+['"]\.\.?\/actions['"]/u, `${rel} 应从 cv/actions.ts 引入共用操作`);
   }
+});
+
+test('斜体品味：禁写未豁免 font-style: italic，且非正文 <em className> 须有同页可达的 font-style: normal', () => {
+  const okCss = [['cv/x.css', '@layer ui { .cv:not(.m) .wt-tab.is-preview .wt-lbl { font-style: italic; } .cv .ok-badge { font-style: normal; } }']];
+  const okCode = [['cv/Ok.tsx', '<div className="box"><em className="ok-badge">1</em></div>']];
+  assert.deepEqual(italicUiFindings(okCss, okCode), []);
+
+  const badCss = [['cv/x.css', '@layer ui { .cv .a-side .a-badge { font-style: normal; } .cv .weird { font-style: italic; } }']];
+  const badCode = [
+    ['cv/Settings.tsx', '<nav className="st-gnav"><em className="a-badge wait">1</em></nav>'],
+    ['cv/Md.tsx', '<div className="mdans"><em className="md-em">合法正文斜体</em></div>'],
+  ];
+  const hits = italicUiFindings(badCss, badCode);
+  assert.deepEqual(hits.map((h) => [h.file, h.rule]), [['cv/x.css', 'italic-ui'], ['cv/Settings.tsx', 'italic-ui']]);
 });
 
 test('棘轮：多了算新毛病，少了要收紧基线', () => {

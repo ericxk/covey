@@ -1,40 +1,47 @@
 #!/usr/bin/env python3
-"""每日 UI 巡检: open the web workbench's heaviest scenes in a headless Chromium at a computer's and two phones' sizes,
-light and dark, and write what is broken on them, cleaned, for the 群日报 to take in (covey/core/health_scan.py
-``ui_patrol``; docs/usage.md 群日报).
+"""每日 UI 巡检: open the web workbench's 15 key scenes in a headless Chromium at a computer's and two phones' sizes,
+light and dark (90 cells), write what is broken on them, cleaned, for the 群日报 to take in (covey/core/health_scan.py
+``ui_patrol``; docs/usage.md 群日报), and feed hard defects into UI 品味日炼 (scripts/ui_taste_distill.py).
 
     <python with Playwright> -B scripts/daily_ui_patrol.py --build /absolute/covey-web --state-dir "$STATE_DIR"
     <python with Playwright> -B scripts/daily_ui_patrol.py --build /absolute/covey-web --out /absolute/patrol.json --shots /absolute/shots
 
 Only the self-hosted page of ``--build`` (web/deploy/selfhost/build.sh's directory, or its dist-selfhost) started on
 127.0.0.1 with a throwaway database and made-up data (scripts/web_shots.py: its demo story, its stress fixtures, and
-here a question card of long options and forty topics in the long project): never a page logged in to Feishu or to the
-hosted app, and nothing of the state directory is pushed or read. The browser is Playwright's, or the one ./install
-found (core/browser_env.py), or ``--browser``. Each scene of SCENES at each of SIZES and THEMES is opened once, measured
-once it holds still and shot (``<scene>-<size>-<theme>.png``), and checked for (CHECKS):
+here a question card of long options, forty topics in the long project, stalled mainlines, cross-project ask and plugin
+forms): never a page logged in to Feishu or to the hosted app, and nothing of the state directory is pushed or read.
+The browser is Playwright's, or the one ./install found (core/browser_env.py), or ``--browser``. Each scene of SCENES
+at each of SIZES and THEMES is opened once, measured once it holds still and shot (``<scene>-<size>-<theme>.png``),
+and checked for (CHECKS):
 
+- ``page_error``: an uncaught error, a console error, a request to the page's own server that failed or answered 5xx;
 - ``overflow``: the page or a part of it scrolls sideways without being marked to, or sticks out of the screen
   (scripts/web_shots.py PROBE's 越界);
 - ``button_text``: a button's words stick out of it or are cut without an ellipsis;
-- ``long_list``: a list of LONG_LIST or more items of one kind laid out whole over more than two screens, with no
-  control near it to fold it (展开, 收起, 加载更多 …; not one in a navigation bar, tabs or a menu);
 - ``contrast``: dark only, words whose contrast with what is under them is below MIN_CONTRAST (MIN_LARGE for large words);
-  words over a picture, a gradient, something see-through as a whole or a colour it cannot read are not measured;
-- ``page_error``: an uncaught error, a console error, a request to the page's own server that failed or answered 5xx.
+- ``long_list``: a list of LONG_LIST or more items of one kind laid out whole over more than two screens, with no
+  control near it to fold it;
+- ``italic_ui``: non-code, non-prose UI text rendered with italic or oblique font-style (except preview work tabs);
+- ``bad_wrap``: dangling separators at line ends/starts, single-Hanzi split/orphan wraps, mid-word splits, or a narrow
+  phone heading squeezed into multiple lines beside a wide nowrap pill;
+- ``dup_or_crowd``: verbatim duplication between an expanded disclosure button and its first body line, overlapping or
+  edge-crowded positioned labels (e.g. timeline ``nowt`` vs ticks), or timeline topic lanes missing titles;
+- ``raw_model_id``: unformatted lowercase model slugs (e.g. ``gpt-6-astra``, ``gemini-4-neon``) leaked in UI copy.
 
-What is kept is cleaned (core/scan_io.py ``redact``) and cut: an element is named by its tag and classes and a few of
-its words, all of them demo words. ``report`` makes the JSON: per (check, scene) one hard defect with the sizes and themes
-it showed at, and per check one candidate fix ranked by how much it touches (``candidates``). It goes to
-``<state>/daily-briefings/ui-patrol/<date>.json`` (China's date) with the screenshots in ``ui-patrol/<date>/``, folders of
-screenshots older than KEEP_DAYS removed once the JSON is written; ``--out`` and ``--shots`` put them elsewhere. The
-screenshots' folder is made with the first screenshot, and ``shots`` names it only then. Exit 0 when it ran, whatever it
-found; 1 when the page or the browser did not start (the JSON says so, with nothing checked).
+What is kept is cleaned (core/scan_io.py ``redact``) and cut. ``report`` makes the JSON: per (check, scene) one hard
+defect with the sizes and themes it showed at, and per check one candidate fix ranked by how much it touches
+(``candidates``). It goes to ``<state>/daily-briefings/ui-patrol/<date>.json`` (China's date) with the screenshots in
+``ui-patrol/<date>/``, old screenshot folders pruned after KEEP_DAYS, and triggers scripts/ui_taste_distill.py to emit
+incremental taste candidates under ``<state>/daily-briefings/ui-taste/``. Exit 0 when it ran, whatever it found; 1 when
+the page or the browser did not start (the JSON says so, with nothing checked).
 """
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -48,6 +55,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "scripts")]
 
+import ui_taste_distill as td  # noqa: E402
 import web_shots as ws  # noqa: E402
 
 from covey.core import browser_env, web_sync  # noqa: E402
@@ -71,7 +79,27 @@ SCENES = {  # name -> (path, what it is called on the card, a conversation page:
     "answer": (f"/topics/{ws.STRESS_ANSWER}", "宽表回答", True),
     "running": (f"/topics/{ws.STRESS_LONG}", "两百步长命令", True),
     "hall": ("/butler", "管家对话", True),
+    "projects": ("/projects", "专项列表", False),
+    "search": ("/search?q=%E6%89%8B%E6%9C%BA", "全库搜索", False),
+    "config": ("/settings/config", "模型配置", False),
+    "autonomy": ("/settings/autonomy", "托管与等待", False),
+    "quota": ("/settings/quota", "账号额度", False),
+    "plugins": ("/settings/plugins", "插件中心", False),
 }
+# 场景打开后的确定性交互准备（展开默认折叠的典型态再量）
+SCENE_PREPARE = {
+    "quota": ws.PREPARE["quota"],
+    "lead": ws.PREPARE["cross_project_expanded"],
+}
+# 紧耦合子视图随同主场景一并量测并归入同场景，保持 15 场景 × 3 尺寸 × 2 主题 = 90 格标准矩阵：
+# scene -> tuple of (path, label, talk, scope: None | "phone" | "desktop")
+SCENE_SUBPAGES = {
+    "plugins": (
+        ("/settings/plugins/demo-browser", "插件详情", False, None),
+        ("/settings", "设置首页", False, "phone"),
+    ),
+}
+EXTRA_DATA_NAMES = ("rail", "quota", "plugins", "assist", "autonomy", "memory", "devices")
 SIZES = {  # name -> (Playwright's context options, what it is called on the card)
     "1440x900": ({"viewport": {"width": 1440, "height": 900}}, "电脑"),
     "390x844": ({"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}, "手机 390"),
@@ -79,8 +107,17 @@ SIZES = {  # name -> (Playwright's context options, what it is called on the car
 }
 THEMES = ("light", "dark")
 # check -> (its words on the card, how much a fix of it is worth per place it shows: the candidates' rank)
-CHECKS = {"page_error": ("页面报错", 3), "overflow": ("横向溢出", 3), "button_text": ("按钮文字溢出", 2),
-          "contrast": ("深色对比度不够", 2), "long_list": ("长列表没折叠", 1)}
+CHECKS = {
+    "page_error": ("页面报错", 3),
+    "overflow": ("横向溢出", 3),
+    "button_text": ("按钮文字溢出", 2),
+    "contrast": ("深色对比度不够", 2),
+    "long_list": ("长列表没折叠", 1),
+    "italic_ui": ("意外斜体文字", 2),
+    "bad_wrap": ("窄屏断词或悬空标点", 2),
+    "dup_or_crowd": ("重复首行或标签挤压", 2),
+    "raw_model_id": ("裸露模型原名", 2),
+}
 LONG_LIST = 30
 MIN_CONTRAST, MIN_LARGE = 3.0, 2.0
 SAMPLES, SAMPLE_CHARS = 3, 80  # Of each hard defect: this many examples, each cut to this many characters.
@@ -95,8 +132,9 @@ PATROL = """(o) => {
   const name = (e) => { const cls = [...e.classList].slice(0, 2).map((c) => '.' + c).join('');
     const words = (e.getAttribute('aria-label') || e.textContent || '').trim().replace(/\\s+/g, ' ');
     return e.tagName.toLowerCase() + cls + (words ? '「' + words.slice(0, 10) + (words.length > 10 ? '…' : '') + '」' : ''); };
-  const out = { button_text: [], long_list: [], contrast: [] };
+  const out = { button_text: [], long_list: [], contrast: [], italic_ui: [], bad_wrap: [], dup_or_crowd: [], raw_model_id: [] };
   const live = (e) => !e.closest('.kp-off') && shown(e);
+  const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
 
   // 按钮文字溢出：按钮里每段字的外框越过按钮的边，或按钮自己横着裁掉字；这段字所在的那层（到按钮为止）写了省略号、多行截断的不算
   const cut = (e, top) => { for (let p = e; p; p = p === top ? null : p.parentElement) { const s = cs(p);
@@ -156,6 +194,186 @@ PATROL = """(o) => {
       const text = over(fg, bg); const a = lum(text), b = lum(bg); const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
       const size = parseFloat(s.fontSize); const large = size >= 24 || (size >= 18.66 && parseInt(s.fontWeight, 10) >= 700);
       if (ratio < (large ? o.minLarge : o.minContrast)) out.contrast.push(name(p) + ' 对比度 ' + ratio.toFixed(2) + '（' + s.color + ' 在 rgb(' + bg.slice(0, 3).map(Math.round).join(', ') + ') 上）'); } }
+
+  // 意外斜体：排除代码、正文、引文、编辑器、IM 富文本与唯一合法预览页签，捕获像未命样式的 em.a-badge
+  const SKIP_ITALIC = '.kp-off, script, style, noscript, svg, code, pre, .hljs, .mdk, kbd, samp, var, .mdans, .prose, blockquote, cite, .ProseMirror, [contenteditable="true"], .im-msg, .wt-tab.is-preview .wt-lbl';
+  const italicSeen = new Set();
+  const itw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = itw.nextNode(); n; n = itw.nextNode()) {
+    const p = n.parentElement;
+    if (!n.nodeValue.trim() || !p || italicSeen.has(p) || p.closest(SKIP_ITALIC) || !live(p)) continue;
+    italicSeen.add(p);
+    const r = p.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1 || r.bottom < 0 || r.top > vh * 4) continue;
+    const st = cs(p).fontStyle;
+    if (st === 'italic' || st === 'oblique') out.italic_ui.push(name(p) + ' 意外斜体（' + st + '）');
+  }
+
+  // 窄屏孤字断词与悬空标点：按 Range 还原真实视觉行，检悬空分隔符、分隔符后单字劈词、首末行单汉字、英文词中硬断与长胶囊挤窄标题
+  const SKIP_WRAP = '.kp-off, script, style, noscript, svg, code, pre, .hljs, .mdk, .mdans, .prose, .ProseMirror, [contenteditable="true"], .im-msg, .um, table, td, th, .ps-sbody, .ps-tbox, .ps-cmd, .ps-line, .sr-snip, input, textarea, select, option';
+  const lineHeightOf = (el) => { const s = cs(el); const lh = parseFloat(s.lineHeight); return Number.isFinite(lh) ? lh : (parseFloat(s.fontSize) || 14) * 1.35; };
+  const hasBlockChild = (el) => [...el.children].some((c) => { const d = cs(c).display; return !d.startsWith('inline') && d !== 'contents' && d !== 'none'; });
+  const visualLines = (el) => {
+    const rows = [];
+    const range = document.createRange();
+    const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+      const p = n.parentElement;
+      if (!p || !shown(p) || p.closest('svg, .sr-only, [aria-hidden="true"]')) continue;
+      const val = n.nodeValue || '';
+      for (let i = 0; i < val.length; i++) {
+        const ch = val[i];
+        if (/\\s/.test(ch)) {
+          if (rows.length && !rows[rows.length - 1].endedSpace) { rows[rows.length - 1].text += ' '; rows[rows.length - 1].endedSpace = true; }
+          continue;
+        }
+        range.setStart(n, i); range.setEnd(n, i + 1);
+        const r = range.getBoundingClientRect();
+        if (r.width < 0.5 && r.height < 0.5) continue;
+        const tol = Math.max(3, r.height * 0.45);
+        const cur = rows[rows.length - 1];
+        if (!cur || Math.abs(r.top - cur.top) > tol) {
+          rows.push({ top: r.top, text: ch, endedSpace: false, joinedPrev: Boolean(cur && !cur.endedSpace) });
+        } else {
+          cur.text += ch; cur.endedSpace = false;
+        }
+      }
+    }
+    return rows.map((row) => ({ text: row.text.trim(), joinedPrev: row.joinedPrev })).filter((row) => row.text);
+  };
+  const wrapSeen = new Set();
+  for (const el of document.querySelectorAll('.cv *')) {
+    if (el.closest(SKIP_WRAP) || !live(el) || hasBlockChild(el)) continue;
+    const text = norm(el.textContent);
+    if (text.length < 4 || text.length > 140) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 10 || r.height < 1 || r.bottom < 0 || r.top > vh * 4) continue;
+    const lh = lineHeightOf(el);
+    if (r.height < lh * 1.45) continue;
+    if (el.parentElement && wrapSeen.has(el.parentElement)) continue;
+    const lines = visualLines(el);
+    if (lines.length < 2) continue;
+    wrapSeen.add(el);
+    let hit = '';
+    for (let i = 0; i < lines.length && !hit; i++) {
+      const cur = lines[i].text;
+      if (i < lines.length - 1 && /[·•|→←⇒]$/.test(cur)) {
+        hit = '行尾悬空标点「' + cur.slice(-16) + '」';
+      } else if (i > 0 && /^[·•|→←⇒]/.test(cur)) {
+        hit = '行首悬空标点「' + cur.slice(0, 16) + '」';
+      } else if (i > 0 && lines[i].joinedPrev && /[A-Za-z0-9]$/.test(lines[i - 1].text) && /^[A-Za-z0-9]/.test(cur)) {
+        hit = '词中硬断「' + lines[i - 1].text.slice(-8) + '/' + cur.slice(0, 8) + '」';
+      } else if ((vw <= 480 || r.width <= 240) && text.length <= 64) {
+        if (i < lines.length - 1 && /[·•：:|]\\s*[\\u4e00-\\u9fff]$/.test(cur) && /^[\\u4e00-\\u9fff]/.test(lines[i + 1].text)) {
+          hit = '分隔符后单字劈词「' + cur.slice(-10) + ' / ' + lines[i + 1].text.slice(0, 6) + '」';
+        } else if (i === 0 || i === lines.length - 1) {
+          const han = cur.replace(/[^\\u4e00-\\u9fff]/g, '');
+          const totalHan = text.replace(/[^\\u4e00-\\u9fff]/g, '').length;
+          if (han.length === 1 && cur.replace(/[\\s，。、；：！？（）「」]/g, '') === han && totalHan >= 4) {
+            hit = '中文孤字折行「' + cur + '」';
+          }
+        }
+      }
+    }
+    if (hit) out.bad_wrap.push(name(el) + ' ' + hit);
+  }
+  if (vw <= 480) {
+    for (const row of document.querySelectorAll('.cv *')) {
+      if (row.childElementCount < 2 || row.closest(SKIP_WRAP) || row.closest('nav, header, [role=tablist], [role=toolbar]') || !live(row)) continue;
+      const rs = cs(row);
+      if (!rs.display.includes('flex') || rs.flexDirection !== 'row' || rs.flexWrap !== 'nowrap') continue;
+      const rr = row.getBoundingClientRect();
+      if (rr.width < 200 || rr.bottom < 0 || rr.top > vh * 4) continue;
+      const kids = [...row.children].filter((k) => live(k));
+      const pill = kids.find((k) => {
+        const kr = k.getBoundingClientRect();
+        const ks = cs(k);
+        const nowrap = ks.whiteSpace === 'nowrap' || k.classList.contains('short') || k.classList.contains('bl-st');
+        return nowrap && kr.height > 12 && kr.height <= 36 && kr.width >= rr.width * 0.28 && kr.width <= rr.width * 0.65;
+      });
+      if (!pill) continue;
+      const pr = pill.getBoundingClientRect();
+      const title = kids.find((k) => {
+        if (k === pill) return false;
+        const kr = k.getBoundingClientRect();
+        const txt = norm(k.textContent);
+        const han = txt.replace(/[^\\u4e00-\\u9fff]/g, '').length;
+        return kr.width > 20 && kr.width < 210 && han >= 6 && kr.height >= lineHeightOf(k) * 1.55;
+      });
+      if (title) {
+        const tr = title.getBoundingClientRect();
+        out.bad_wrap.push(name(title) + ' 被同排胶囊挤窄折行（胶囊占 ' + Math.round((pr.width * 100) / rr.width) + '%，标题宽 ' + Math.round(tr.width) + 'px）');
+      }
+    }
+  }
+
+  // 重复首行与标签触边挤压：1) 展开折叠触发器与展开区首行逐字重复；2) 同容器绝对定位文本标签重叠或触边；3) 时间轴泳道缺标题
+  const SKIP_CTRL = /^(收起|展开|隐藏|关闭|更多|查看|显示)/;
+  for (const trigger of document.querySelectorAll('button[aria-expanded="true"], [role="button"][aria-expanded="true"], details[open] > summary')) {
+    if (!live(trigger)) continue;
+    const bt = norm(trigger.textContent);
+    if (bt.length < 8 || SKIP_CTRL.test(bt)) continue;
+    const ctrlId = trigger.getAttribute('aria-controls');
+    const panel = (ctrlId && document.getElementById(ctrlId)) || trigger.nextElementSibling;
+    if (!panel || !live(panel)) continue;
+    let checked = 0;
+    for (const node of panel.querySelectorAll('div, p, span, h1, h2, h3, h4, b, strong')) {
+      if (checked >= 8) break;
+      if (!live(node) || node.closest('code, pre, table, button') || hasBlockChild(node)) continue;
+      const pt = norm(node.textContent);
+      if (pt.length < 8 || pt.length > 180) continue;
+      checked++;
+      const shorter = pt.length <= bt.length ? pt : bt;
+      const longer = pt.length <= bt.length ? bt : pt;
+      if (pt === bt || (longer.includes(shorter) && shorter.length / longer.length >= 0.9)) {
+        out.dup_or_crowd.push(name(trigger) + ' 与展开首行重复「' + bt.slice(0, 22) + (bt.length > 22 ? '…' : '') + '」');
+        break;
+      }
+    }
+  }
+  const absContainers = new Set();
+  for (const el of document.querySelectorAll('.cv .rtl-ax, .cv [class*="axis"], .cv [class*="ticks"]')) absContainers.add(el);
+  for (const box of absContainers) {
+    if (!live(box)) continue;
+    const labels = [...box.children].filter((k) => {
+      if (!live(k) || k.classList.contains('rtl-ok') || k.getAttribute('aria-hidden') === 'true') return false;
+      const s = cs(k); const t = norm(k.textContent);
+      return s.position === 'absolute' && t.length > 0 && t.length <= 24;
+    });
+    const rects = labels.map((el) => ({ el, r: el.getBoundingClientRect() })).filter((x) => x.r.width >= 1 && x.r.height >= 1 && x.r.bottom > 0 && x.r.top < vh * 4);
+    for (let i = 0; i < rects.length; i++) {
+      const a = rects[i];
+      const edge = Math.min(a.r.left, vw - a.r.right);
+      if (edge < 4) out.dup_or_crowd.push(name(a.el) + ' 触边挤压（距视口边 ' + Math.round(edge) + 'px）');
+      for (let j = i + 1; j < rects.length; j++) {
+        const b = rects[j];
+        const iw = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+        const ih = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+        if (iw > 1 && ih > 1) out.dup_or_crowd.push(name(a.el) + ' 与 ' + name(b.el) + ' 重叠 ' + Math.round(iw) + '×' + Math.round(ih) + 'px');
+      }
+    }
+  }
+  for (const lane of document.querySelectorAll('.cv .rtl-tracks .rtl-row a.rtl-nm[href*="/topics/"]')) {
+    if (!live(lane)) continue;
+    const txt = norm(lane.textContent);
+    if (/^[Tt]\\d+$/.test(txt)) out.dup_or_crowd.push(name(lane) + ' 时间轴泳道缺少标题');
+  }
+
+  // 原始模型 ID 泄漏：UI 文案区禁止裸露小写原始模型 slug（正文、代码、过程流、表单输入与搜索摘要除外）
+  const SKIP_MODEL = '.kp-off, script, style, noscript, svg, code, pre, .hljs, .mdk, .mdans, .prose, .um, .im-msg, .ProseMirror, [contenteditable="true"], .ps-sbody, .ps-tbox, .ps-cmd, .ps-sname-chip, .ps-line, .sr-snip, .qs-t, input, textarea, select, option';
+  const RAW_MODEL = /\\b(?:claude-(?:opus|sonnet|haiku)(?:-[\\d.]+)+|gpt-\\d+(?:\\.\\d+)?-[a-z0-9-]+|gemini-\\d+(?:\\.\\d+)?-[a-z0-9-]+|deepseek-[a-z0-9.-]+|qwen[\\d.]+-[a-z0-9-]+|kimi-[a-z0-9.-]+|o[134]-(?:mini|pro|preview))\\b/;
+  const modelSeen = new Set();
+  const mtw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = mtw.nextNode(); n; n = mtw.nextNode()) {
+    const p = n.parentElement;
+    if (!n.nodeValue.trim() || !p || modelSeen.has(p) || p.closest(SKIP_MODEL) || !live(p)) continue;
+    const match = RAW_MODEL.exec(n.nodeValue);
+    if (!match) continue;
+    const r = p.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1 || r.bottom < 0 || r.top > vh * 4) continue;
+    modelSeen.add(p);
+    out.raw_model_id.push(name(p) + ' 裸露模型原名「' + match[0] + '」');
+  }
 
   const lists = {}; for (const [k, v] of Object.entries(out)) lists[k] = v.length > 20 ? [...v.slice(0, 20), '…另 ' + (v.length - 20) + ' 处'] : v;
   return lists; }"""
@@ -217,6 +435,118 @@ def crowd(items, now) -> list:
         "updated_at": now - (n + 1) * hour, "started_at": now - (n + 2) * hour}) for n, key in enumerate(keys)]
 
 
+def enrich_stress(items, now) -> list:
+    """给压测专项 STRESS_PID 补齐核心主线断档与跨专项征询典型态，让 15 场景标准巡检一次覆盖高频新视图。"""
+    lead_key = "f" * 32
+    out = []
+    for each in items:
+        if each["type"] == "project" and each["key"] == ws.STRESS_PID:
+            data = dict(each["data"])
+            members = list(data.get("topic_keys") or [])
+            t_run = members[0] if len(members) > 0 else ""
+            t_wait = members[1] if len(members) > 1 else ""
+            t_done = members[2] if len(members) > 2 else ""
+            actions = list(data.get("actions") or [])
+            actions.extend([
+                {
+                    "id": "a2",
+                    "title": "Covey 2.0 本地状态引擎与跨端大前端重设计",
+                    "note": "推进本地状态库适配层与前端核心视图",
+                    "items": ["c2"],
+                    "topics": [t_done] if t_done else [],
+                    "state": "open",
+                    "track": "mainline",
+                    "next_step": "复审通过后合入主干并补跑双端真机压测",
+                    "at": now - 6 * 3600,
+                    "mainline": {
+                        "running": 0,
+                        "last_at": now - 4 * 3600 - 1200,
+                        "stall_at": now - 2 * 3600 - 1200,
+                        "leftovers": [{"topic": t_done, "kind": "done", "at": now - 4 * 3600 - 1200}] if t_done else [],
+                    },
+                },
+                {
+                    "id": "a3",
+                    "title": "防漂移治本重构：模型路由与统一可用性引擎",
+                    "note": "收拢四类角色模型可用性判断与网关容灾边界",
+                    "items": ["c3"],
+                    "topics": [t_wait] if t_wait else [],
+                    "state": "open",
+                    "track": "mainline",
+                    "next_step": "拍板多账号切号优先级后继续下一批",
+                    "at": now - 3 * 3600,
+                    "mainline": {
+                        "running": 0,
+                        "last_at": now - 1800,
+                        "stall_at": 0,
+                        "leftovers": [{"topic": t_wait, "kind": "waiting", "at": now - 1800}] if t_wait else [],
+                    },
+                },
+                {
+                    "id": "a4",
+                    "title": "全站视觉与手机交互精修主线",
+                    "note": "对齐视觉规范与 15 场景真机巡检",
+                    "items": ["c1"],
+                    "topics": [t_run] if t_run else [],
+                    "state": "open",
+                    "track": "mainline",
+                    "next_step": "跑完手机 375/390 回归截图",
+                    "at": now - 3600,
+                    "mainline": {"running": 2, "last_at": now - 180, "stall_at": 0, "leftovers": []},
+                },
+            ])
+            data["actions"] = actions
+            out.append(web_sync.item("project", each["key"], data))
+        elif each["type"] == "topic" and each["key"] == lead_key:
+            out.append(web_sync.item("topic", lead_key, {**each["data"], "last_seq": max(int(each["data"].get("last_seq") or 0), 4)}))
+        else:
+            out.append(each)
+
+    cross = {
+        "source_project_id": "d3m0peer1a2b3",
+        "source_project_name": "跨专项负责人直连与体验一致性核验专项",
+        "kind": "ask",
+        "returned": True,
+        "owner_present": False,
+        "internal": True,
+    }
+    out.append(web_sync.item("turn", f"{lead_key}:3", {
+        "topic_key": lead_key, "seq": 3, "role": "owner", "status": "done",
+        "body": "↪ 专项「跨专项负责人直连与体验一致性核验专项」负责人直接转来（征询）：投递对象怎么标？",
+        "display": "↪ 专项「跨专项负责人直连与体验一致性核验专项」负责人直接转来（征询）：投递对象怎么标？",
+        "source": "relay", "cross_project": cross, "started_at": now - 540,
+    }))
+    out.append(web_sync.item("turn", f"{lead_key}:4", {
+        "topic_key": lead_key, "seq": 4, "role": "agent", "status": "done",
+        "body": "结论直接交回发起专项，不给用户推普通答复卡。",
+        "source": "relay", "cross_project": cross, "started_at": now - 535, "ended_at": now - 525, "seconds": 10,
+    }))
+    return out
+
+
+def enrich_plugin_forms(items) -> list:
+    """给插件详情演示夹具补齐窄屏表单枚举字段，使插件详情子页巡检能压测多类表单控件。"""
+    out = []
+    for each in items:
+        if each["type"] == "settings" and each["key"] == "plugin:item:demo-browser":
+            data = dict(each["data"])
+            schema = dict(data.get("config_schema") or {})
+            props = dict(schema.get("properties") or {})
+            props["render_mode"] = {
+                "type": "string", "title": "截图渲染策略", "description": "窄屏表单枚举项演示",
+                "enum": ["auto", "full", "viewport"], "default": "auto",
+            }
+            schema["properties"] = props
+            values = dict(data.get("config_values") or {})
+            values["render_mode"] = "auto"
+            data["config_schema"] = schema
+            data["config_values"] = values
+            out.append(web_sync.item("settings", each["key"], data))
+        else:
+            out.append(each)
+    return out
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -256,7 +586,9 @@ def defects(looks) -> list:
             row["sizes"] += [look.size] if look.size not in row["sizes"] else []
             row["themes"] += [look.theme] if look.theme not in row["themes"] else []
             row["count"] = max(row["count"], len(places))
-            row["samples"] += [place for place in (clean(place) for place in places) if place not in row["samples"]]
+            for place in (clean(place) for place in places):
+                if place not in row["samples"]:
+                    row["samples"].append(place)
     out = []
     for kind in CHECKS:
         for scene in SCENES:
@@ -320,50 +652,99 @@ def errors_of(page, base) -> list:
     return found
 
 
-def patrol(base, cookie, shots_dir, browser, now) -> tuple:
-    """(the Look of every scene at every size and theme, notes): one browser, one context per size and theme."""
+def _measure_page(page, errors, *, path, base, talk, theme, prepare=None) -> tuple[dict | None, str]:
+    """打开单页、等待稳定、执行可选准备动作并跑完 PROBE 与 PATROL，返回 (found_dict, note_or_empty)。"""
+    errors.clear()
+    why = ws.visit(page, base + path)
+    if why:
+        return None, why
+    note = ""
+    if not ws.settle(page, talk=talk):
+        note = "数据没等齐，照样量了"
+    if prepare:
+        page.evaluate(prepare)
+        page.wait_for_timeout(150)
+    page.evaluate(ws.FINISH)
+    probe = page.evaluate(ws.PROBE, {"safe": [0, 0], "corner": [0, 0], "minHit": 0,
+                                     "minRead": 0, "conv": False, "keyboard": False})
+    found = page.evaluate(PATROL, {"longList": LONG_LIST, "minContrast": MIN_CONTRAST,
+                                   "minLarge": MIN_LARGE, "dark": theme == "dark"})
+    return {**found, "overflow": probe["lists"]["overflow"], "page_error": list(errors)}, note
+
+
+PATROL_WORKERS = 3  # 6 个 (size, theme) 槽位按 3 并发进程跑，把 90 格稳定压在 3–5 分钟内且不压垮单进程自托管服务。
+
+
+def _patrol_slot(job: tuple) -> tuple[list[Look], list[str]]:
+    """在独立进程里跑完一个 (size, theme) 槽位的全部 15 个场景与紧耦合子视图。"""
+    base, cookie, shots_str, browser, size, theme, now = job
     from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import sync_playwright
+
+    shots_dir = Path(shots_str) if shots_str else None
+    options = SIZES[size][0]
+    is_phone = bool(options.get("is_mobile"))
     looks, notes = [], []
-    tabs = []
     with sync_playwright() as pw:
         chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
         try:
-            for size, (options, _) in SIZES.items():
-                for theme in THEMES:
-                    context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
-                    context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
-                    context.add_init_script(ws.MATRIX_INIT % json.dumps({"theme": theme, "tabs": tabs, "safe": [0, 0]}))
-                    context.clock.set_fixed_time(now)
-                    page = context.new_page()
-                    errors = errors_of(page, base)
-                    try:
-                        for scene, (path, _, talk) in SCENES.items():
-                            errors.clear()
-                            why = ws.visit(page, base + path)
-                            if why:
-                                notes.append(f"{scene} 在 {size} {theme} 没打开：{why}")
-                                continue
-                            if not ws.settle(page, talk=talk):
-                                notes.append(f"{scene} 在 {size} {theme} 数据没等齐，照样量了")
-                            page.evaluate(ws.FINISH)
-                            probe = page.evaluate(ws.PROBE, {"safe": [0, 0], "corner": [0, 0], "minHit": 0,
-                                                             "minRead": 0, "conv": False, "keyboard": False})
-                            found = page.evaluate(PATROL, {"longList": LONG_LIST, "minContrast": MIN_CONTRAST,
-                                                           "minLarge": MIN_LARGE, "dark": theme == "dark"})
-                            name = f"{scene}-{size}-{theme}.png"
-                            if shots_dir:
-                                shots_dir.mkdir(parents=True, exist_ok=True)
-                            missed = ws.shot(page, shots_dir / name) if shots_dir else "no folder"
-                            found = {**found, "overflow": probe["lists"]["overflow"], "page_error": list(errors)}
-                            looks.append(Look(scene, size, theme, tuple((kind, tuple(found[kind])) for kind in CHECKS),
-                                              "" if missed else name))
-                    except PlaywrightError as error:
-                        notes.append(f"{size} {theme} 量到一半浏览器出错：{str(error).splitlines()[0]}")
-                    finally:
-                        context.close()
+            context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
+            context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
+            context.add_init_script(ws.MATRIX_INIT % json.dumps({"theme": theme, "tabs": [], "safe": [0, 0]}))
+            context.clock.set_fixed_time(now)
+            ws.install_demo_outbox_routes(context, now)
+            page = context.new_page()
+            errors = errors_of(page, base)
+            try:
+                for scene, (path, _, talk) in SCENES.items():
+                    found, note = _measure_page(
+                        page, errors, path=path, base=base, talk=talk, theme=theme,
+                        prepare=SCENE_PREPARE.get(scene),
+                    )
+                    if found is None:
+                        notes.append(f"{scene} 在 {size} {theme} 没打开：{note}")
+                        continue
+                    if note:
+                        notes.append(f"{scene} 在 {size} {theme} {note}")
+                    name = f"{scene}-{size}-{theme}.png"
+                    if shots_dir:
+                        shots_dir.mkdir(parents=True, exist_ok=True)
+                    missed = ws.shot(page, shots_dir / name) if shots_dir else "no folder"
+                    merged = {kind: list(found[kind]) for kind in CHECKS}
+                    for sub_path, sub_label, sub_talk, scope in SCENE_SUBPAGES.get(scene, ()):
+                        if scope == "phone" and not is_phone:
+                            continue
+                        if scope == "desktop" and is_phone:
+                            continue
+                        sub_found, sub_note = _measure_page(
+                            page, errors, path=sub_path, base=base, talk=sub_talk, theme=theme,
+                        )
+                        if sub_found is None:
+                            notes.append(f"{scene}({sub_label}) 在 {size} {theme} 没打开：{sub_note}")
+                            continue
+                        for kind in CHECKS:
+                            merged[kind].extend(f"[{sub_label}] {item}" for item in sub_found[kind])
+                    looks.append(Look(scene, size, theme, tuple((kind, tuple(merged[kind])) for kind in CHECKS),
+                                      "" if missed else name))
+            except PlaywrightError as error:
+                notes.append(f"{size} {theme} 量到一半浏览器出错：{str(error).splitlines()[0]}")
+            finally:
+                context.close()
         finally:
             chromium.close()
+    return looks, notes
+
+
+def patrol(base, cookie, shots_dir, browser, now) -> tuple:
+    """(the Look of every scene at every size and theme, notes): 并发跑完 6 个 (size, theme) 槽位。"""
+    shots_str = str(shots_dir) if shots_dir else ""
+    jobs = [(base, cookie, shots_str, browser, size, theme, now) for size in SIZES for theme in THEMES]
+    looks, notes = [], []
+    ctx = multiprocessing.get_context("spawn")
+    with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), PATROL_WORKERS), mp_context=ctx) as pool:
+        for slot_looks, slot_notes in pool.map(_patrol_slot, jobs):
+            looks.extend(slot_looks)
+            notes.extend(slot_notes)
     return looks, notes
 
 
@@ -403,6 +784,8 @@ def main(argv=None) -> int:
     parser.add_argument("--state-dir", type=Path, help="write ui-patrol/<date>.json and the screenshots under its daily-briefings/")
     parser.add_argument("--out", type=Path, help="write the JSON here instead (with --shots for the screenshots)")
     parser.add_argument("--shots", type=Path, help="the screenshots' folder when --out is given (default: none taken)")
+    parser.add_argument("--taste-dir", type=Path,
+                        help="write incremental UI 品味日炼 candidates here when --out is given (default under --state-dir)")
     parser.add_argument("--browser", default="",
                         help="a Chromium or headless_shell (default: Playwright's, or the one ./install found)")
     parser.add_argument("--port", type=int, default=0, help="the page's port on 127.0.0.1 (default: a free one)")
@@ -435,10 +818,10 @@ def main(argv=None) -> int:
                 ws.demo_state(state, now)
                 demo_long_question(state, now)
                 stress, launch = ws.demo_stress(now)
-                stress = crowd(stress, now)
+                stress = enrich_stress(crowd(stress, now), now)
                 extra = [web_sync.item("settings", web_sync.SETTINGS_KEY, {**each["data"], "launch": launch})
                          if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each
-                         for each in ws.demo_extra(state, now, scratch, ["rail"])]
+                         for each in enrich_plugin_forms(ws.demo_extra(state, now, scratch, EXTRA_DATA_NAMES))]
                 ws.push(state, base, key_file, now, [*extra, *stress])
                 looks, notes = patrol(base, ws.login(base, key_file.read_text().strip()), shots_dir, browser, now)
         except SystemExit as stop:  # The page did not start: said in the JSON, nothing checked.
@@ -449,6 +832,14 @@ def main(argv=None) -> int:
                    checked=len(looks), shots=shots if any(look.shot for look in looks) else "", notes=notes,
                    took_ms=round((time.monotonic() - started) * 1000))
     write(out, found)
+    taste_dir = args.taste_dir or (args.state_dir / td.TASTE_FOLDER if args.state_dir else None)
+    if taste_dir is not None and found["checked"] > 0:
+        try:
+            taste_summary = td.distill(out, taste_dir, now=now)
+            print(f"daily ui patrol: taste distill added={taste_summary['added']} reseen={taste_summary['reseen']} "
+                  f"-> {taste_summary['candidates_json']}", file=sys.stderr)
+        except (OSError, ValueError) as error:
+            print(f"daily ui patrol: taste distill failed: {error}", file=sys.stderr)
     try:  # After the JSON: a folder that will not go costs nothing of the night's run.
         gone = prune(args.state_dir / FOLDER, today) if args.state_dir else 0
     except OSError as error:

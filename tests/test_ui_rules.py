@@ -2552,6 +2552,43 @@ class AgyAccountSwitchTest(unittest.TestCase):
             self.assertIn("var(--hit)", block, f"{sel} 必须达到 44px 触控热区")
 
 
+class UiPatrolTasteGateTest(unittest.TestCase):
+    """U62: 全站 UI 巡检 15 场景标准矩阵、4 类确定性视觉品味探针、静态斜体棘轮与品味日炼回流契约。"""
+
+    def test_patrol_covers_15_scenes_and_9_checks(self):
+        spec = importlib.util.spec_from_file_location("ui_patrol_rule_check", REPO / "scripts" / "daily_ui_patrol.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+
+        expected_scenes = {
+            "board", "lead", "brief", "timeline", "topics", "question", "answer", "running", "hall",
+            "projects", "search", "config", "autonomy", "quota", "plugins",
+        }
+        self.assertEqual(set(mod.SCENES), expected_scenes)
+        self.assertEqual(len(mod.SCENES) * len(mod.SIZES) * len(mod.THEMES), 90)
+        expected_checks = {
+            "page_error", "overflow", "button_text", "contrast", "long_list",
+            "italic_ui", "bad_wrap", "dup_or_crowd", "raw_model_id",
+        }
+        self.assertEqual(set(mod.CHECKS), expected_checks)
+        for token in ("italic_ui", "bad_wrap", "dup_or_crowd", "raw_model_id", "visualLines"):
+            self.assertIn(token, mod.PATROL)
+        self.assertIn("plugins", mod.SCENE_SUBPAGES)
+
+    def test_static_italic_rule_and_taste_distill_wired(self):
+        phone_rules = (REPO / "web" / "scripts" / "phone-rules.test.mjs").read_text(encoding="utf-8")
+        self.assertIn("'italic-ui':", phone_rules)
+        self.assertIn("export function italicUiFindings(", phone_rules)
+        golden = json.loads((REPO / "tests" / "golden" / "phone-rules.json").read_text(encoding="utf-8"))
+        self.assertIn("italic-ui", golden["rules"])
+        distill_script = REPO / "scripts" / "ui_taste_distill.py"
+        self.assertTrue(distill_script.is_file())
+        patrol_src = (REPO / "scripts" / "daily_ui_patrol.py").read_text(encoding="utf-8")
+        self.assertIn("import ui_taste_distill", patrol_src)
+        self.assertIn("td.distill(", patrol_src)
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U8": "WebColourRulesTest", "U11": "BoardBandTest", "U13": "TidyFailedTest",
          "U14": "WebSettingsLayoutTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
@@ -2567,7 +2604,8 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U57": "WorkbenchAppsChatTest", "U58": "BoardLedgerTest",
          "U59": ("PhoneNavTest", "WorkbenchAppsChatTest", "GroupTopicsTest"),
          "U60": "ProjectBriefRedesignTest",
-         "U61": "AgyAccountSwitchTest"}
+         "U61": "AgyAccountSwitchTest",
+         "U62": "UiPatrolTasteGateTest"}
 
 
 def decisions() -> list:

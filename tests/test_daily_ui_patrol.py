@@ -52,13 +52,15 @@ class DefectsTest(unittest.TestCase):
         self.assertNotIn(OPEN_ID, json.dumps(hard, ensure_ascii=False))
 
     def test_samples_are_few_distinct_and_cut_saying_so(self):
-        places = [f"li.row{i} " + "长" * 200 for i in range(6)]
+        places = ["dup", "dup", *[f"li.row{i} " + "长" * 200 for i in range(6)]]
         hard = patrol.defects([look("topics", "1440x900", "dark", long_list=places)])
         samples = hard[0]["samples"]
         self.assertEqual(len(samples), patrol.SAMPLES + 1)
-        self.assertEqual(samples[-1], f"…另 {6 - patrol.SAMPLES} 种")
+        self.assertEqual(samples[0], "dup")
+        self.assertNotEqual(samples[1], "dup")
+        self.assertEqual(samples[-1], f"…另 {7 - patrol.SAMPLES} 种")
         self.assertTrue(all(len(sample) <= patrol.SAMPLE_CHARS for sample in samples))
-        self.assertTrue(samples[0].endswith("…"))
+        self.assertTrue(samples[1].endswith("…"))
 
     def test_a_scene_that_found_nothing_has_no_defect(self):
         self.assertEqual(patrol.defects([look("board", "1440x900", "light", overflow=[], page_error=[])]), [])
@@ -101,6 +103,93 @@ class CrowdTest(unittest.TestCase):
         self.assertEqual(sorted(project["topic_keys"]), sorted(each["key"] for each in members))
         self.assertEqual(len({each["key"] for each in crowded if each["type"] == "topic"}),
                          sum(each["type"] == "topic" for each in crowded))
+
+    def test_enrich_stress_adds_stalled_mainlines_and_cross_project_ask(self):
+        now = 1797000000.0
+        stress, _ = patrol.ws.demo_stress(now)
+        enriched = patrol.enrich_stress(patrol.crowd(stress, now), now)
+        project = next(each["data"] for each in enriched if each["type"] == "project"
+                       and each["key"] == patrol.ws.STRESS_PID)
+        mainlines = [a for a in project["actions"] if a.get("track") == "mainline"]
+        self.assertEqual(len(mainlines), 3)
+        self.assertTrue(any((a.get("mainline") or {}).get("stall_at", 0) > 0 for a in mainlines))
+        cross_turns = [each["data"] for each in enriched if each["type"] == "turn"
+                       and each["data"].get("topic_key") == "f" * 32 and each["data"].get("cross_project")]
+        self.assertEqual(len(cross_turns), 2)
+        self.assertEqual(cross_turns[1]["cross_project"]["kind"], "ask")
+        self.assertTrue(cross_turns[1]["cross_project"]["returned"])
+        self.assertTrue(cross_turns[1]["cross_project"]["internal"])
+
+    def test_enrich_plugin_forms_adds_enum_field_to_demo_browser(self):
+        items = patrol.enrich_plugin_forms(patrol.ws.demo_plugins(1797000000.0))
+        detail = next(each["data"] for each in items if each["key"] == "plugin:item:demo-browser")
+        self.assertIn("render_mode", detail["config_schema"]["properties"])
+        self.assertEqual(detail["config_values"]["render_mode"], "auto")
+
+
+class NewChecksAndMatrixTest(unittest.TestCase):
+    def test_15_scenes_and_9_checks_produce_valid_defects_and_candidates(self):
+        self.assertEqual(len(patrol.SCENES), 15)
+        self.assertEqual(len(patrol.SCENES) * len(patrol.SIZES) * len(patrol.THEMES), 90)
+        for key in ("projects", "search", "config", "autonomy", "quota", "plugins"):
+            self.assertIn(key, patrol.SCENES)
+        for check in ("italic_ui", "bad_wrap", "dup_or_crowd", "raw_model_id"):
+            self.assertIn(check, patrol.CHECKS)
+        looks = [
+            look("plugins", "1440x900", "dark", "plugins-1440x900-dark.png", italic_ui=["em.a-badge.wait「1」 意外斜体（italic）"]),
+            look("config", "375x844", "dark", "config-375x844-dark.png",
+                 bad_wrap=["div.st-run-v 行尾悬空标点「Antigravity ·」"],
+                 raw_model_id=["div.st-run-v 裸露模型原名「gpt-6-astra」"]),
+            look("lead", "375x844", "dark", "lead-375x844-dark.png",
+                 dup_or_crowd=["button.cross-turn-toggle 与展开首行重复「来自「…」征询 → 已交回」"]),
+        ]
+        hard = patrol.defects(looks)
+        self.assertEqual([h["key"] for h in hard], [
+            "ui-italic-ui-plugins",
+            "ui-bad-wrap-config",
+            "ui-dup-or-crowd-lead",
+            "ui-raw-model-id-config",
+        ])
+        cands = patrol.candidates(hard)
+        self.assertEqual({c["key"] for c in cands}, {
+            "ui-fix-italic-ui", "ui-fix-bad-wrap", "ui-fix-dup-or-crowd", "ui-fix-raw-model-id",
+        })
+
+    def test_main_triggers_taste_distill_after_successful_run(self):
+        state = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, state)
+        main_js = state / "build" / "dist-selfhost" / "server" / "selfhost" / "main.js"
+        main_js.parent.mkdir(parents=True)
+        main_js.write_text("")
+        key_file = state / "key.txt"
+        key_file.write_text("demo-key")
+
+        @contextlib.contextmanager
+        def fake_selfhost(*_):
+            yield ("http://127.0.0.1:18080", key_file)
+
+        fake_looks = [look("plugins", "1440x900", "dark", "plugins-1440x900-dark.png",
+                           italic_ui=["em.a-badge.wait「1」 意外斜体（italic）"])]
+        with mock.patch.object(patrol.ws, "selfhost", fake_selfhost), \
+                mock.patch.object(patrol.ws, "demo_state"), \
+                mock.patch.object(patrol.ws, "demo_stress", return_value=([], {})), \
+                mock.patch.object(patrol.ws, "demo_extra", return_value=[]), \
+                mock.patch.object(patrol.ws, "push"), \
+                mock.patch.object(patrol.ws, "login", return_value=("sid", "tok")), \
+                mock.patch.object(patrol, "demo_long_question"), \
+                mock.patch.object(patrol, "crowd", return_value=[]), \
+                mock.patch.object(patrol, "enrich_stress", return_value=[]), \
+                mock.patch.object(patrol, "patrol", return_value=(fake_looks, [])), \
+                mock.patch.object(patrol.browser_env, "apply"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = patrol.main(["--build", str(main_js.parents[2]), "--state-dir", str(state)])
+        self.assertEqual(code, 0)
+        taste_dir = state / patrol.td.TASTE_FOLDER
+        ledger = taste_dir / patrol.td.LEDGER_FILE
+        self.assertTrue(ledger.is_file())
+        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["defect_key"], "ui-italic-ui-plugins")
 
 
 class ReportTest(unittest.TestCase):
