@@ -93,7 +93,8 @@ def signed_in(name, ctx):
         return "没有配置 ACP agent"
     found = availability.local_check(name, ctx)
     if found.get("status") == "unavailable":
-        return {"executable_missing": "没装", "authentication": "没登录"}.get(found.get("reason"), str(found.get("reason")))
+        return {"executable_missing": "没装", "authentication": "没登录",
+                "gateway_not_ready": "模型网关没准备好"}.get(found.get("reason"), str(found.get("reason")))
     if name == "codex":
         done = subprocess.run([ctx.backend_cmd[0], "login", "status"], capture_output=True, text=True, timeout=20)
         if done.returncode:

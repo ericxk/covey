@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 
 from covey.service.manager import runtime_environment
-from support import REPO
 from support.deploy import EXT_FILES, DeployFixture, make_repo
 
 
@@ -18,7 +17,6 @@ class DeployExtensionTests(DeployFixture):
 
     def setUp(self):
         super().setUp()
-        self.head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
         self.ext = self.root / "ext"
         self.ext_sha = make_repo(self.ext, {**EXT_FILES, "core.lock": f"# c\n{self.head[:8]}\n"})
         self.base = ["--check-only", "--workdir", str(self.workdir), "--profile", "bot", "--"]

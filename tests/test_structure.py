@@ -29,6 +29,7 @@ from operator import attrgetter
 from pathlib import Path
 
 from support import REPO, routed_scan
+from support.checkout import local_checkout
 from support.source_cache import parse, read, walk
 from support.source_imports import imported_modules, imports, load_time_imports, module_name
 from support.world import UnifiedCase
@@ -283,7 +284,7 @@ def run_entry(name, *args, python=sys.executable, env=None):
     # A foreign cwd and no PYTHONPATH: only the script's own directory may make
     # the package importable, exactly as for services and backend launchers.
     with tempfile.TemporaryDirectory() as cwd:
-        return subprocess.run([python, "-B", str(BIN / name), *args], cwd=cwd, capture_output=True, text=True,
+        return subprocess.run([python, "-B", str(local_checkout() / "bin" / name), *args], cwd=cwd, capture_output=True, text=True,
                               timeout=60, env=env or {"PATH": os.environ.get("PATH", ""), "HOME": cwd})
 
 
@@ -312,7 +313,7 @@ class EntrypointTests(unittest.TestCase):
     def test_importing_an_entry_does_not_run_it(self):
         # Deployment helpers used to import names such as covey_service.register by module name.
         result = subprocess.run([sys.executable, "-B", "-c", "import covey_service; print('ok')"],
-                                cwd=BIN, capture_output=True, text=True, timeout=60)
+                                cwd=local_checkout() / "bin", capture_output=True, text=True, timeout=60)
         self.assertEqual((result.returncode, result.stdout), (0, "ok\n"), result.stderr[-2000:])
 
     def test_entries_start_from_their_paths(self):
@@ -340,7 +341,7 @@ class EntrypointTests(unittest.TestCase):
             env = {"PATH": os.environ.get("PATH", ""), "HOME": cwd, "PYTHONPATH": ":"}
             for name, args in (("covey_paths.py", ["--help"]),
                                ("covey_bridge.py", ["--harness", "unified", "--help"])):
-                result = subprocess.run([sys.executable, "-B", str(BIN / name), *args], cwd=cwd, env=env,
+                result = subprocess.run([sys.executable, "-B", str(local_checkout() / "bin" / name), *args], cwd=cwd, env=env,
                                         capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, name + ": " + result.stderr[-500:])
 

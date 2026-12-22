@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import REPO, UNSET_OFF
+from support import UNSET_OFF
+from support.checkout import local_checkout
 from support.records import write_topic
 
 from covey.core import memory_search, memory_usage, memstore, projects
@@ -158,7 +159,7 @@ class MutualTest(unittest.TestCase):
 
 class CommandTest(Case):
     def run_cli(self, *args):
-        found = subprocess.run([sys.executable, "-B", str(REPO / "bin" / "covey_memory.py"), *args, "--state", str(self.state)],
+        found = subprocess.run([sys.executable, "-B", str(local_checkout() / "bin" / "covey_memory.py"), *args, "--state", str(self.state)],
                                capture_output=True, text=True, timeout=60, env={**os.environ, "PYTHONPATH": ""})
         return found.returncode, found.stdout
 

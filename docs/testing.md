@@ -432,6 +432,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 - 规模在 130 个测试模块上下；8 个并行时 `build` 约 45 秒（机器负载高时到 70 秒），逐个串行约 140 秒。在 NAS 上约慢 4 倍。
 - 默认档跳过 `test_claude` 的慢速档。其余跳过取决于机器：要扩展自己的 SDK、显式开启的 Claude CLI 接口约定、无特权 PID namespace 或开发机身份的用例。
 - 子进程导入时读 NFS 上的 `.py` 可能卡在 D 状态（约 10 秒的整数倍），所以新起子进程的用例用宽的等待上限（`CHILD_DEADLINE`），模块耗时偶尔多出 10–30 秒是正常的。
+- 用例要把 `bin/`、`scripts/` 里的脚本当子进程起时，从 `support.checkout.local_checkout()` 起，不从检出目录起：子进程每次启动都要重新打开它导入的几十到几百个源文件，网络盘上偶尔有一次打开会卡住一分钟以上（别的照常一两毫秒，和机器负载无关），子进程就超过自己的 60 秒上限，自动发版被拦下过多次。`local_checkout()` 每个测试进程把检出的代码（含没提交的改动）拷一份到测试临时目录并提交成一个只有一次提交的仓库，约 5 秒；拷贝也可能碰上卡顿，但它只受 `MODULE_TIMEOUT` 限制，只会慢、不会红。在副本里跑过的代码照样记进选测地图。`tests/test_local_checkout.py` 查部署检查起的 Python 子进程没有打开检出目录，也不让新的测试模块再从检出目录起脚本；还没换的模块列在它的 `FROM_THE_CHECKOUT`，只减不增。
 - 在 Harness 的 shell 里跑测试时，`tests/support` 先把 PATH 里 Covey 的垫片目录（`<数据根>/bin`，git、rg、find 都是 shell 脚本）去掉，测试用系统自己的工具，和 CI 一样；不然每次 git 都要先从数据根的盘上起一个 sh，盘慢时一个模块能多出几百秒。`support/git.py` 的 `run_git` 限 120 秒，卡住的一次调用尽快失败、交给模块重跑。
 - 单个模块超过 600 秒（`test_map.py` 的 `MODULE_TIMEOUT`）算超时：一个类占了模块大半时间的，拆成自己的模块并行跑（如 `test_deploy_extensions` 从 `test_tooling_scripts` 拆出，共用夹具放 `tests/support/deploy.py`）。
 - 已知偶发：`test_claude.ClaudeLiveQuestionDeliveryTests` 在同机并发跑多个全量时失败；`test_native_questions` 在并行下偶尔卡约 185 秒（NFSv4.1 委托等待）。单独重跑确认，`flaky` 看历史。

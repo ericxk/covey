@@ -24,6 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import REPO, exec_tempdir
+from support.checkout import local_checkout
 from support.deploy import APP, DEPLOY, EXT_FILES, DeployFixture, make_repo
 
 from covey.service.manager import runtime_environment
@@ -52,8 +53,7 @@ class DeployScriptTests(DeployFixture):
         self.assertEqual(out["bootstrap"], ["--workdir", str(self.workdir), "--profile", "bot", "--app-id", APP,
                                             "--state-dir", str(self.state), "--harness-config",
                                             str(self.data / "harnesses.json"), "--sandbox", "danger-full-access"])
-        self.assertEqual(out["commit"], subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True,
-                                                       text=True).stdout.strip())
+        self.assertEqual(out["commit"], self.head)
         self.assertEqual({key: value for key, value in out["pre"].items() if value},
                          {"env_names": len(runtime_environment(self.env))})
         self.assertTrue(out["run_dir"].startswith(str(self.root / "bridge-deploy-")))
@@ -255,7 +255,7 @@ class DeployQueueTests(DeployFixture):
         # The bootstrap stub of a release that exists already fails at once; while it runs the lock is held.
         spare = exec_tempdir()
         self.addCleanup(spare.cleanup)
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+        head = self.head
         release = fake_release(Path(spare.name) / "release")
         (self.data / "releases").mkdir(parents=True)
         (self.data / "releases" / head).symlink_to(release)
@@ -281,10 +281,10 @@ class DeployQueueTests(DeployFixture):
             os.close(fd)
 
     def objects(self):
-        """A git environment whose new objects go to a temporary store over this checkout's (no history needed)."""
+        """A git environment whose new objects go to a temporary store over self.repo's, which the tests share."""
         store = self.root / "objects"
         store.mkdir()
-        mine = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-path", "objects"], cwd=REPO,
+        mine = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-path", "objects"], cwd=self.repo,
                               capture_output=True, text=True).stdout.strip()
         return {**self.env, "GIT_OBJECT_DIRECTORY": str(store), "GIT_ALTERNATE_OBJECT_DIRECTORIES": mine,
                 "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@localhost", "GIT_COMMITTER_NAME": "t",
@@ -303,8 +303,8 @@ class DeployQueueTests(DeployFixture):
 
     def test_an_older_commit_than_the_live_release_is_refused_unless_asked_for(self):
         env = self.objects()
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, env=env, capture_output=True, text=True).stdout.strip()
-        newer = subprocess.run(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "newer"], cwd=REPO, env=env,
+        head = self.head
+        newer = subprocess.run(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "newer"], cwd=self.repo, env=env,
                                capture_output=True, text=True).stdout.strip()
         self.assertTrue(newer)
         self.live(newer)  # Live is a commit after HEAD: deploying HEAD would go back.
@@ -323,11 +323,13 @@ class DeployQueueTests(DeployFixture):
         # 按月归档 (core/job_archive.py, T1138): a release without it takes jobs/archive/ for gone and writes new records beside
         # them; no switch lets it go (--allow-rollback neither), covey_maintenance.py --unarchive first.
         env = self.objects()
-        git = lambda *args: subprocess.run(["git", *args], cwd=REPO, env=env, capture_output=True, text=True).stdout.strip()
-        added = git("log", "--diff-filter=A", "--format=%H", "-1", "HEAD", "--", "covey/core/job_archive.py")
-        if not added:
-            self.skipTest("no history of core/job_archive.py in this checkout (shallow, or not committed yet)")
-        older, head = git("rev-parse", added + "^"), git("rev-parse", "HEAD")
+        env["GIT_INDEX_FILE"] = str(self.root / "index")
+        git = lambda *args: subprocess.run(["git", *args], cwd=self.repo, env=env, capture_output=True, text=True,
+                                           check=True).stdout.strip()
+        git("read-tree", "HEAD")
+        git("rm", "-q", "--cached", "covey/core/job_archive.py")
+        older = git("commit-tree", git("write-tree"), "-m", "before the archive")
+        head = git("commit-tree", "HEAD^{tree}", "-p", older, "-m", "with it")
         month = self.state / "jobs" / "archive" / "2026-10"
         month.mkdir(parents=True)
         (month / "old.json").write_text("{}")
@@ -348,19 +350,19 @@ class DeployQueueTests(DeployFixture):
         # an unknown mode (fail-closed) — a release whose clients do not speak that (CLIENT_PROTO below 2, parsed by AST
         # as one top-level int literal) would write the files behind its back; --allow-rollback neither lets it go.
         env = self.objects()
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, env=env, capture_output=True, text=True).stdout.strip()
+        head = self.head
         self.live(head)
 
         def commit_with_version(content: str, label: str) -> str:
             idx_env = {**env, "GIT_INDEX_FILE": str(self.root / f"idx-{label}")}
-            blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=REPO, env=idx_env,
+            blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.repo, env=idx_env,
                                   input=content, capture_output=True, text=True, check=True).stdout.strip()
-            subprocess.run(["git", "read-tree", "HEAD"], cwd=REPO, env=idx_env, check=True)
+            subprocess.run(["git", "read-tree", "HEAD"], cwd=self.repo, env=idx_env, check=True)
             subprocess.run(["git", "update-index", "--cacheinfo", f"100644,{blob},covey/state/version.py"],
-                           cwd=REPO, env=idx_env, check=True)
-            tree_sha = subprocess.run(["git", "write-tree"], cwd=REPO, env=idx_env,
+                           cwd=self.repo, env=idx_env, check=True)
+            tree_sha = subprocess.run(["git", "write-tree"], cwd=self.repo, env=idx_env,
                                       capture_output=True, text=True, check=True).stdout.strip()
-            return subprocess.run(["git", "commit-tree", tree_sha, "-p", head, "-m", label], cwd=REPO, env=idx_env,
+            return subprocess.run(["git", "commit-tree", tree_sha, "-p", head, "-m", label], cwd=self.repo, env=idx_env,
                                   capture_output=True, text=True, check=True).stdout.strip()
 
         old_sha = commit_with_version("CLIENT_PROTO = 1\n", "proto1")
@@ -424,14 +426,14 @@ class DeployQueueTests(DeployFixture):
 
     def test_the_live_release_manifest_names_its_commits_and_an_unknown_one_needs_a_fetch(self):
         env = self.objects()
-        newer = subprocess.run(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "newer"], cwd=REPO, env=env,
+        newer = subprocess.run(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "newer"], cwd=self.repo, env=env,
                                capture_output=True, text=True).stdout.strip()
         rid = newer[:8] + "-0123abcd"
         (self.data / "releases" / rid).mkdir(parents=True)
         (self.data / "releases" / rid / "RELEASE_MANIFEST").write_text(f"core {newer}\nextension {'0' * 40} acme_ext\n")
         self.live(rid)
         code, out = self.check(env)  # No --ext-repo: only the core is compared, from the manifest's full commit.
-        self.assertEqual(out["pre"]["rollback"], [f"core: {subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip()[:8]} does not contain the live {newer[:8]} (an older or another line)"])
+        self.assertEqual(out["pre"]["rollback"], [f"core: {self.head[:8]} does not contain the live {newer[:8]} (an older or another line)"])
         self.live("0123456789abcdef0123456789abcdef01234567")
         code, out = self.check(env)
         self.assertEqual(code, 1, out)
@@ -440,7 +442,7 @@ class DeployQueueTests(DeployFixture):
         self.assertIn("fetch it first", out["pre"]["rollback"][0])
 
 
-ASSEMBLE = REPO / "scripts" / "assemble_release.py"
+ASSEMBLE = "scripts/assemble_release.py"  # In local_checkout(), as PRECOMPILE.
 CORE_FILES = {"README.md": "core\n", "covey/__init__.py": "", "bin/acme_tool.py": "# forwarder\n",
               "bin/covey_bridge.py": "# bridge\n", "docs/a.md": "a\n"}
 SECOND_FILES = {"covey_second/manifest.py": "SETTINGS = {}\n", "covey_second/bin/covey_second_tool.py": "# tool\n"}
@@ -525,7 +527,7 @@ class AssembleReleaseTests(unittest.TestCase):
         self.second_sha = make_repo(self.second, SECOND_FILES)
 
     def assemble(self, out, *args):
-        child = subprocess.run([sys.executable, "-B", "-I", str(ASSEMBLE), "--core", str(self.core), "--out", str(out),
+        child = subprocess.run([sys.executable, "-B", "-I", str(local_checkout() / ASSEMBLE), "--core", str(self.core), "--out", str(out),
                                 *args], capture_output=True, text=True, timeout=60)
         return child.returncode, child.stdout, child.stderr
 
@@ -548,7 +550,7 @@ class AssembleReleaseTests(unittest.TestCase):
         make_repo(core_with_mkt, market_files)
         out_dir = self.root / "r_mkt"
         child = subprocess.run(
-            [sys.executable, "-B", "-I", str(ASSEMBLE), "--core", str(core_with_mkt), "--ext", str(self.ext), "--out", str(out_dir)],
+            [sys.executable, "-B", "-I", str(local_checkout() / ASSEMBLE), "--core", str(core_with_mkt), "--ext", str(self.ext), "--out", str(out_dir)],
             capture_output=True,
             text=True,
             timeout=60,
@@ -589,7 +591,7 @@ class AssembleReleaseTests(unittest.TestCase):
         sha = make_repo(core2, {**CORE_FILES, "extensions/acme_ext/manifest.py": "OLD = 1\n",
                                 "extensions/acme_ext/old_only.py": "", "extensions/enabled": "acme_ext\n"})
         out = self.root / "r2"
-        child = subprocess.run([sys.executable, "-B", "-I", str(ASSEMBLE), "--core", str(core2), "--out", str(out),
+        child = subprocess.run([sys.executable, "-B", "-I", str(local_checkout() / ASSEMBLE), "--core", str(core2), "--out", str(out),
                                 "--ext", str(self.second), "--ext", str(self.ext), "--ext-ref", self.second_sha],
                                capture_output=True, text=True, timeout=60)
         self.assertEqual(child.returncode, 0, child.stderr)
@@ -648,7 +650,7 @@ class AssembleReleaseTests(unittest.TestCase):
         self.assertIn("no extension package", err)
 
 
-PRECOMPILE = REPO / "scripts" / "precompile_release.py"
+PRECOMPILE = "scripts/precompile_release.py"
 
 
 def fake_release(root, files=None):
@@ -676,7 +678,7 @@ class PrecompileReleaseTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
 
     def run_script(self, release):
-        child = subprocess.run([sys.executable, "-B", "-I", str(PRECOMPILE), str(release)], capture_output=True,
+        child = subprocess.run([sys.executable, "-B", "-I", str(local_checkout() / PRECOMPILE), str(release)], capture_output=True,
                                text=True, timeout=60)
         return child.returncode, child.stderr, json.loads(child.stdout.strip().splitlines()[-1]) if child.stdout else None
 
@@ -698,13 +700,13 @@ class PrecompileReleaseTests(unittest.TestCase):
         self.assertEqual((code, info["ok"], info["failed"]), (0, False, ["covey"]))
         self.assertIn("warning", err)
         self.assertIn("covey/app/__pycache__/x.TAG.pyc", pyc_names(release))
-        self.assertEqual(subprocess.run([sys.executable, "-B", "-I", str(PRECOMPILE), str(self.root / "nowhere")],
+        self.assertEqual(subprocess.run([sys.executable, "-B", "-I", str(local_checkout() / PRECOMPILE), str(self.root / "nowhere")],
                                         capture_output=True, text=True, timeout=60).returncode, 2)
 
     def test_assemble_writes_pyc_only_when_asked_and_a_wrong_interpreter_only_warns(self):
         core = self.root / "core"
         make_repo(core, {"covey/__init__.py": "", "covey/a.py": "A = 1\n", "bin/covey_bridge.py": "# b\n"})
-        run = lambda out, *a: subprocess.run([sys.executable, "-B", "-I", str(ASSEMBLE), "--core", str(core), "--out",
+        run = lambda out, *a: subprocess.run([sys.executable, "-B", "-I", str(local_checkout() / ASSEMBLE), "--core", str(core), "--out",
                                               str(self.root / out), *a], capture_output=True, text=True, timeout=60)
         plain = run("plain")
         self.assertEqual(plain.returncode, 0, plain.stderr)
@@ -739,7 +741,7 @@ class PrecompileReleaseTests(unittest.TestCase):
         )
         out = self.root / "out-nested"
         done = subprocess.run(
-            [sys.executable, "-B", "-I", str(ASSEMBLE), "--core", str(core), "--ext", str(ext_repo), "--out", str(out)],
+            [sys.executable, "-B", "-I", str(local_checkout() / ASSEMBLE), "--core", str(core), "--ext", str(ext_repo), "--out", str(out)],
             capture_output=True,
             text=True,
             timeout=60,
@@ -783,7 +785,7 @@ class DeployPrecompileTests(DeployFixture):
     does not stop it (the stub bootstrap fails on purpose, so nothing is registered)."""
 
     def deploy_into_existing_release(self, files=None):
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+        head = self.head
         # The stub bootstrap is executed, and the test temp dir (/dev/shm under test_map.py) is noexec: link one that is not.
         spare = exec_tempdir()
         self.addCleanup(spare.cleanup)
@@ -818,7 +820,7 @@ class DeployRestartGateTests(DeployFixture):
     first. The stub bootstrap records whether DIR/restart was there when it started, then fails (nothing registered)."""
 
     def test_the_release_is_said_ready_and_the_restart_waits_for_the_gate(self):
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+        head = self.head
         spare = exec_tempdir()  # The stub bootstrap is executed; the test temp dir may be noexec.
         self.addCleanup(spare.cleanup)
         release = fake_release(Path(spare.name) / "release")
@@ -837,6 +839,9 @@ class DeployRestartGateTests(DeployFixture):
             while not (gate / "ready").exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             said["ready"] = json.loads((gate / "ready").read_text())
+            # The script compiles the release between saying ready and waiting: only then is it held at the gate.
+            while not list(self.root.glob("bridge-deploy-*/precompile.log")) and time.monotonic() < deadline:
+                time.sleep(0.05)
             time.sleep(1.5)
             (gate / "restart").touch()
         waiter = threading.Thread(target=beside, daemon=True)
@@ -875,10 +880,10 @@ class DeployShimTests(unittest.TestCase):
         code = next(ast.literal_eval(node.value) for node in ast.walk(ast.parse(self.source()))
                     if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "shim_code" for t in node.targets))
         with tempfile.TemporaryDirectory() as data:
-            done = subprocess.run([sys.executable, "-B", "-c", code, str(REPO), data], capture_output=True, text=True)
+            done = subprocess.run([sys.executable, "-B", "-c", code, str(local_checkout()), data], capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             shim = Path(data) / "bin" / "covey"
-            self.assertIn(str(REPO / "bin"), shim.read_text())
+            self.assertIn(str(local_checkout() / "bin"), shim.read_text())
             self.assertTrue(shim.stat().st_mode & 0o100)  # Executable (os.access says no on a noexec test directory).
 
 

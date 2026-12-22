@@ -13,10 +13,10 @@ from pathlib import Path
 from covey.app.panels import auto_upgrade, self_upgrade
 from covey.core import versions
 from covey.service import doctor_baseline, doctor_words
+from support.checkout import local_checkout
 
-REPO = Path(__file__).resolve().parent.parent
-RELEASE_SCRIPT = REPO / "scripts" / "release.py"
-ASSEMBLE_SCRIPT = REPO / "scripts" / "assemble_release.py"
+RELEASE_SCRIPT = "scripts/release.py"  # In local_checkout(), as the next.
+ASSEMBLE_SCRIPT = "scripts/assemble_release.py"
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "tester",
     "GIT_AUTHOR_EMAIL": "tester@example.com",
@@ -131,7 +131,7 @@ class GitVersionTests(unittest.TestCase):
         self.assertEqual(versions.describe_commit(self.repo, self.dev_head), f"v0.2.0+dev.{self.dev_head[:8]}")
 
         # Dry-run release script makes no changes
-        dry = subprocess.run([sys.executable, "-B", str(RELEASE_SCRIPT), "--repo", str(self.repo),
+        dry = subprocess.run([sys.executable, "-B", str(local_checkout() / RELEASE_SCRIPT), "--repo", str(self.repo),
                               "--version", "v0.3.0", "--skip-privacy", "--json"],
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(dry.returncode, 0, dry.stderr)
@@ -140,7 +140,7 @@ class GitVersionTests(unittest.TestCase):
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.dev_head)
 
         # Apply creates commit + annotated tag and updates pyproject.toml & CHANGELOG.md
-        applied = subprocess.run([sys.executable, "-B", str(RELEASE_SCRIPT), "--repo", str(self.repo),
+        applied = subprocess.run([sys.executable, "-B", str(local_checkout() / RELEASE_SCRIPT), "--repo", str(self.repo),
                                   "--version", "v0.3.0", "--date", "2026-12-05", "--apply", "--skip-privacy", "--json"],
                                  env={**os.environ, **GIT_ENV}, capture_output=True, text=True, timeout=60)
         self.assertEqual(applied.returncode, 0, applied.stderr)
@@ -156,13 +156,13 @@ class GitVersionTests(unittest.TestCase):
         self.assertIn("新增版本化发布能力", between[0]["highlights"])
 
         # Reject lower or duplicate version
-        dup = subprocess.run([sys.executable, "-B", str(RELEASE_SCRIPT), "--repo", str(self.repo),
+        dup = subprocess.run([sys.executable, "-B", str(local_checkout() / RELEASE_SCRIPT), "--repo", str(self.repo),
                               "--version", "v0.3.0", "--skip-privacy"], capture_output=True, text=True, timeout=60)
         self.assertNotEqual(dup.returncode, 0)
 
     def test_assemble_release_writes_version_in_manifest(self):
         out = self.tmp / "rel"
-        done = subprocess.run([sys.executable, "-B", str(ASSEMBLE_SCRIPT), "--core", str(self.repo),
+        done = subprocess.run([sys.executable, "-B", str(local_checkout() / ASSEMBLE_SCRIPT), "--core", str(self.repo),
                                "--core-ref", self.v020, "--out", str(out), "--channel", "stable"],
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)

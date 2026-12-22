@@ -16,12 +16,13 @@ import unittest
 from pathlib import Path
 
 from support import REPO, exec_tempdir
+from support.checkout import local_checkout
 from support import lark_cli_fake
 
 from covey.core import paths
 from covey.service.manager import runtime_environment
 
-UPGRADE = REPO / "scripts" / "upgrade.sh"
+UPGRADE = "scripts/upgrade.sh"  # In local_checkout().
 APP = "cli_up"
 # Records its arguments and environment (FAKE_DEPLOY_LOG), answers what FAKE_DEPLOY_ANSWER says for a check or a deploy.
 FAKE_DEPLOY = """#!/bin/bash
@@ -107,7 +108,7 @@ class UpgradeCase(unittest.TestCase):
         (self.data / "bridge-services" / "services" / f"{name}.json").write_text(json.dumps(record))
 
     def upgrade(self, *argv, **env):
-        done = subprocess.run(["bash", str(UPGRADE), "--repo", str(self.checkout), *argv], env={**self.base, **env},
+        done = subprocess.run(["bash", str(local_checkout() / UPGRADE), "--repo", str(self.checkout), *argv], env={**self.base, **env},
                               capture_output=True, text=True, timeout=300)
         return done.returncode, done.stdout + done.stderr
 
@@ -372,7 +373,7 @@ class RealCheckTests(UpgradeCase):
     def lay_out(self):
         super().lay_out()
         for name in ("bin", "covey"):
-            (self.checkout / name).symlink_to(REPO / name)
+            (self.checkout / name).symlink_to(local_checkout() / name)
 
     def test_the_pre_check_passes_with_the_service_s_environment(self):
         code, out = self.upgrade("--dry-run", COVEY_PINNED_TOPICS="1", LARK_BRIDGE_REVIEW="0")

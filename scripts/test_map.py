@@ -165,6 +165,7 @@ SELF, SELF_TESTS = "scripts/test_map.py", "test_test_map"
 # test_privacy_check reads every file too, but scripts/land.py runs it before every batch (GATE): guards leaves it.
 FORBIDDEN = (Path.home(), Path("/tmp"), Path("/var/tmp"), Path("/dev/shm"))  # Never the ledger's place.
 FAILED = 20  # Test ids a ledger line names at most, see failed_ids().
+LOCAL_COPY = "covey-local-checkout"  # The directory of the tests' copy of the checkout, tests/support/checkout.py NAME.
 SHM = Path("/dev/shm")  # Default base for test temp files, see test_temp().
 # Loaded by child Python processes during build (it is first on their PYTHONPATH).
 CHILD_HOOK = """\
@@ -458,7 +459,11 @@ def build(args) -> int:
 
 
 def repo_path(path) -> str | None:
-    """A path as the interpreter or open() had it -> relative to the repo (posix); None outside it."""
+    """A path as the interpreter or open() had it -> relative to the repo (posix); None outside it. A file of the tests' copy
+    of the checkout is the checkout's: what runs from the copy stays in the map."""
+    parts = Path(path).parts
+    if LOCAL_COPY in parts:
+        return "/".join(parts[parts.index(LOCAL_COPY) + 1:]) or None
     try:
         return Path(path).resolve().relative_to(REPO).as_posix()
     except (ValueError, OSError):

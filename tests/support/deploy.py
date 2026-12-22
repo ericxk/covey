@@ -13,13 +13,19 @@ from pathlib import Path
 
 from covey.service.manager import runtime_environment
 from support import REPO
+from support.checkout import local_checkout
 
-DEPLOY = REPO / "scripts" / "deploy_bridge.sh"
+DEPLOY = REPO / "scripts" / "deploy_bridge.sh"  # To read; a deploy runs the one of local_checkout().
 APP = "cli_test"
 
 
 class DeployFixture(unittest.TestCase):
+    """``self.repo`` (support/checkout.py) is the checkout deployed from, ``self.head`` its commit."""
+
     def setUp(self):
+        self.repo = local_checkout()
+        self.head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True,
+                                   check=True).stdout.strip()
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.data, self.services, self.workdir = self.root / "data", self.root / "services", self.root / "work"
@@ -41,8 +47,8 @@ class DeployFixture(unittest.TestCase):
             "command": [python, "-B", "/releases/old/bin/covey_bridge.py", *args]}))
 
     def deploy(self, *args, env=None):
-        child = subprocess.run(["bash", str(DEPLOY), *args], env=env or self.env, capture_output=True, text=True,
-                               timeout=120)
+        child = subprocess.run(["bash", str(self.repo / "scripts" / DEPLOY.name), *args], env=env or self.env,
+                               capture_output=True, text=True, timeout=120)
         lines = child.stdout.splitlines()
         self.assertEqual(len(lines), 1, child.stdout + child.stderr)
         return child.returncode, json.loads(lines[0])

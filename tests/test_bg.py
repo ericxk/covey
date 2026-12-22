@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import REPO
+from support.checkout import local_checkout
 from support.processes import leftover_check
 
 from covey.app.panels import revisits
@@ -28,7 +28,6 @@ from covey.core.topics import topic_file
 from covey.service import memguard
 
 setUpModule, tearDownModule = leftover_check(timeout=5)
-BIN_BG = REPO / "bin" / "covey_bg.py"
 
 
 def _seed_local_topic(state: Path, topic_id: str, chat_id: str = "oc_owner", workdir: str = "/tmp/work",
@@ -59,8 +58,8 @@ def _seed_turn(state: Path, topic_id: str, chat_id: str = "oc_owner", run_name: 
 def _run_bg_cli(args: list[str], env: dict[str, str], cwd: Path | None = None,
                 timeout: float = 20.0) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-B", str(BIN_BG), *args],
-        cwd=str(cwd or REPO),
+        [sys.executable, "-B", str(local_checkout() / "bin" / "covey_bg.py"), *args],
+        cwd=str(cwd or local_checkout()),
         env=env,
         capture_output=True,
         text=True,
