@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from support import local_dirs
+
 from covey.core import extensions, home, plugin_market, plugin_presets, plugin_store
 from covey.service import plugins as service_plugins
 
@@ -438,6 +440,9 @@ class PresetFlowAndCliTest(unittest.TestCase):
         self.assertIn("1. 插件安装：", only_plugins)
         self.assertNotIn("2. ", only_plugins)
         self.assertNotIn("3. ", only_plugins)
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

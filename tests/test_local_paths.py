@@ -14,6 +14,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from support import local_dirs
+
 from covey.core import local_paths, process
 from covey.state import fs, place
 
@@ -944,6 +946,9 @@ class LocalPathsCliTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(child_tmp.exists())
         self.assertTrue(explicit_tmp.is_dir(), "cleanup_local_tmp must never rmdir explicit COVEY_TMPDIR")
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

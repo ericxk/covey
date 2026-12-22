@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from support import local_dirs
+
 from covey.core import plugin_manifest, plugin_panel, plugin_store
 from covey.service import plugin_dev
 
@@ -1425,6 +1427,9 @@ class PanelDevTemplateAndRulesTests(unittest.TestCase):
         self.assertIn('fill="url(#g1)"', ok_bundle["html"])
         preview_css_ok = plugin_market.preview_install(paths, str(plugin_dir))
         self.assertTrue(preview_css_ok["plan_id"])
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

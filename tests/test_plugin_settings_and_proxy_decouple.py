@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from support import local_dirs
+
 from covey.app.channels.subprocess_adapter import SubprocessChannelAdapter
 from covey.app.channels.text_router import (
     AGENT_SIGNATURE,
@@ -864,6 +866,9 @@ class RetiredSettingsMigrateTests(unittest.TestCase):
             self.assertNotIn("root_id", contact)
             self.assertEqual(json.loads(topic_path.read_text(encoding="utf-8")), topic_data)
             self.assertEqual(migrate.migrate(state), {})
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

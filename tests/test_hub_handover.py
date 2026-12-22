@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from support import local_dirs
+
 from covey.core import extensions, local_paths
 from covey.hub import auth, config as hub_config, http_proto, protocol, server as hub_server, version as hub_version, ws_proto
 from covey.service import hub_host, manager
@@ -553,6 +555,9 @@ class HubHotHandoverAndLockTest(unittest.TestCase):
                     await srv.stop(drain_timeout=0.3)
 
         asyncio.run(scenario())
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

@@ -15,6 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from support import local_dirs
+
 from covey.app.plugins import auth_flow, manager, supervisor
 from covey.core import plugin_logs, plugin_manifest, plugin_market, plugin_rpc, plugin_secrets, plugin_store
 from covey.core.process import process_identity
@@ -1322,6 +1324,9 @@ class PluginLifecycleRaceTests(unittest.TestCase):
             supervisor_mod._parse_capabilities([" outbound_upload_in_cache_dir ", ""]),
             {"outbound_upload_in_cache_dir": True},
         )
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

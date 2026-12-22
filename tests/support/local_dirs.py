@@ -11,15 +11,19 @@ network disk or in a task's own and goes back to the account's home, so each pla
 ``resolve_local_roots`` itself.
 
 ``install`` makes a write that reaches the real directories anyway fail: it raises where it happens, and ``check`` fails the
-test for one that was swallowed or made by a thread. A child process is not watched, only sent elsewhere. Left alone is
-``page/``, the page databases: state/place.py reads no environment variable on purpose, and the tests that start one remove its
+test for one that was swallowed or made by a thread. A child process is not watched, only sent elsewhere. A test module that
+does not import this package gets none of this when run by its name (``python -m unittest test_x`` in tests/): with
+test_map.py or ``discover``, which import it first, a test of such a module that writes logs or caches fails (``_alone``).
+Left alone is ``page/``, the page databases: state/place.py reads no environment variable on purpose, and the tests that start one remove its
 folder. On macOS, where Covey reads no ``XDG_*``, neither is done.
 """
 from __future__ import annotations
 
 import atexit
 import contextlib
+import functools
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -28,6 +32,7 @@ import time
 import unittest
 from pathlib import Path
 
+TESTS = Path(__file__).resolve().parents[1]
 PREFIX = "covey-test-dirs-"  # One per run; each of its test processes has a directory in it.
 XDG = ("XDG_STATE_HOME", "XDG_CACHE_HOME")
 KEPT_SECONDS = 86400  # A directory this old is of a run that was killed.
@@ -118,6 +123,27 @@ def check() -> None:
                                    + "\n  ".join(seen))
 
 
+@functools.lru_cache(maxsize=None)
+def _alone(module) -> bool:
+    """Whether ``module`` is a test module of the core that does not import this package."""
+    path = Path(getattr(sys.modules.get(module), "__file__", None) or "/").resolve()
+    return path.parent == TESTS and not re.search(r"^\s*(?:from|import) support\b", path.read_text(encoding="utf-8"), re.MULTILINE)
+
+
+def _folders() -> set[Path]:
+    """What Covey has made so far in this process's own directory: a folder per state directory or data home."""
+    state, cache = (Path(own[name]) / "covey" for name in XDG)
+    return {*state.glob("*/*"), *cache.glob("*")}
+
+
+def _check_alone(module, before) -> None:
+    new = _folders() - before
+    if new:
+        raise AssertionError(f"{module} makes Covey write logs or caches and does not import support: run by its name it writes "
+                             "them in the account's own directories. Add `from support import local_dirs` and "
+                             "`tearDownModule = local_dirs.check` to it. Written:\n  " + "\n  ".join(sorted(map(str, new))))
+
+
 def install() -> None:
     if not real:
         return
@@ -126,6 +152,8 @@ def install() -> None:
 
     def checked_run(self, result=None):
         self.addCleanup(check)  # The first added runs last: after the test's own cleanups.
+        if _alone(type(self).__module__):
+            self.addCleanup(_check_alone, type(self).__module__, _folders())
         return run(self, result)
 
     unittest.TestCase.run = checked_run

@@ -19,7 +19,7 @@ import time
 import unittest
 from pathlib import Path
 
-from support import REPO, exec_tempdir
+from support import REPO, exec_tempdir, local_dirs
 from support.checkout import local_checkout
 from support import lark_cli_fake
 
@@ -84,7 +84,8 @@ class UpgradeCase(unittest.TestCase):
             path.mkdir(parents=True)
         self.log, self.answer = self.tmp / "deploy-calls.jsonl", self.tmp / "answer.json"
         self.base = {"PATH": os.environ["PATH"], "HOME": str(self.tmp), "LANG": "C.UTF-8", "TMPDIR": str(self.tmp),
-                     "COVEY_DATA_HOME": str(self.data), "FAKE_DEPLOY_LOG": str(self.log), **GIT_ENV}
+                     "COVEY_DATA_HOME": str(self.data), "FAKE_DEPLOY_LOG": str(self.log), **GIT_ENV,
+                     **local_dirs.own}
         self.saved = {**runtime_environment(self.base), "LARK_BRIDGE_REVIEW": "1",
                       "https_proxy": "http://proxy.example.invalid:3128"}
         tools = exec_tempdir()  # The service's lark-cli is a fake npm global one: never the machine's.

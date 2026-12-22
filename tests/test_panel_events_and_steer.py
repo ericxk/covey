@@ -11,6 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from support import local_dirs
+
 from covey.app.plugins import panel_events, plugin_topic_steer
 from covey.app.runtime import JobRegistry
 from covey.app.steer.steering import Steering
@@ -1289,6 +1291,9 @@ class PluginTopicSteerTests(unittest.TestCase):
                     st = svc.handle("st-plg", "host.topic.steer_status", {"delivery_id": rec_item["delivery_id"]})
                     self.assertEqual(st["delivery_status"], jstate)
                     self.assertEqual(st["job_id"], str(jid_i))
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

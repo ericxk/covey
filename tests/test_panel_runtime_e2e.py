@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from support import local_dirs
+
 from covey.app.plugins import panel_events, plugin_topic_steer
 from covey.app.plugins.manager import PluginManager
 from covey.app.web import web_plugins
@@ -1022,6 +1024,9 @@ class PanelRuntimeE2ETests(unittest.TestCase):
                 self.assertEqual(out, {"after_oversized": True})
             finally:
                 sess_big.close()
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

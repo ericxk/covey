@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from support import local_dirs
+
 from covey.core import plugin_manifest, plugin_market, plugin_store
 
 
@@ -410,6 +412,9 @@ class WorkbenchManifestTest(unittest.TestCase):
         unknown["contributes"]["workbench"][0]["capabilities"]["recall_any_message"] = True
         with self.assertRaises(plugin_manifest.ManifestError):
             plugin_manifest.parse_manifest_dict(unknown)
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

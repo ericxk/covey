@@ -16,6 +16,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import local_dirs
+
 from covey.backends.agy import accounts, bridge, errors, home as agy_home, judge, models
 from covey.backends.claude import bridge as claude_bridge
 from covey.core import extensions, providers
@@ -257,6 +259,9 @@ class ClaudeRetiredGatewayExtensionTests(unittest.TestCase):
                     self.assertTrue(backend.retired_gateway(ctx))
                 with mock.patch.object(backend, "model_catalog", return_value={"opus": {}, "acme/neon": {}}):
                     self.assertFalse(backend.retired_gateway(ctx))
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

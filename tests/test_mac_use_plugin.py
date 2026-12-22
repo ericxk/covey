@@ -21,6 +21,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from support import local_dirs
+
 from covey.app.plugins.manager import PluginManager
 from covey.core import plugin_manifest, plugin_market, plugin_store
 from covey.service import plugin_dev
@@ -390,6 +392,9 @@ class RuntimeEndToEndTest(unittest.TestCase):
                 manager.disable_plugin("mac-use")
             finally:
                 manager.close()
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

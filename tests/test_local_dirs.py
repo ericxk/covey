@@ -2,6 +2,7 @@
 writes into the account's real ones fails."""
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import TESTS, local_dirs
 
@@ -21,6 +23,22 @@ import {first}
 from covey.core import local_paths
 roots = local_paths.resolve_local_roots()
 print(roots.logs_root, roots.cache_root, sep="\\n")
+"""
+MODULE = """
+import unittest
+{first}
+from covey.core import local_paths
+
+
+class Made(unittest.TestCase):
+    def test_reads(self):
+        local_paths.resolve_local_roots()
+
+    def test_writes_a_cache(self):
+        (local_paths.resolve_local_roots().cache_root / __name__).mkdir(parents=True)
+
+    def test_writes_logs(self):
+        (local_paths.resolve_local_roots().logs_root / __name__).mkdir(parents=True)
 """
 
 
@@ -100,6 +118,28 @@ class LocalDirsTest(unittest.TestCase):
         unittest.defaultTestLoader.loadTestsFromTestCase(Writes).run(result)
         self.assertEqual(sorted(test._testMethodName for test, _ in result.failures), ["test_here", "test_in_a_thread"])
         self.assertEqual((result.testsRun, result.errors), (3, []))
+
+    def failures(self, name, first):
+        """The tests that fail in a test module of the core that imports ``first``, and what they say."""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp).resolve() / f"{name}.py"
+            path.write_text(MODULE.format(first=first))
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            with mock.patch.dict(sys.modules, {name: module}), mock.patch.object(local_dirs, "TESTS", path.parent):
+                spec.loader.exec_module(module)
+                result = unittest.TestResult()
+                unittest.defaultTestLoader.loadTestsFromModule(module).run(result)
+        self.assertEqual((result.testsRun, result.errors), (3, []))
+        return {test._testMethodName: text for test, text in result.failures}
+
+    def test_a_module_that_writes_without_importing_support_is_named(self):
+        failed = self.failures("test_made_up_alone", "import json as supported")
+        self.assertEqual(sorted(failed), ["test_writes_a_cache", "test_writes_logs"])
+        for text in failed.values():
+            self.assertIn("test_made_up_alone makes Covey write logs or caches and does not import support", text)
+        for number, first in enumerate(("from support import REPO", "import support", "from support.world import wait_for")):
+            self.assertEqual(self.failures(f"test_made_up_{number}", first), {}, first)
 
     def test_one_after_the_last_test_ends_the_process_with_an_error(self):
         done = subprocess.run([sys.executable, "-B", "-c", (

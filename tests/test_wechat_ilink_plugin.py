@@ -40,6 +40,8 @@ from unittest import mock
 import urllib.parse
 import urllib.request
 
+from support import local_dirs
+
 from covey.app.access import Access
 from covey.app.channels.registry import ChannelRegistry
 from covey.app.channels.subprocess_adapter import SubprocessChannelAdapter, capabilities_from_manifest
@@ -1850,6 +1852,9 @@ class ShutdownTests(unittest.TestCase):
         started = time.monotonic()
         self.assertFalse(stuck.shutdown())
         self.assertLess(time.monotonic() - started, 0.15)
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

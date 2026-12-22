@@ -21,6 +21,8 @@ from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
+from support import local_dirs
+
 from covey.app.panels import app_setup
 from covey.app.panels.app_setup import AppSetup, need_dict
 from covey.app.card_actions import ACTIONS
@@ -597,6 +599,9 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(len(lines), 3)  # Two margin rows, the two of the QR, two margin rows: two a line.
         self.assertEqual(len(lines[0]), 6)
         self.assertEqual(lines[1][2:4], "▄▀")
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+from support import local_dirs
+
 from covey.core import plugin_manifest, plugin_market, plugin_secrets, plugin_store
 from covey.service import plugin_dev
 from covey.service import plugins as plugins_cli
@@ -2002,6 +2004,9 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         (bad_dir / "covey-plugin.json").write_text(json.dumps(bad_mf, ensure_ascii=False), encoding="utf-8")
         with self.assertRaises(plugin_manifest.ManifestError):
             plugin_manifest.load_manifest(bad_dir)
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

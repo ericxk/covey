@@ -12,6 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from support import local_dirs
+
 from covey.app.plugins import auth_flow, supervisor
 from covey.app.web import web_plugins
 from covey.core import plugin_manifest, plugin_rpc, plugin_secrets, plugin_store
@@ -451,6 +453,9 @@ class LogoutReachesOnCallPluginTests(unittest.TestCase):
                 wp.execute({"action": "auth_logout", "plugin_id": "demo-oncall"})
         self.assertEqual(self._logout_calls(), [])
         self.assertEqual(plugin_store.get_connection(paths, self.CID)["auth_state"], "signed_in")
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":

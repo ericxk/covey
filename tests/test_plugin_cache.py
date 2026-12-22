@@ -18,6 +18,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from support import local_dirs
+
 from covey.app import access as access_module
 from covey.app.access import OWNER_IDENTITY, Access
 from covey.app.proxy import owner_send
@@ -667,6 +669,9 @@ class OwnerFilesDoNotWaitForAStuckStat(Base):
             self.assertFalse(access.is_owner("ou_second"))
             self.assertGreaterEqual(time.monotonic() - started, 0.5)
         self.assertEqual(access.owner_space(), "oc_owner_dm")
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == "__main__":
