@@ -37,6 +37,7 @@ WS_SERVER_FRAMES = (
     "delta",
     "turn_live",
     "turn_step",
+    "bridge",
     "hub_restarting",
     "ping",
     "pong",

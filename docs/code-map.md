@@ -765,8 +765,10 @@
 | `hub/browser_proxy.py` | WebSocket reverse proxy for `/api/v1/browser/ws` forwarding to the persistent browser live channel |
 | `hub/config.py` | Deployment configuration for the local web hub: ports, public addresses, bind host and TLS paths |
 | `hub/http_proto.py` | Pure-stdlib asyncio HTTP/1.1 parser, response serializer and precompressed static asset server |
+| `hub/page_inbox.py` | Validated `POST /api/v1/ops` inbox writing directly to `workflows(kind='page_op')` via `page_op.put` |
 | `hub/passkey.py` | WebAuthn Passkey registration and authentication with pure-stdlib CBOR and lazy `cryptography` |
 | `hub/protocol.py` | Shared HTTP/WebSocket protocol constants, error codes and canonical write commands for `covey-hub` |
+| `hub/read_views.py` | Read endpoints and canonical entity serializers for the Covey 2.0 direct Hub |
 | `hub/server.py` | Asyncio HTTP/1.1 + WebSocket runtime server for per-`data_home` `covey-hub` |
 | `hub/state_bridge.py` | Non-blocking asyncio UDS client bridging `covey-hub` to mounted `covey-state` instances |
 | `hub/version.py` | Version constants and release source hashing for `covey-hub` hot handover |

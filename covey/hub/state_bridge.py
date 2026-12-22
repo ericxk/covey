@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import inspect
 import itertools
 import json
 import logging
@@ -56,6 +57,8 @@ class ChangeBatch:
     head_seq: int
     min_seq: int
     epoch: int | None = None
+    last_delta_seq: int | None = None
+    more: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -67,6 +70,7 @@ class CursorReady:
     head_seq: int
     min_seq: int
     epoch: int | None = None
+    last_delta_seq: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,6 +82,7 @@ class ResyncNotice:
     generation: str
     min_seq: int
     head_seq: int
+    last_delta_seq: int | None = None
 
 
 async def _write_frame(writer: asyncio.StreamWriter, message: dict, timeout: float) -> None:
@@ -224,6 +229,7 @@ class BotStateBridge:
 
         self.generation: str = ""
         self.head_seq: int = 0
+        self.last_delta_seq: int = 0
         self.min_seq: int = 0
         self.epoch: int | None = None
         self.connected: bool = False
@@ -245,10 +251,14 @@ class BotStateBridge:
         with contextlib.suppress(ValueError):
             self._listeners.remove(callback)
 
-    def _emit(self, event: ChangeBatch | CursorReady | ResyncNotice) -> None:
+    async def _emit(self, event: ChangeBatch | CursorReady | ResyncNotice) -> None:
         for callback in list(self._listeners):
             try:
-                callback(event)
+                ret = callback(event)
+                if inspect.isawaitable(ret):
+                    await ret
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:  # noqa: BLE001 - isolate subscriber exceptions from watcher loop
                 _LOG.warning("state_bridge listener error for %s: %s", self.bot_id, exc)
 
@@ -294,6 +304,8 @@ class BotStateBridge:
                 await conn.connect(timeout=rem)
             rem = max(0.05, deadline - time.monotonic())
             result, _ = await conn.call(op, args or {}, timeout=rem)
+            if conn.generation and not self.generation:
+                self.generation = conn.generation
             healthy = True
             return result
         except StateBridgeError:
@@ -308,8 +320,31 @@ class BotStateBridge:
                     conn.close()
             self._pool_sem.release()
 
-    async def _probe_cursor(self, conn: _AsyncStateConn, generation: str) -> tuple[str, int, int]:
-        """Accurately read ``(generation, head_seq, min_seq)`` without broadcasting historical rows."""
+    @staticmethod
+    def _extract_last_delta_seq(payload: dict) -> int | None:
+        raw = payload.get("last_delta_seq")
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return raw
+        return None
+
+    async def _read_last_delta_seq(
+        self,
+        conn: _AsyncStateConn,
+        generation: str,
+        after_seq: int,
+    ) -> int | None:
+        try:
+            res, _ = await conn.call(
+                "changes.since",
+                {"generation": generation, "after_seq": after_seq, "limit": 1},
+                timeout=self.query_timeout,
+            )
+            return self._extract_last_delta_seq(res)
+        except StateBridgeError:
+            return None
+
+    async def _probe_cursor(self, conn: _AsyncStateConn, generation: str) -> tuple[str, int, int, int | None]:
+        """Accurately read ``(generation, head_seq, min_seq, last_delta_seq)`` without broadcasting historical rows."""
         try:
             res, _ = await conn.call(
                 "changes.since",
@@ -319,14 +354,16 @@ class BotStateBridge:
             gen = str(res.get("generation") or generation)
             head = int(res.get("latest_seq") or 0)
             min_s = int(res.get("min_changes_seq") or 0)
-            return gen, head, min_s
+            last_delta = self._extract_last_delta_seq(res)
+            return gen, head, min_s, last_delta
         except StateBridgeError as exc:
             if exc.code in ("cursor_expired", "generation_changed"):
                 detail = exc.detail or {}
                 gen = str(detail.get("generation") or conn.generation or generation)
                 min_s = int(detail.get("min_seq") or 0)
-                head = int(detail.get("head_seq") or 0)
-                return gen, max(head, max(min_s - 1, 0)), min_s
+                head = max(int(detail.get("head_seq") or 0), max(min_s - 1, 0))
+                last_delta = await self._read_last_delta_seq(conn, gen, head)
+                return gen, head, min_s, last_delta
             if exc.code != "unknown_op":
                 raise
 
@@ -340,14 +377,15 @@ class BotStateBridge:
             gen = str(res.get("generation") or generation)
             head = int(res.get("latest_seq") or 0)
             min_s = int(res.get("min_changes_seq") or 0)
-            return gen, head, min_s
+            last_delta = self._extract_last_delta_seq(res)
+            return gen, head, min_s, last_delta
         except StateBridgeError as exc:
             if exc.code in ("cursor_expired", "generation_changed"):
                 detail = exc.detail or {}
                 gen = str(detail.get("generation") or conn.generation or generation)
                 min_s = int(detail.get("min_seq") or 0)
-                head = int(detail.get("head_seq") or 0)
-                return gen, max(head, max(min_s - 1, 0)), min_s
+                head = max(int(detail.get("head_seq") or 0), max(min_s - 1, 0))
+                return gen, head, min_s, None
             raise
 
     async def _watch_loop(self) -> None:
@@ -365,35 +403,39 @@ class BotStateBridge:
                     raise StateBridgeError("busy", "state service has not published a generation")
 
                 if not self.generation:
-                    probed_gen, latest_seq, min_seq = await self._probe_cursor(conn, new_gen)
+                    probed_gen, latest_seq, min_seq, last_delta = await self._probe_cursor(conn, new_gen)
                     self.generation = probed_gen
                     self.head_seq = latest_seq
+                    self.last_delta_seq = latest_seq if last_delta is None else last_delta
                     self.min_seq = min_seq
                     self.epoch = new_epoch
                     self.connected = True
-                    self._emit(
+                    await self._emit(
                         CursorReady(
                             bot_id=self.bot_id,
                             generation=probed_gen,
                             head_seq=latest_seq,
                             min_seq=min_seq,
                             epoch=new_epoch,
+                            last_delta_seq=last_delta,
                         )
                     )
                 elif new_gen != self.generation:
-                    probed_gen, latest_seq, min_seq = await self._probe_cursor(conn, new_gen)
+                    probed_gen, latest_seq, min_seq, last_delta = await self._probe_cursor(conn, new_gen)
                     self.generation = probed_gen
                     self.head_seq = latest_seq
+                    self.last_delta_seq = latest_seq if last_delta is None else last_delta
                     self.min_seq = min_seq
                     self.epoch = new_epoch
                     self.connected = True
-                    self._emit(
+                    await self._emit(
                         ResyncNotice(
                             bot_id=self.bot_id,
                             reason="generation_changed",
                             generation=probed_gen,
                             min_seq=min_seq,
                             head_seq=latest_seq,
+                            last_delta_seq=last_delta,
                         )
                     )
                 else:
@@ -415,18 +457,21 @@ class BotStateBridge:
                             detail = exc.detail or {}
                             gen = str(detail.get("generation") or conn.generation or self.generation)
                             min_s = int(detail.get("min_seq") or 0)
-                            head_s = int(detail.get("head_seq") or 0)
+                            head_s = max(int(detail.get("head_seq") or 0), max(min_s - 1, 0))
                             reason = "generation_changed" if exc.code == "generation_changed" else "cursor_expired"
+                            last_delta = await self._read_last_delta_seq(conn, gen, head_s)
                             self.generation = gen
                             self.min_seq = min_s
-                            self.head_seq = max(head_s, max(min_s - 1, 0))
-                            self._emit(
+                            self.head_seq = head_s
+                            self.last_delta_seq = head_s if last_delta is None else last_delta
+                            await self._emit(
                                 ResyncNotice(
                                     bot_id=self.bot_id,
                                     reason=reason,
                                     generation=gen,
                                     min_seq=min_s,
                                     head_seq=self.head_seq,
+                                    last_delta_seq=last_delta,
                                 )
                             )
                             continue
@@ -442,6 +487,7 @@ class BotStateBridge:
                     res_gen = str(res.get("generation") or self.generation)
                     res_min = int(res.get("min_changes_seq") or self.min_seq)
                     res_head = int(res.get("latest_seq") or self.head_seq)
+                    res_last_delta = self._extract_last_delta_seq(res)
                     if res_gen:
                         self.generation = res_gen
                     self.min_seq = res_min
@@ -449,7 +495,11 @@ class BotStateBridge:
                         last_row_seq = int(rows[-1].get("seq") or res_head)
                         batch_head = last_row_seq if more else max(res_head, last_row_seq)
                         self.head_seq = max(self.head_seq, batch_head)
-                        self._emit(
+                        batch_last_delta: int | None = None
+                        if res_last_delta is not None:
+                            batch_last_delta = min(res_last_delta, last_row_seq) if more else res_last_delta
+                            self.last_delta_seq = max(self.last_delta_seq, batch_last_delta)
+                        await self._emit(
                             ChangeBatch(
                                 bot_id=self.bot_id,
                                 generation=self.generation,
@@ -457,10 +507,14 @@ class BotStateBridge:
                                 head_seq=batch_head,
                                 min_seq=self.min_seq,
                                 epoch=reply_epoch,
+                                last_delta_seq=batch_last_delta,
+                                more=more,
                             )
                         )
                     else:
                         self.head_seq = max(self.head_seq, res_head)
+                        if res_last_delta is not None:
+                            self.last_delta_seq = max(self.last_delta_seq, res_last_delta)
             except asyncio.CancelledError:
                 raise
             except (OSError, EOFError, ValueError, wire.TooLarge, asyncio.TimeoutError, StateBridgeError) as exc:
@@ -545,12 +599,25 @@ class StateBridgeRegistry:
     def bot_ids(self) -> tuple[str, ...]:
         return tuple(sorted(self._bots))
 
+    def default_bot_id(self) -> str:
+        """Canonical lexicographically-first mounted ``bot_id`` (shared rule with ``WsHub``)."""
+        ids = self.bot_ids()
+        return ids[0] if ids else ""
+
+    def resolve(self, bot_id: str = "") -> BotStateBridge | None:
+        """Resolve an explicit ``bot_id`` (exact match) or the default primary mounted bot when omitted."""
+        key = str(bot_id or "").strip()
+        if key:
+            return self._bots.get(key)
+        default_id = self.default_bot_id()
+        return self._bots.get(default_id) if default_id else None
+
     def primary_cursor(self) -> tuple[str, int, int]:
         """Return ``(generation, head_seq, min_seq)`` of the primary mounted bot, or defaults."""
-        if not self._bots:
+        first = self.resolve()
+        if first is None:
             return ("default", 0, 0)
-        first = self._bots[sorted(self._bots)[0]]
-        return (first.generation or "default", first.head_seq, first.min_seq)
+        return (first.generation or "default", first.last_delta_seq, first.min_seq)
 
     def _scan_manifests(
         self,
@@ -586,7 +653,7 @@ class StateBridgeRegistry:
                     continue
                 bot_id = str(manifest.get("id") or place.service_key(bot_dir))
                 bot_lock_root = cenv.get(file_lock.LOCK_ROOT_ENV, None, env_map) or lock_root
-                sock = place.socket_path(bot_lock_root, place.service_key(bot_dir))
+                sock = place.page_socket_path(bot_dir, bot_lock_root)
             except (OSError, ValueError, RuntimeError) as exc:
                 _LOG.warning("skipping state manifest %s: %s", manifest_file.name, exc)
                 continue

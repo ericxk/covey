@@ -674,6 +674,12 @@ def watch(
     return thread
 
 
+def pair_url(host: str, port: int, token: str) -> str:
+    """Format one-time pairing URL normalizing loopback bind hosts to ``localhost`` so cookies align."""
+    pair_host = "localhost" if host in ("127.0.0.1", "::1", "localhost") else hub_config.url_host(host)
+    return f"http://{pair_host}:{port}/pair?token={token}"
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for ``bin/covey_hub.py`` (``serve``, ``status``, ``stop``, ``drain``, ``pair``)."""
     parser = argparse.ArgumentParser(
@@ -699,14 +705,14 @@ def main(argv: list[str] | None = None) -> int:
                 token = str(ans["token"])
                 pair_path = str(ans.get("path") or (hub_config.hub_dir(data_home) / hub_config.PAIR_LOGIN_FILE))
                 bound_port = int(ans.get("port") or 0) or cfg.port
-                url = f"http://{cfg.host}:{bound_port}/pair?token={token}"
+                url = pair_url(cfg.host, bound_port, token)
                 print(json.dumps({"ok": True, "url": url, "token": token, "path": pair_path}, ensure_ascii=False))
                 return 0
         except Unreachable:
             pass
         store = auth_store.AuthStore(data_home)
         token, pair_path = store.issue_pair_token()
-        url = f"http://{cfg.host}:{cfg.port}/pair?token={token}"
+        url = pair_url(cfg.host, cfg.port, token)
         print(json.dumps({"ok": True, "url": url, "token": token, "path": str(pair_path)}, ensure_ascii=False))
         return 0
 

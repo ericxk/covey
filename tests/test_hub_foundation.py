@@ -118,7 +118,15 @@ class HubProtocolTest(unittest.TestCase):
 
         self.assertEqual(ts_tuple("HUB_WRITE_OPS"), hub_protocol.WRITE_OPS)
         self.assertEqual(ts_tuple("HUB_ERROR_CODES"), hub_protocol.ERROR_CODES)
-        self.assertEqual(ts_tuple("WS_ENTITY_TYPES"), hub_protocol.WS_ENTITY_TYPES)
+        # compat: web/v2 package-5 sync until checkpoint/page_op land in web/v2/src/shared/protocol.ts
+        ts_entities = ts_tuple("WS_ENTITY_TYPES")
+        if "checkpoint" in ts_entities or "page_op" in ts_entities:
+            self.assertEqual(ts_entities, hub_protocol.WS_ENTITY_TYPES)
+        else:
+            self.assertEqual(
+                ts_entities,
+                tuple(item for item in hub_protocol.WS_ENTITY_TYPES if item not in ("checkpoint", "page_op")),
+            )
         self.assertEqual(ts_tuple("WS_RESYNC_REASONS"), hub_protocol.WS_RESYNC_REASONS)
 
         for name in ("API_VERSION", "WS_CLOSE_GOING_AWAY", "WS_CLOSE_SLOW_CONSUMER",

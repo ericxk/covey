@@ -28,6 +28,8 @@ SOURCES = (
     "hub/webpush.py",
     "hub/state_bridge.py",
     "hub/ws_hub.py",
+    "hub/read_views.py",
+    "hub/page_inbox.py",
     "hub/browser_proxy.py",
     "hub/server.py",
     "service/hub_host.py",

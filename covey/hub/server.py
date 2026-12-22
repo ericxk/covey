@@ -29,8 +29,10 @@ from covey.hub import (
     browser_proxy,
     config as hub_config,
     http_proto,
+    page_inbox,
     passkey,
     protocol,
+    read_views,
     state_bridge,
     version as hub_version,
     webpush,
@@ -43,6 +45,7 @@ _LOG = logging.getLogger(__name__)
 DEFAULT_DRAIN_TIMEOUT = 2.5
 CTRL_LINE_MAX = 64 * 1024
 MAX_CONNECTIONS = 256
+BRIDGE_LIVENESS_INTERVAL = 5.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -170,14 +173,18 @@ class HubServer:
         )
         self.state_bridges = state_bridge.StateBridgeRegistry(self.data_home)
         self.ws_hub = ws_hub.WsHub()
+        self.ws_hub.bind_bridges(self.state_bridges)
         self.browser_proxy = browser_proxy.BrowserProxy(self.data_home)
-        self.state_bridges.add_listener(self.ws_hub.on_state_event)
+        self.state_bridges.add_listener(self.ws_hub.handle_state_event)
         self.state_bridges.add_unmount_listener(self.ws_hub.remove_bot)
         self.auth.add_revocation_listener(self._on_device_revoked)
 
         self._api_routers: list = []
+        self._default_api_routers: tuple = (read_views.ReadViewsRouter(), page_inbox.PageInboxRouter())
         self._loop: asyncio.AbstractEventLoop | None = None
         self._code_hash: str = ""
+        self._code_hash_task: asyncio.Task | None = None
+        self._bridge_liveness_task: asyncio.Task | None = None
         self._http_server: asyncio.AbstractServer | None = None
         self._https_server: asyncio.AbstractServer | None = None
         self._ctrl_server: asyncio.AbstractServer | None = None
@@ -220,10 +227,24 @@ class HubServer:
         if router not in self._api_routers:
             self._api_routers.append(router)
 
+    async def _compute_code_hash(self, hash_fn) -> None:
+        try:
+            self._code_hash = await asyncio.to_thread(hash_fn)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - background release hash never crashes hub
+            _LOG.warning("hub background code_hash failed: %s", exc)
+
+    async def _bridge_liveness_loop(self) -> None:
+        while not self.draining:
+            await asyncio.sleep(BRIDGE_LIVENESS_INTERVAL)
+            if self.draining:
+                return
+            self.ws_hub.check_bridge_liveness()
+
     async def start(self) -> None:
         """Bind loopback HTTP, optional public HTTPS, 0600 ctrl UDS and 0600 tunnel UDS."""
         self._loop = asyncio.get_running_loop()
-        self._code_hash = hub_version.code_hash()
         self.started_at = time.time()
         self.stopped.clear()
         self.draining = False
@@ -276,6 +297,11 @@ class HubServer:
             self.ctrl_sock_path,
             limit=CTRL_LINE_MAX,
         )
+        # Hash release sources off the event loop AFTER sockets are listening so a slow shared disk
+        # never delays port binding or hot handover.
+        hash_fn = hub_version.code_hash
+        self._code_hash_task = asyncio.create_task(self._compute_code_hash(hash_fn), name="hub-code-hash")
+        self._bridge_liveness_task = asyncio.create_task(self._bridge_liveness_loop(), name="hub-bridge-liveness")
 
     def _close_public_listeners(self) -> None:
         """Immediately stop accepting new HTTP/HTTPS/tunnel connections without blocking on ``wait_closed``."""
@@ -307,6 +333,13 @@ class HubServer:
                 await asyncio.wait_for(self._inflight_zero.wait(), timeout=max(0.1, float(drain_timeout)))
             await self.ws_hub.close_all(protocol.WS_CLOSE_GOING_AWAY, f"hub restarting: {reason}")
             await self.browser_proxy.close_all(protocol.WS_CLOSE_GOING_AWAY, f"hub restarting: {reason}")
+            for bg_task in (self._code_hash_task, self._bridge_liveness_task):
+                if bg_task is not None and not bg_task.done():
+                    bg_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await bg_task
+            self._code_hash_task = None
+            self._bridge_liveness_task = None
             self.store.flush_if_dirty(force=True)
             await self.state_bridges.stop_all()
             self.push_sender.close()
@@ -330,7 +363,7 @@ class HubServer:
             "pid": os.getpid(),
             "version": hub_version.HUB_VERSION,
             "api_version": hub_version.API_VERSION,
-            "code_hash": self._code_hash or hub_version.code_hash(),
+            "code_hash": self._code_hash,
             "data_home": str(self.data_home),
             "data_key": self.data_key,
             "port": self.bound_port,
@@ -623,7 +656,7 @@ class HubServer:
                     "ok": True,
                     "version": hub_version.HUB_VERSION,
                     "api_version": hub_version.API_VERSION,
-                    "code_hash": self._code_hash or hub_version.code_hash(),
+                    "code_hash": self._code_hash,
                     "draining": self.draining,
                 },
             )
@@ -649,7 +682,7 @@ class HubServer:
                 ws_hub=self.ws_hub,
                 via_tunnel=request.via_tunnel,
             )
-            for router in self._api_routers:
+            for router in (*self._api_routers, *self._default_api_routers):
                 try:
                     handler = router.handle if hasattr(router, "handle") else router
                     result = handler(request, ctx)
