@@ -10,72 +10,19 @@ from __future__ import annotations
 import re
 
 from covey.core.channel_ids import (
+    BRIDGE_SYNTHETIC_PREFIXES,
+    OWNER_SYNTHETIC_PREFIXES,
+    REPLACEMENT_SUFFIX as _REPLACEMENT_SUFFIX,
+    SYNTHETIC_MESSAGE_PREFIXES,
     is_external_message_id,
     is_owner_direct_message_id,
     parse_channel,
+    unwrap_edit_id,
 )
 
 FEISHU_MESSAGE_ID_RE = re.compile(r"om_[A-Za-z0-9_-]+")
-# Task card replacements append ``-replacement-<ms>`` to the original job message ID; that suffix
-# must never pass the Feishu ``om_...`` allowlist.
-_REPLACEMENT_SUFFIX = re.compile(r"-replacement-\d+$")
-
-# Synthetic IDs that are not Feishu ``om_...`` messages, yet may still carry the owner's own words
-# (web console input, question card answers, held notes, requeued supplements, quick asks, lead talks).
-OWNER_SYNTHETIC_PREFIXES = (
-    "web-",
-    "answer-",
-    "ask-",
-    "quick-",
-    "note-",
-    "talk-",
-    "requeue-",
-)
-
-# Synthetic IDs created for Bridge-initiated turns where no owner spoke (revisits, hand-ons,
-# retries, scheduled wakes, peer collaborations, lead wakes, reviews, recalls).
-BRIDGE_SYNTHETIC_PREFIXES = (
-    "recall-",
-    "lead-",
-    "project-lead-",
-    "project-pause-",
-    "collab-",
-    "main-",
-    "peer-",
-    "revisit-",
-    "bg-wake-",
-    "recover-",
-    "retry-",
-    "auto-retry-",
-    "policy-retry-",
-    "cron-",
-    "schedule-",
-    "wake-",
-    "question-output-",
-    "review-",
-)
-
-# All synthetic message ID prefixes generated internally for turns without a Feishu message of their own.
-SYNTHETIC_MESSAGE_PREFIXES = OWNER_SYNTHETIC_PREFIXES + BRIDGE_SYNTHETIC_PREFIXES
-
 # What an edited message's text begins with as it reaches a model (app/steer/source_watch.py edited_text): the Bridge's words.
 EDIT_HEAD = "【用户编辑了刚才的消息】修改后的全文如下，以它为准；按原文已经做了的部分，需要时调整："
-
-
-def unwrap_edit_id(value) -> str:
-    """Strip ``edit-<id>-<stamp>`` wrappers around a message ID, returning '' on malformed input."""
-    raw = str(value or "").strip()
-    while raw.startswith("edit-"):
-        rest = raw[len("edit-"):]
-        if "-" not in rest:
-            return ""
-        unwrapped, _, stamp = rest.rpartition("-")
-        if not unwrapped or not stamp or unwrapped == raw:
-            return ""
-        if rest.startswith(SYNTHETIC_MESSAGE_PREFIXES) and not unwrapped.startswith(SYNTHETIC_MESSAGE_PREFIXES):
-            return rest  # ``edit-web-<id>`` with no stamp: "web" is what is left of the prefix, no id.
-        raw = unwrapped
-    return raw
 
 
 def is_synthetic_message_id(value) -> bool:
@@ -83,7 +30,7 @@ def is_synthetic_message_id(value) -> bool:
     raw = str(value or "").strip()
     if not raw:
         return False
-    unwrapped = unwrap_edit_id(raw) if raw.startswith("edit-") else raw
+    unwrapped = unwrap_edit_id(raw)
     if not unwrapped:
         return True
     if unwrapped.startswith(SYNTHETIC_MESSAGE_PREFIXES):

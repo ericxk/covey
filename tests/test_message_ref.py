@@ -9,7 +9,7 @@ from unittest import mock
 
 from covey.app.memory import memory_learn
 from covey.app.steer.steering import Steering
-from covey.core import message_ref, placement, text
+from covey.core import channel_ids, message_ref, placement, text
 from covey.core.deliveries import QUEUED_STEER, delivery_path, save_delivery
 
 
@@ -91,6 +91,41 @@ class MessageRefTest(unittest.TestCase):
         self.assertEqual(message_ref.unwrap_edit_id("edit-"), "")
         self.assertEqual(message_ref.unwrap_edit_id("edit-only-"), "")
         self.assertTrue(message_ref.is_synthetic_message_id("edit-"))
+
+    def test_an_edits_id_says_one_message_whoever_asks(self):
+        """One function takes it apart (core/channel_ids.py ``unwrap_edit_id``): whose words it carries, its channel, what to
+        reply to and whether it is the Bridge's own are all said of the same message."""
+        at, later = "1796458598020", "1796458599000"
+        for wrapped, plain in ((f"edit-om_his-{at}", "om_his"), (f"edit-om_a-b-{at}", "om_a-b"), ("edit-om_a-b", "om_a-b"),
+                               (f"edit-om_1796458598020-{at}", "om_1796458598020"), (f"edit-om_a--{at}", "om_a-"),
+                               ("edit-web-abc", "web-abc"), (f"edit-web-abc-{at}", "web-abc"), ("edit-web-op-1", "web-op-1"),
+                               (f"edit-web-op-1-{at}", "web-op-1"), (f"edit-web-{at}", f"web-{at}"),
+                               ("edit-requeue-1f2e", "requeue-1f2e"), ("edit-requeue-a-b", "requeue-a-b"),
+                               (f"edit-auto-retry-{at}", f"auto-retry-{at}"), ("edit-edit-web-99", "web-99"),
+                               (f"edit-edit-om_a-b-{at}-{later}", "om_a-b"), (f"edit-edit-web-op-1-{at}-{later}", "web-op-1"),
+                               ("edit-m_acme__acct__k-1", "m_acme__acct__k-1"), (f"edit-m_acme__acct__k-1-{at}", "m_acme__acct__k-1"),
+                               ("om_his", "om_his"), ("web-op-1", "web-op-1")):
+            with self.subTest(wrapped):
+                self.assertEqual(message_ref.unwrap_edit_id(wrapped), plain)
+                self.assertEqual(channel_ids.is_owner_direct_message_id(wrapped), channel_ids.is_owner_direct_message_id(plain))
+                self.assertEqual(channel_ids.parse_channel(wrapped), channel_ids.parse_channel(plain))
+                self.assertEqual(channel_ids.is_external_message_id(wrapped), channel_ids.is_external_message_id(plain))
+                self.assertEqual(message_ref.feishu_reply_id(wrapped), message_ref.feishu_reply_id(plain))
+                self.assertEqual(message_ref.normalize_reply_target(wrapped), message_ref.normalize_reply_target(plain))
+                self.assertEqual(message_ref.is_synthetic_message_id(wrapped), message_ref.is_synthetic_message_id(plain))
+        for bad in ("edit-", "edit-only-", f"edit-om_1-replacement-{at}", f"edit-om_1-replacement-{at}-{later}"):
+            self.assertEqual(message_ref.feishu_reply_id(bad), "", bad)
+            self.assertFalse(channel_ids.is_owner_direct_message_id(bad), bad)
+
+    def test_no_other_module_takes_an_edits_id_apart(self):
+        import ast
+
+        root = Path(channel_ids.__file__).parents[1]
+        found = {path.relative_to(root).as_posix() for path in root.rglob("*.py")
+                 for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                 if isinstance(node, ast.Constant) and node.value == "edit-"}
+        # Its only maker (app/steer/source_watch.py) writes f"edit-{…}-{…}"; it is put together nowhere else and read in one.
+        self.assertEqual(found - {"app/steer/source_watch.py"}, {"core/channel_ids.py"})
 
     def test_every_declared_synthetic_prefix_is_rejected_by_normalize_and_feishu(self):
         for prefix in message_ref.SYNTHETIC_MESSAGE_PREFIXES:

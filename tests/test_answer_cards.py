@@ -1379,7 +1379,7 @@ class RedeliveryTest(Case):
         from covey.feishu import transport
         from covey.feishu.delivery import safe_idempotency_key
 
-        self.assertEqual(answer_cards.owner_message(self.state, {"message_id": "edit-om_1-2000"}), "om_1")
+        self.assertEqual(answer_cards.owner_message(self.state, {"message_id": "edit-om_1-1796458598020"}), "om_1")
         first = self.first()
         previous = transport.configure_receipts(self.state)
         self.addCleanup(transport.configure_receipts, previous)
@@ -1388,9 +1388,9 @@ class RedeliveryTest(Case):
         write_json(receipt, {
             "fingerprint": "old-edit-argv",
             "failure": {"category": "validation", "retryable": False, "ambiguous": False,
-                        "detail": 'invalid message ID "edit-om_1-2000": must start with om_'},
+                        "detail": 'invalid message ID "edit-om_1-1796458598020": must start with om_'},
         })
-        dirty_record = {**self.record, "message_id": "edit-om_1-2000", "reply_to_message_id": "edit-om_1-2000",
+        dirty_record = {**self.record, "message_id": "edit-om_1-1796458598020", "reply_to_message_id": "edit-om_1-1796458598020",
                         "chat_id": "oc_1", "topic_id": "t1", "delivery_ok": False, "status": "failed",
                         "execution_status": "done", "card_message_id": "om_card", "model": "claude-opus-5-5",
                         "effort": "xhigh", "workspace_name": self.ctx.workspace_name,
@@ -1413,7 +1413,7 @@ class RedeliveryTest(Case):
         authorized = mock.MagicMock()
         authorized.return_value.__enter__.return_value = (self.reply, SimpleNamespace(job_status="completed", notice=str),
                                                           dirty_record)
-        dirty_ctx = dataclasses.replace(self.ctx, reply_to_message_id="edit-om_1-2000")
+        dirty_ctx = dataclasses.replace(self.ctx, reply_to_message_id="edit-om_1-1796458598020")
         with mock.patch("covey.app.turns.redelivery.authorized_delivery", authorized), \
                 mock.patch("covey.app.turns.redelivery.display_saved_reply", return_value=self.reply.text), \
                 mock.patch("covey.app.turns.redelivery.upsert_job_record") as upsert, \

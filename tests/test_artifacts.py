@@ -674,7 +674,7 @@ class ArtifactTest(TopicFixture, unittest.TestCase):
         from covey.core.topics import topic_file
 
         upload_ok = subprocess.CompletedProcess([], 0, '{"data":{"file_key":"file-test"}}', "")
-        edited = {**self.record, "key": "art-edit", "reply_to_message_id": "edit-om_a-2000"}
+        edited = {**self.record, "key": "art-edit", "reply_to_message_id": "edit-om_a-1796458598020"}
         with mock.patch("covey.feishu.drive.subprocess.run", return_value=upload_ok), FakeCardKit({"data": {}}) as send:
             self.assertEqual(self.app.artifacts.send_artifact(self.ctx_topic, edited, artifact_key(str(self.file))), "")
         self.assertEqual(send.last.path, "/open-apis/im/v1/messages/om_a/reply")

@@ -441,7 +441,7 @@ class SourceWatchTest(TopicFixture, unittest.TestCase):
         inline = SimpleNamespace(CARD_UPDATES="card-updates", start=lambda _kind, fn, *a: fn(*a))
         with mock.patch("covey.core.butler.enabled", return_value=True), \
                 mock.patch("covey.app.steer.steering.background", inline):
-            for mid, expected_reply in (("edit-om_b1-2000", "om_b1"), ("recall-om_b2", "")):
+            for mid, expected_reply in (("edit-om_b1-1796458598020", "om_b1"), ("recall-om_b2", "")):
                 path = delivery_path(self.ctx.state_dir, butler_id, mid)
                 rec = {"mid": mid, "token": f"tok-{mid}", "topic_id": butler_id, "chat_id": "oc_chat",
                        "job_key": "om_b1", "status": "sent", "target_ended": True,

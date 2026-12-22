@@ -288,7 +288,7 @@ class TopicDeliveryTest(unittest.TestCase):
         self.assertEqual(normalize_reply_target("edit-om_a-b-1796458598020"), "om_a-b")
         self.assertEqual(feishu_reply_id("edit-om_x100abc-1796458598020"), "om_x100abc")
         for synthetic in ("recall-om_1", "web-op1", "lead-p1-1", "collab-c1", "requeue-abc",
-                          "answer-tok", "ask-1", "main-1", "revisit-1", "edit-web-op1-1234"):
+                          "answer-tok", "ask-1", "main-1", "revisit-1", "edit-web-op1-1796458598020"):
             self.assertEqual(normalize_reply_target(synthetic), "", synthetic)
             self.assertEqual(feishu_reply_id(synthetic), "", synthetic)
         self.assertEqual(feishu_reply_id("unknown-synthetic-1"), "")
@@ -303,8 +303,8 @@ class TopicDeliveryTest(unittest.TestCase):
             self.assertNotIn("--message-id", top_argv)
             self.assertEqual(top_argv[top_argv.index("--chat-id") + 1], "oc_1")
 
-        self.assertEqual(card_target(BridgeReplyJob(1, "q", "oc_1", "edit-om_1-2000", 0,
-                                                    reply_to_message_id="edit-om_1-2000")), "om_1")
+        self.assertEqual(card_target(BridgeReplyJob(1, "q", "oc_1", "edit-om_1-1796458598020", 0,
+                                                    reply_to_message_id="edit-om_1-1796458598020")), "om_1")
         self.assertEqual(card_target(BridgeReplyJob(1, "q", "oc_1", "recall-om_1", 0,
                                                     reply_to_message_id="recall-om_1")), "")
 
@@ -314,7 +314,7 @@ class TopicDeliveryTest(unittest.TestCase):
             messenger.reply_image("named", "recall-om_1", Path("/tmp/a.png"))
         with mock.patch("covey.feishu.messenger.subprocess.run",
                         return_value=subprocess.CompletedProcess([], 0, "{}", "")) as run:
-            messenger.reply_image("named", "edit-om_1-2000", Path("/tmp/a.png"))
+            messenger.reply_image("named", "edit-om_1-1796458598020", Path("/tmp/a.png"))
             argv = run.call_args.args[0]
         self.assertEqual(argv[argv.index("--message-id") + 1], "om_1")
 
@@ -342,10 +342,10 @@ class SyntheticTopicResolutionTest(TopicFixture, unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"topic_id": butler_id, "chat_id": "oc_chat", "root_id": "",
                                     "workspace_name": self.ctx.workspace_name, "workdir": str(self.ctx.workdir)}))
-        remember_topic_message(self.ctx.state_dir, butler_id, "oc_chat", "edit-om_b1-2000")
+        remember_topic_message(self.ctx.state_dir, butler_id, "oc_chat", "edit-om_b1-1796458598020")
         remember_topic_message(self.ctx.state_dir, butler_id, "oc_chat", "recall-om_b1")
         with mock.patch("covey.core.butler.enabled", return_value=True):
-            edited_ctx = context_for_topic(self.ctx, {"chat_id": "oc_chat", "message_id": "edit-om_b1-2000"}, lambda d: d)
+            edited_ctx = context_for_topic(self.ctx, {"chat_id": "oc_chat", "message_id": "edit-om_b1-1796458598020"}, lambda d: d)
             recalled_ctx = context_for_topic(self.ctx, {"chat_id": "oc_chat", "message_id": "recall-om_b1"}, lambda d: d)
         self.assertEqual((edited_ctx.topic_id, edited_ctx.reply_to_message_id), (butler_id, "om_b1"))
         self.assertEqual((recalled_ctx.topic_id, recalled_ctx.reply_to_message_id), (butler_id, ""))

@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from covey.core import attention_scan, jobs, state_router, turn_source
-from covey.core.channel_ids import is_owner_direct_message_id, unwrap_edit_wrapper
+from covey.core.channel_ids import is_owner_direct_message_id, unwrap_edit_id
 from covey.core.quiet_hours import ZONE
 from covey.core.scan_io import Reads, epoch, job_names, read_json
 
@@ -77,8 +77,8 @@ def raised_of(raw: dict, lead: str, source: dict | None = None) -> Raised | None
     own = f"job-{job_id}"
     if kind == turn_source.LEGACY:
         key = raw.get("key")
-        return Raised(owner, created, unwrap_edit_wrapper(key)) if is_owner_direct_message_id(key) else None
-    said = unwrap_edit_wrapper(turn_source.origin(raw).get("message_id")) or own
+        return Raised(owner, created, unwrap_edit_id(key)) if is_owner_direct_message_id(key) else None
+    said = unwrap_edit_id(turn_source.origin(raw).get("message_id")) or own
     if kind == turn_source.OWNER:
         handoff = raw.get("handoff")
         ticked = isinstance(handoff, dict) and handoff.get("kind") == attention_scan.DAILY_BRIEFING
@@ -90,7 +90,7 @@ def raised_of(raw: dict, lead: str, source: dict | None = None) -> Raised | None
     if source is not None and turn_source.kind(source) == turn_source.SCHEDULE:
         return None
     if source is not None and turn_source.level(source) == turn_source.LEVEL_OWNER:
-        return Raised(owner, created, unwrap_edit_wrapper(raw["handoff"]["from_job_key"]))
+        return Raised(owner, created, unwrap_edit_id(raw["handoff"]["from_job_key"]))
     return Raised("relayed", created, own)
 
 

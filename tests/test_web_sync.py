@@ -4958,8 +4958,8 @@ class SpeakerTest(WebCase):
     def test_missing_user_history_synthesizes_owner_turn_consistently_running_and_done(self):
         self.topic(lines=(), title="")
         user_text = source_watch.edited_text("**问题卡片** <font color='grey'>16:07</font>\n具体卡点说明")
-        write_job(self.state, "edit-om_card-100", topic_id=TOPIC, chat_id=CHAT, job_id=101,
-                  status="running", message_id="edit-om_card-100", user_text=user_text,
+        write_job(self.state, "edit-om_card-1796458598020", topic_id=TOPIC, chat_id=CHAT, job_id=101,
+                  status="running", message_id="edit-om_card-1796458598020", user_text=user_text,
                   created_at=at(0), updated_at=at(5))
         write_job(self.state, "om_queued", topic_id=TOPIC, chat_id=CHAT, job_id=102,
                   status="queued", message_id="om_queued", user_text="还在排队的下一条",
@@ -4979,8 +4979,8 @@ class SpeakerTest(WebCase):
         # After the job finishes without a user row, seq stays 1 (owner) -> 2 (agent) with no duplication.
         history = self.state / "topics" / TOPIC / "history.jsonl"
         append_history(history, "assistant", "已排查完成", {"job_id": 101})
-        write_job(self.state, "edit-om_card-100", topic_id=TOPIC, chat_id=CHAT, job_id=101,
-                  status="done", message_id="edit-om_card-100", user_text=user_text,
+        write_job(self.state, "edit-om_card-1796458598020", topic_id=TOPIC, chat_id=CHAT, job_id=101,
+                  status="done", message_id="edit-om_card-1796458598020", user_text=user_text,
                   created_at=at(0), updated_at=at(20))
         write_job(self.state, "om_queued", topic_id=TOPIC, chat_id=CHAT, job_id=102,
                   status="cancelled", never_started=True, message_id="om_queued", user_text="还在排队的下一条",

@@ -160,7 +160,6 @@ WAKE_HEAD = "[Bridge 唤醒]"
 WAKE_LINE_CHARS = 60
 WAKE_TEXT_CHARS = 1200
 WAKE_RECORD_HEAD = re.compile(r"^\s*(调度记录|调度|记录)\s*[:：]\s*")
-EDIT_PREFIX = "edit-"  # The message id of the owner's edit sent into a running task (app/steer/source_watch.py): edit-<message id>-<stamp>.
 EMPTY_QUEUED = "[消息]"  # A queued bubble's words when its message has none the page can show (no words, no attachment).
 UNSTARTED_WORDS = "没开工，已取消"  # The line under the owner's words whose task was cancelled before it started (its record's reason after it).
 # The line under the owner's words whose task waits for 开始 on its launch card (``start_turn``); the page puts 等你： before it.
@@ -959,8 +958,8 @@ def _find_lead_prefix_cut(rows, paired, ordered, records, questions) -> tuple[in
         row = rows[idx]
         if row.get("role") == "user":
             mid = str(row.get("message_id") or "")
-            if mid.startswith(EDIT_PREFIX):
-                seen_targets.add(mid[len(EDIT_PREFIX):].rsplit("-", 1)[0])
+            if mid.startswith(channel_ids.EDIT_PREFIX):
+                seen_targets.add(channel_ids.unwrap_edit_id(mid))
     # Prefix registered mids for quick edit-crossing check.
     for cut in range(n, 1, -1):
         if rows[cut - 1].get("role") == "user":
@@ -3971,8 +3970,8 @@ class Collector:
         ``edit-<message id>-<stamp>``) goes onto the line of the message it edits: that one shows the edited text, marked edited
         (its ``body`` stays the original), and the edit's own line is ``merged`` (the page leaves it out). Handed-on rows also
         register their ``origin_message_id`` so downstream edits merge onto the relayed turn and inherit its ``via``/``by``."""
-        if message_id.startswith(EDIT_PREFIX) and data.get("edited"):
-            first = by_message.get(message_id[len(EDIT_PREFIX):].rsplit("-", 1)[0])
+        if message_id.startswith(channel_ids.EDIT_PREFIX) and data.get("edited"):
+            first = by_message.get(channel_ids.unwrap_edit_id(message_id))
             if first is not None:
                 first["display"], first["edited"] = data["display"], True
                 if data.get("quote"):
@@ -4334,8 +4333,8 @@ class Collector:
                 if mid:
                     if mid in cached.prefix_record_mids:
                         return False
-                    if mid.startswith(EDIT_PREFIX):
-                        target = mid[len(EDIT_PREFIX):].rsplit("-", 1)[0]
+                    if mid.startswith(channel_ids.EDIT_PREFIX):
+                        target = channel_ids.unwrap_edit_id(mid)
                         if target in cached.by_message_keys:
                             return False
                 elif cached.has_untaken_prefix_questions:

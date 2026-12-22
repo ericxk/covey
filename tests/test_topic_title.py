@@ -133,7 +133,7 @@ class TopicTitleTest(unittest.TestCase):
 
         write_topic(self.state, {"topic_number": 901, "chat_id": "oc_dm"}, topic_id="t901")
         write_job(
-            self.state, "edit-om_1-99", topic_id="t901", chat_id="oc_dm", job_id=1, status="running",
+            self.state, "edit-om_1-1796458598020", topic_id="t901", chat_id="oc_dm", job_id=1, status="running",
             user_text=(
                 "【用户编辑了刚才的消息】修改后的全文如下，以它为准；按原文已经做了的部分，需要时调整：\n\n"
                 "**专项 · 负责人** <font color='grey'>回你 16:07</font>「排查问题」"

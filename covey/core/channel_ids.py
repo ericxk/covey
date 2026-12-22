@@ -42,20 +42,65 @@ ACTOR_ID = re.compile(
 )
 
 _SAFE_INLINE_KEY = re.compile(r"[A-Za-z0-9_-]{1,32}")
-_REPLACEMENT_SUFFIX = re.compile(r"-replacement-\d+$")
+# Task card replacements append ``-replacement-<ms>`` to the original job message ID; that suffix
+# must never pass the Feishu ``om_...`` allowlist.
+REPLACEMENT_SUFFIX = re.compile(r"-replacement-\d+$")
+EDIT_PREFIX = "edit-"  # The owner's edit of a message, sent on as a message of its own (``unwrap_edit_id``).
+_EDIT_STAMP = re.compile(r"-\d{10,}$")  # Its update time: epoch milliseconds, seconds in an old record.
+
+# Synthetic IDs that are not Feishu ``om_...`` messages, yet may still carry the owner's own words
+# (web console input, question card answers, held notes, requeued supplements, quick asks, lead talks).
+OWNER_SYNTHETIC_PREFIXES = (
+    "web-",
+    "answer-",
+    "ask-",
+    "quick-",
+    "note-",
+    "talk-",
+    "requeue-",
+)
+
+# Synthetic IDs created for Bridge-initiated turns where no owner spoke (revisits, hand-ons,
+# retries, scheduled wakes, peer collaborations, lead wakes, reviews, recalls).
+BRIDGE_SYNTHETIC_PREFIXES = (
+    "recall-",
+    "lead-",
+    "project-lead-",
+    "project-pause-",
+    "collab-",
+    "main-",
+    "peer-",
+    "revisit-",
+    "bg-wake-",
+    "recover-",
+    "retry-",
+    "auto-retry-",
+    "policy-retry-",
+    "cron-",
+    "schedule-",
+    "wake-",
+    "question-output-",
+    "review-",
+)
+
+# All synthetic message ID prefixes generated internally for turns without a Feishu message of their own.
+SYNTHETIC_MESSAGE_PREFIXES = OWNER_SYNTHETIC_PREFIXES + BRIDGE_SYNTHETIC_PREFIXES
 
 
-def unwrap_edit_wrapper(value: Any) -> str:
-    """Strip ``edit-<id>-<stamp>`` wrappers around a message ID, returning '' on malformed input."""
+def unwrap_edit_id(value: Any) -> str:
+    """The message ID an ``edit-<id>-<stamp>`` (app/steer/source_watch.py; or one of one) is of, ``value`` itself when it is no
+    edit's, '' when nothing is wrapped. The only place an edit's ID is taken apart. The stamp is the message's update time, so
+    only a run of digits that long comes off: an ID's own last part ("web-op-1") stays, and never so much that a synthetic
+    ID loses its body ("web-1796458598020" wrapped with no stamp)."""
     raw = str(value or "").strip()
-    while raw.startswith("edit-"):
-        rest = raw[len("edit-"):]
-        if "-" not in rest:
+    while raw.startswith(EDIT_PREFIX):
+        raw = raw[len(EDIT_PREFIX):]
+        if raw.endswith("-"):
             return ""
-        unwrapped, _, stamp = rest.rpartition("-")
-        if not unwrapped or not stamp or unwrapped == raw:
-            return ""
-        raw = unwrapped
+        left = _EDIT_STAMP.sub("", raw)
+        hollow = raw.startswith(SYNTHETIC_MESSAGE_PREFIXES) and not left.startswith(SYNTHETIC_MESSAGE_PREFIXES)
+        if not hollow and not REPLACEMENT_SUFFIX.search(raw):
+            raw = left
     return raw
 
 
@@ -136,7 +181,7 @@ def make_message_id(channel: str, account_id: str, raw_msg_id: str) -> str:
     slug = normalize_slug(channel)
     msg = str(raw_msg_id or "").strip()
     if slug == FEISHU:
-        if not FEISHU_MESSAGE_ID.fullmatch(msg) or _REPLACEMENT_SUFFIX.search(msg):
+        if not FEISHU_MESSAGE_ID.fullmatch(msg) or REPLACEMENT_SUFFIX.search(msg):
             raise ValueError(f"invalid feishu message_id: {raw_msg_id!r}")
         return msg
     if slug == WEB:
@@ -151,11 +196,11 @@ def parse_channel(id_str: Any) -> str:
     raw = str(id_str or "").strip()
     if not raw:
         return ""
-    if raw.startswith("edit-"):
-        raw = unwrap_edit_wrapper(raw)
+    if raw.startswith(EDIT_PREFIX):
+        raw = unwrap_edit_id(raw)
         if not raw:
             return ""
-    if _REPLACEMENT_SUFFIX.search(raw):
+    if REPLACEMENT_SUFFIX.search(raw):
         return ""
     if FEISHU_CHAT_ID.fullmatch(raw) or FEISHU_OPEN_ID.fullmatch(raw) or FEISHU_MESSAGE_ID.fullmatch(raw):
         return FEISHU
@@ -170,8 +215,8 @@ def parse_channel(id_str: Any) -> str:
 
 def is_external_message_id(value: Any, unwrap_edit: bool = True) -> bool:
     """Whether ``value`` is a canonical external-channel message ID (``m_<slug>__<acct8>__<key>``)."""
-    raw = unwrap_edit_wrapper(value) if unwrap_edit else str(value or "").strip()
-    if not raw or _REPLACEMENT_SUFFIX.search(raw):
+    raw = unwrap_edit_id(value) if unwrap_edit else str(value or "").strip()
+    if not raw or REPLACEMENT_SUFFIX.search(raw):
         return False
     return bool(EXTERNAL_MESSAGE_ID.fullmatch(raw))
 
@@ -185,13 +230,13 @@ def is_owner_direct_message_id(mid: Any, include_edit: bool = True) -> bool:
     raw = str(mid or "").strip()
     if not raw:
         return False
-    if raw.startswith("edit-"):
+    if raw.startswith(EDIT_PREFIX):
         if not include_edit:
             return False
-        raw = unwrap_edit_wrapper(raw)
+        raw = unwrap_edit_id(raw)
         if not raw:
             return False
-    if _REPLACEMENT_SUFFIX.search(raw):
+    if REPLACEMENT_SUFFIX.search(raw):
         return False
     if FEISHU_MESSAGE_ID.fullmatch(raw):
         return True

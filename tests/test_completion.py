@@ -56,12 +56,12 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotIn('BODY_SENTINEL', logs[0])
 
     def test_invalid_message_id_validation_receipt_allows_repaired_resend_without_weakening_conflicts(self):
-        bad_argv = ['lark-cli', 'im', '+messages-reply', '--message-id', 'edit-om_1-2000', '--idempotency-key', 'k-edit']
+        bad_argv = ['lark-cli', 'im', '+messages-reply', '--message-id', 'edit-om_1-1796458598020', '--idempotency-key', 'k-edit']
         good_argv = ['lark-cli', 'im', '+messages-reply', '--message-id', 'om_1', '--idempotency-key', 'k-edit']
         refused = subprocess.CompletedProcess(
             bad_argv, 1, '',
             json.dumps({'ok': False, 'error': {'type': 'validation',
-                                               'message': 'invalid message ID "edit-om_1-2000": must start with om_'}}),
+                                               'message': 'invalid message ID "edit-om_1-1796458598020": must start with om_'}}),
         )
         with mock.patch.object(transport.subprocess, 'run', return_value=refused):
             self.assertIsNone(transport.call(bad_argv, uuid='k-edit'))
