@@ -7,11 +7,15 @@ support/lark_cli_fake.py, first in the service's PATH). One test runs the real d
 service root. Each run is one short-lived bash, Python and git child under TMPDIR; nothing touches the network."""
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -421,6 +425,38 @@ class StatusAndWebTests(UpgradeCase):
         self.assertIn("1 个新提交", out)
         self.assertEqual((self.calls(), self.head()), ([], self.first))
         self.assertFalse((self.data / "upgrade.json").exists())
+
+    @unittest.skipUnless(os.path.exists("/proc/locks"), "who waits for a lock is read in /proc/locks")
+    def test_fetches_wait_for_each_other_in_the_services_lock_root(self):
+        """The checkout on a shared disk whose flock does not wait (Errno 38): the lock around git fetch is in the lock
+        root the service manifests keep, also for a terminal that does not have it. One held there is waited for, and
+        what its holder fetched meanwhile is not fetched again."""
+        locks = self.tmp / "locks"
+        self.saved = {**self.saved, "LARK_BRIDGE_LOCK_ROOT": str(locks)}
+        self.manifest()
+        stamp = self.checkout / ".git" / "covey-upgrade-fetch.lock"
+        mine = locks / (hashlib.sha256(os.fsencode(stamp.resolve())).hexdigest() + ".lock")
+        found, _ = self.status()
+        self.assertEqual(found["latest"], self.newer[:8])
+        self.assertTrue(mine.is_file(), "the fetch did not lock in the lock root")
+        self.assertEqual(json.loads(stamp.read_text())["remote"], "origin")
+        self.assertEqual(mine.read_text(), "")
+        with open(mine, "r+") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            waiting = subprocess.Popen(["bash", str(local_checkout() / UPGRADE), "--repo", str(self.checkout), "--dry-run"],
+                                       env=self.base, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.addCleanup(waiting.stdout.close)
+            self.addCleanup(waiting.kill)
+            queued = re.compile(rf"-> FLOCK .* {waiting.pid} \S+:{os.fstat(holder.fileno()).st_ino} ")
+            deadline = time.monotonic() + 120
+            while not queued.search(Path("/proc/locks").read_text()):
+                self.assertIsNone(waiting.poll(), "it did not wait for the lock")
+                self.assertLess(time.monotonic(), deadline, "it never came to the lock")
+                time.sleep(0.05)
+            stamp.write_text(json.dumps({"remote": "origin", "ok_at": time.time() + 60}))
+            shutil.rmtree(self.origin)  # A fetch of its own would fail now.
+        out, _ = waiting.communicate(timeout=120)
+        self.assertEqual(waiting.returncode, 0, out)
 
     def test_status_in_words_says_the_lark_cli_and_the_page_s_json_runs_none(self):
         code, out = self.upgrade("--status")

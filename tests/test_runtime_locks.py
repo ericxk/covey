@@ -1,4 +1,5 @@
 """Local runtime locks protect cloud records without locking their filesystem."""
+import ast
 import contextlib
 import errno
 import fcntl
@@ -6,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import signal
@@ -28,6 +30,9 @@ from covey.state import place
 # 4 children at load ~440, 2026-11-05: 20 of 1,022 rounds over 20 s, the longest 32 s; 47 s in a build). Four
 # tests wait this long, so a hang shared by every child ends at test_map's MODULE_TIMEOUT, as one module error.
 CHILD_DEADLINE = 240
+
+# A shell script's heredocs: (its word, its text).
+HEREDOC = re.compile(r"(?ms)<<-?[ \t]*['\"]?(\w+)['\"]?[^\n]*\n(.*?)^\1\b")
 
 
 CHILD = """
@@ -206,6 +211,20 @@ class RuntimeLockTests(unittest.TestCase):
         self.assertEqual(holder.returncode, 0)
         with file_lock(path, operation=fcntl.LOCK_EX | fcntl.LOCK_NB):
             pass
+
+    def test_two_data_homes_do_not_wait_for_each_other(self):
+        """The lock of the same file name in two data homes (the deploy's web-node-modules/lock) is two files in the one
+        COVEY_LOCK_ROOT, named after the whole path."""
+        from covey.core.file_lock import file_lock
+        mine, other = (self.cloud / home / "web-node-modules" / "lock" for home in ("data-a", "data-b"))
+        for path in (mine, other):
+            path.parent.mkdir(parents=True)
+        with file_lock(mine), file_lock(other, operation=fcntl.LOCK_EX | fcntl.LOCK_NB):
+            self.assertEqual({path.name for path in self.runtime.iterdir()}, {self.mapped(mine).name, self.mapped(other).name})
+            contender = self.child(mine)
+            self.assertEqual(self.line(contender), "busy")
+            self.assertEqual(contender.wait(timeout=10), 0)
+        self.assertEqual([*mine.parent.iterdir(), *other.parent.iterdir()], [])
 
     def test_multiple_processes_serialize_durable_updates(self):
         record = self.cloud / "count"
@@ -416,12 +435,56 @@ input()
                 calls = [budget_hook.decide(state, call) for _ in range(3)]
         self.assertEqual([answer.get("decision") for answer in calls], ["ask", "ask", "deny"])
 
+    def flocks(self, name, tree):
+        """(``fcntl.flock`` calls in functions that open no descriptor with core/file_lock.py: {(name, function)}, what that
+        look cannot follow: {(name, words)}) of one parsed file."""
+        found, unchecked, in_functions = set(), set(), set()
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            opened = any(isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", ""))
+                         in ("open_lock", "file_lock") for node in ast.walk(function))
+            for node in ast.walk(function):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "flock"
+                        and getattr(node.func.value, "id", "") == "fcntl"):
+                    in_functions.add(node)
+                    if not opened:
+                        found.add((name, function.name))
+        # What the walk above cannot see (T1136's audit): a flock outside any function, one imported by name or
+        # under another name, and fcntl's other locks (lockf, F_SETLK, F_OFD_SETLK), which this check would miss.
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "fcntl":
+                unchecked.add((name, "from fcntl import " + ", ".join(alias.name for alias in node.names)))
+            elif isinstance(node, ast.Import):
+                unchecked |= {(name, "import fcntl as " + alias.asname) for alias in node.names
+                              if alias.name == "fcntl" and alias.asname}
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "flock"
+                    and getattr(node.func.value, "id", "") == "fcntl" and node not in in_functions):
+                unchecked.add((name, f"fcntl.flock outside a function, line {node.lineno}"))
+            elif (isinstance(node, ast.Attribute) and getattr(node.value, "id", "") == "fcntl"
+                    and (node.attr == "lockf" or node.attr.startswith(("F_SETLK", "F_OFD_SETLK")))):
+                unchecked.add((name, f"fcntl.{node.attr}, line {node.lineno}"))
+        return found, unchecked
+
+    def check_flocks(self, sources, known):
+        """Each ``fcntl.flock`` of ``sources`` ((name, source) pairs) locks a descriptor of core/file_lock.py or is in
+        ``known`` ({(name, function): why not}), which names nothing that is gone."""
+        found, unchecked = set(), set()
+        for name, source in sources:
+            here = self.flocks(name, ast.parse(source))
+            found |= here[0]
+            unchecked |= here[1]
+        self.assertEqual(unchecked, set(), "a lock this check cannot follow: flock a descriptor of core/file_lock.py")
+        self.assertEqual(found - set(known), set(), "flock on a file opened in place: use core/file_lock.py")
+        self.assertEqual(set(known) - found - {("covey/core/file_lock.py", "file_lock"), ("covey/core/locks.py", "__exit__")},
+                         set(), "listed here but gone: take it out")
+
     def test_every_flock_locks_a_file_from_file_lock(self):
         """Each ``fcntl.flock`` in the package locks a descriptor core/file_lock.py opened (``open_lock``, ``file_lock``),
         so COVEY_LOCK_ROOT moves it off a cloud disk; the few that do not are listed here with why. A new lock site that
         opens its file itself fails this, as covey repo's did (T1128)."""
-        import ast
-        known = {
+        self.check_flocks([(path.relative_to(REPO).as_posix(), path.read_text(encoding="utf-8"))
+                           for path in sorted((Path(REPO) / "covey").rglob("*.py"))], {
             ("covey/core/locks.py", "__exit__"): "unlocks the descriptor _open_locked took",
             ("covey/core/locks.py", "remove_unused_lock"): "returns before it without COVEY_LOCK_ROOT",
             ("covey/core/file_lock.py", "file_lock"): "the lock itself",
@@ -437,41 +500,48 @@ input()
             ("covey/backends/agy/account_homes.py", "prepare"): "an agy account directory",
             ("covey/state/place.py", "instance_lock"): "the 状态服务's single instance where there is no abstract socket "
                                                       "(macOS): a file in this machine's lock directory, never a cloud disk",
-        }
-        found, unchecked = set(), set()
-        for path in sorted((Path(REPO) / "covey").rglob("*.py")):
-            name = path.relative_to(REPO).as_posix()
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            in_functions = set()
-            for function in ast.walk(tree):
-                if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                opened = any(isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", ""))
-                             in ("open_lock", "file_lock") for node in ast.walk(function))
-                for node in ast.walk(function):
-                    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "flock"
-                            and getattr(node.func.value, "id", "") == "fcntl"):
-                        in_functions.add(node)
-                        if not opened:
-                            found.add((name, function.name))
-            # What the walk above cannot see (T1136's audit): a flock outside any function, one imported by name or
-            # under another name, and fcntl's other locks (lockf, F_SETLK, F_OFD_SETLK), which this check would miss.
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module == "fcntl":
-                    unchecked.add((name, "from fcntl import " + ", ".join(alias.name for alias in node.names)))
-                elif isinstance(node, ast.Import):
-                    unchecked |= {(name, "import fcntl as " + alias.asname) for alias in node.names
-                                  if alias.name == "fcntl" and alias.asname}
-                elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "flock"
-                        and getattr(node.func.value, "id", "") == "fcntl" and node not in in_functions):
-                    unchecked.add((name, f"fcntl.flock outside a function, line {node.lineno}"))
-                elif (isinstance(node, ast.Attribute) and getattr(node.value, "id", "") == "fcntl"
-                        and (node.attr == "lockf" or node.attr.startswith(("F_SETLK", "F_OFD_SETLK")))):
-                    unchecked.add((name, f"fcntl.{node.attr}, line {node.lineno}"))
-        self.assertEqual(unchecked, set(), "a lock this check cannot follow: flock a descriptor of core/file_lock.py")
-        self.assertEqual(found - set(known), set(), "flock on a file opened in place: use core/file_lock.py")
-        self.assertEqual(set(known) - found - {("covey/core/file_lock.py", "file_lock"), ("covey/core/locks.py", "__exit__")},
-                         set(), "listed here but gone: take it out")
+        })
+
+    def test_every_flock_of_the_scripts_locks_a_file_from_file_lock(self):
+        """The same for what runs beside the package: scripts/, bin/ and web/deploy/, the Python inside their shell scripts
+        too, where the deploy locked a file of the data home itself and stopped on a shared disk without flock."""
+        sources = []
+        for folder in ("scripts", "bin", "web/deploy"):
+            for path in sorted((Path(REPO) / folder).rglob("*")):
+                name = path.relative_to(REPO).as_posix()
+                if path.suffix == ".py" and "tests" not in path.parts and "node_modules" not in path.parts:
+                    sources.append((name, path.read_text(encoding="utf-8")))
+                elif path.suffix == ".sh":
+                    text = path.read_text(encoding="utf-8")
+                    programs = HEREDOC.findall(text)
+                    self.assertEqual(text.count("fcntl.flock("), sum(code.count("fcntl.flock(") for _, code in programs),
+                                     f"{name}: Python this check does not find")
+                    sources += [(name, code) for _, code in programs if "fcntl" in code]
+                    shell = HEREDOC.sub("", text)
+                    self.assertNotRegex(shell, r"(?m)^[^#\n]*\bflock\s", f"{name}: flock(1) locks a file in place")
+        self.assertIn("scripts/deploy_bridge.sh", dict(sources))
+        [publish] = (path.relative_to(REPO).as_posix() for path in (Path(REPO) / "web" / "deploy").glob("*/deploy.py"))
+        self.check_flocks(sources, {
+            ("scripts/deploy_bridge.sh", "deploy_lock"): "<service root>/deploy.lock, never waited for: older releases, "
+                                                         "service/manager.py and installers lock this very file",
+            ("scripts/land.py", "queue_lock"): "the clone's own queue: the land.py of every worktree, older ones too, has "
+                                               "to lock the same file",
+            ("scripts/land.py", "drive"): "the same queue's one driver",
+            ("scripts/land.py", "driver_alive"): "the same lock, only looked at",
+            ("scripts/land.py", "install_shared_web_deps"): "the same queue's folder, shared by the same worktrees",
+            ("scripts/test_host.py", "slot"): "a test slot, always in /dev/shm",
+            (publish, "run_lock"): "one publish per --out-dir, never waited for in the call: older "
+                                                         "copies of the script lock this very file",
+        })
+
+    def test_the_check_of_flocks_sees_one_in_a_shell_script_s_python(self):
+        """What let the deploy's lock through: a flock on a file the function opened itself, inside a heredoc."""
+        script = ("#!/bin/bash\npython3 -I - <<'PY'\nimport fcntl, os\ndef build(data):\n"
+                  "    fd = os.open(data / 'lock', os.O_RDWR | os.O_CREAT)\n    fcntl.flock(fd, fcntl.LOCK_EX)\nPY\n")
+        [(_, code)] = HEREDOC.findall(script)
+        self.assertEqual(self.flocks("x.sh", ast.parse(code)), ({("x.sh", "build")}, set()))
+        with self.assertRaisesRegex(AssertionError, "use core/file_lock.py"):
+            self.check_flocks([("x.sh", code)], {})
 
     def test_default_uses_original_flock_and_propagates_enosys(self):
         path = self.cloud / "original.lock"

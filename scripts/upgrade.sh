@@ -38,6 +38,8 @@ from pathlib import Path
 ROOT = Path(sys.argv[1])
 sys.path.insert(0, str(ROOT))
 from covey.core import upgrader, versions  # noqa: E402
+from covey.core.file_lock import file_lock  # noqa: E402
+from covey.core.lock_root import adopt_for_command  # noqa: E402
 from covey.core.paths import data_home, main_checkout, service_root  # noqa: E402
 from covey.service import lark_cli_upgrade, personal_extensions, web_upgrade  # noqa: E402
 from covey.service.manager import persistable  # noqa: E402
@@ -170,27 +172,24 @@ def git(*argv, timeout=120):
 
 def locked_fetch(remote, timeout=30, reuse_seconds=0.0):
     """Serialize concurrent git fetches on the same repository and reuse a fetch completed while waiting
-    (or within ``reuse_seconds`` for read-only status checks)."""
+    (or within ``reuse_seconds`` for read-only status checks). The stamp of the last fetch is a file in the git
+    directory; its lock is in COVEY_LOCK_ROOT when the services have one, since the checkout may be on a shared disk
+    that does not implement a flock that waits (ENOSYS)."""
+    fetch = ("fetch", "--quiet", "--tags", *([remote] if remote else []))
     common = git("rev-parse", "--git-common-dir").stdout.strip()
     if not common:
-        return git("fetch", "--quiet", "--tags", *([remote] if remote else []), timeout=timeout)
+        return git(*fetch, timeout=timeout)
     common_dir = Path(common) if os.path.isabs(common) else (repo / common).resolve()
-    lock_path = common_dir / "covey-upgrade-fetch.lock"
+    stamp_path = common_dir / "covey-upgrade-fetch.lock"
     remote_key = remote or "__all__"
     try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        stamp_file = os.fdopen(os.open(stamp_path, os.O_CREAT | os.O_RDWR, 0o600), "r+b", buffering=0)
     except OSError:
-        return git("fetch", "--quiet", "--tags", *([remote] if remote else []), timeout=timeout)
-    try:
-        waited_since = None
+        return git(*fetch, timeout=timeout)
+
+    def fetch_unless_done(waited_since):
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            waited_since = time.time()
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        try:
-            os.lseek(fd, 0, os.SEEK_SET)
-            stamp = json.loads(os.read(fd, 4096).decode("utf-8", errors="replace") or "{}")
+            stamp = json.loads(stamp_file.read().decode("utf-8", errors="replace") or "{}")
         except (OSError, ValueError):
             stamp = {}
         ok_at = float(stamp.get("ok_at") or 0)
@@ -199,25 +198,34 @@ def locked_fetch(remote, timeout=30, reuse_seconds=0.0):
                 return subprocess.CompletedProcess(("fetch",), 0, "", "")
             if reuse_seconds > 0 and time.time() - ok_at <= reuse_seconds:
                 return subprocess.CompletedProcess(("fetch",), 0, "", "")
-        fetched = git("fetch", "--quiet", "--tags", *([remote] if remote else []), timeout=timeout)
+        fetched = git(*fetch, timeout=timeout)
         if fetched.returncode == 0:
             try:
-                os.lseek(fd, 0, os.SEEK_SET)
-                os.ftruncate(fd, 0)
-                os.write(fd, json.dumps({"remote": remote_key, "ok_at": time.time()}).encode("utf-8"))
+                stamp_file.seek(0)
+                stamp_file.truncate()
+                stamp_file.write(json.dumps({"remote": remote_key, "ok_at": time.time()}).encode("utf-8"))
             except OSError:
                 pass
         return fetched
-    finally:
+
+    with stamp_file:
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
+            with file_lock(stamp_path, operation=fcntl.LOCK_EX | fcntl.LOCK_NB, source=stamp_file):
+                return fetch_unless_done(None)
+        except BlockingIOError:
+            waited_since = time.time()
+        with file_lock(stamp_path, source=stamp_file):
+            return fetch_unless_done(waited_since)
 
 
 def short(sha):
     return sha[:8]
 
+
+try:  # A terminal has no COVEY_LOCK_ROOT of its own: lock where the services do (docs/runtime-locks.md).
+    adopt_for_command(say=say)
+except ValueError as exc:  # Several services that do not agree: only the fetch is locked here, and git guards its refs.
+    say(f"取新提交的锁留在这个终端自己的锁目录：{exc}")
 
 # ---- 1. the checkout and the commit to go to
 if not shutil.which("git"):

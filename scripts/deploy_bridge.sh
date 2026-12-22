@@ -763,13 +763,16 @@ def ensure_web_v2_dist(release_dir, repo_dir, data_dir, tmp_dir, run_dir):
                 deps_dir, deps_source = land_cand, "land_cache"
 
     if deps_dir is None:
+        sys.path.insert(0, str(TOOLING))
+        from covey.core.file_lock import file_lock
+
         shared_root = data_dir / "web-node-modules"
         shared_root.mkdir(parents=True, exist_ok=True)
         cache_key = lock_sha or "nolock"
         target_root = shared_root / cache_key
-        lock_fd = os.open(shared_root / "lock", os.O_RDWR | os.O_CREAT, 0o644)
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        # In COVEY_LOCK_ROOT when the service has one (the pre-checks hold this environment to the manifest's): the data
+        # home may be on a shared disk that does not implement a flock that waits (ENOSYS).
+        with file_lock(shared_root / "lock"):
             cached = target_root / "node_modules"
             if usable_deps(cached, allow_unstamped=True):
                 deps_dir, deps_source = cached, "data_cache"
@@ -806,9 +809,6 @@ def ensure_web_v2_dist(release_dir, repo_dir, data_dir, tmp_dir, run_dir):
                 )
                 for old_dir in installs[2:]:
                     shutil.rmtree(old_dir, ignore_errors=True)
-        finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            os.close(lock_fd)
 
     stage = tmp_dir / f"web-v2-build-{os.getpid()}"
     tmp_dest = release_web / f".dist-v2.tmp.{os.getpid()}"

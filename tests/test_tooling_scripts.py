@@ -955,6 +955,62 @@ class DeployWebV2BuildTests(DeployFixture):
         self.assertTrue(out2["web_v2"]["cached"])
         self.assertEqual(len(npm_calls.read_text().strip().splitlines()), 1)
 
+    def _no_flock_under(self, env, folder):
+        """``env`` with a python3 whose flock fails under ``folder`` as on a shared disk without it: ENOSYS (Errno 38).
+        Each flock it took goes to the returned log, one path a line."""
+        spare = exec_tempdir()
+        self.addCleanup(spare.cleanup)
+        site, taken = Path(spare.name) / "site", self.root / "flocks.log"
+        site.mkdir()
+        (site / "no_flock.py").write_text(
+            "import errno, fcntl, os\n"
+            "real = fcntl.flock\n"
+            "def flock(fd, operation):\n"
+            "    path = os.readlink(f'/proc/self/fd/{fd if isinstance(fd, int) else fd.fileno()}')\n"
+            f"    if path.startswith({str(folder.resolve()) + os.sep!r}):\n"
+            "        raise OSError(errno.ENOSYS, 'Function not implemented')\n"
+            f"    with open({str(taken)!r}, 'a') as log:\n"
+            "        log.write(path + '\\n')\n"
+            "    return real(fd, operation)\n"
+            "fcntl.flock = flock\n")
+        # deploy_bridge.sh runs python3 -I - (its program on stdin): only that one is given the stand-in.
+        python = shutil.which("python3", path=self.env["PATH"])
+        wrapper = Path(spare.name) / "bin" / "python3"
+        wrapper.parent.mkdir()
+        wrapper.write_text(
+            f"#!/bin/bash\nif [ \"$1 $2\" = '-I -' ]; then shift 2\n  exec '{python}' -I -c \"import sys; "
+            f"sys.path.insert(0, '{site}'); import no_flock; sys.path.pop(0); exec(compile(sys.stdin.read(), '<stdin>', "
+            f"'exec'))\" \"$@\"\nfi\nexec '{python}' \"$@\"\n")
+        wrapper.chmod(0o755)
+        return {**env, "PATH": f"{wrapper.parent}:{env['PATH']}"}, taken
+
+    def test_the_dependency_install_locks_in_the_lock_root_where_the_data_home_has_no_flock(self):
+        """The data home on a shared disk without flock: the lock around npm ci was a file there, and every deploy with a
+        new package-lock.json ended with OSError 38 before the restart."""
+        release, env, boot_marker, npm_calls = self._prepare_release_and_fake_npm()
+        shutil.rmtree(self.data / "web-node-modules")  # Not installed yet: npm ci has to run.
+        npm = Path(env["PATH"].split(":")[0]) / "npm"
+        npm.write_text(npm.read_text().replace(
+            "marker=$(cat", "if [ \"$1\" = ci ]; then mkdir -p node_modules/.bin; touch node_modules/.bin/vite; exit 0; fi\n"
+                            "marker=$(cat"))
+        locks = self.root / "locks"
+        env, taken = self._no_flock_under({**env, "LARK_BRIDGE_LOCK_ROOT": str(locks)}, self.data)  # As manifests spell it.
+        self.env = env  # The manifest's command names this PATH's python3, as the deploy will.
+        self.manifest(runtime_environment(env), self.args)
+        code, out = self.deploy("--workdir", str(self.workdir), "--profile", "bot", "--", "--sandbox",
+                                "danger-full-access", env=env)
+        self.assertEqual((code, out["error"]), (1, "bootstrap failed, see bootstrap.log"), out)
+        self.assertEqual((out["web_v2"]["ok"], out["web_v2"]["deps_source"]), (True, "npm_ci"), out)
+        self.assertTrue(boot_marker.is_file())
+        self.assertIn("FROM_ARCHIVED_RELEASE", (release / "web" / "dist-v2" / "index.html").read_text())
+        self.assertEqual([line.split("|")[1] for line in npm_calls.read_text().splitlines()],
+                         ["ci --no-audit --no-fund", "run build:v2"])
+        # The lock of this data home's folder and no other's: named after its path, owner-only, nothing left beside the installs.
+        mine = locks / (hashlib.sha256(os.fsencode((self.data / "web-node-modules" / "lock").resolve())).hexdigest() + ".lock")
+        self.assertIn(str(mine.resolve()), taken.read_text().splitlines())
+        self.assertEqual((mine.stat().st_mode & 0o777, locks.stat().st_mode & 0o777), (0o600, 0o700))
+        self.assertFalse((self.data / "web-node-modules" / "lock").exists())
+
     def test_build_failure_aborts_before_restart_gate_and_bootstrap(self):
         release, env, boot_marker, _ = self._prepare_release_and_fake_npm(fail_build=True)
         gate = self.root / "gate"
