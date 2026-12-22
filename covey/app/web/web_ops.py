@@ -699,13 +699,17 @@ class Ops(GroupOps):
             r for r in pending_before
             if r.get("display_pending") and not triage.held(r)
         ]
-        asking_before = not lead and self.asking(state, chat, topic)
-        waiting_before = not lead and topic_waiting_for_question(state, chat, topic)
+        blocks_input = traits_at(state, topic, chat).question_blocks_input
+        from_page_inbox = row.get("source") == "page_inbox"
+        asking_before = not lead and blocks_input and self.asking(state, chat, topic)
+        waiting_before = not lead and blocks_input and topic_waiting_for_question(state, chat, topic)
         if panel is not None and waiting_before:
             delivery = "queue"
-        if undelivered_before and not asking_before and delivery != "queue" and target_live is None:
+        if undelivered_before and blocks_input and not asking_before and delivery != "queue" and target_live is None:
             raise ValueError("问题卡尚未送达，这条消息未发送；请稍后刷新查看问题卡后再处理")
         if asking_before and delivery != "queue" and target_live is None:
+            if from_page_inbox:
+                raise ValueError("当前话题有待回答的问题卡，请在上方问题卡中作答；如需继续发新消息，请切换为排队发送")
             if held_before:
                 self._engage_member(state, chat, topic, op_id, "owner_spoke")
                 raise ValueError("除了正在等你的问题，还有交给负责人的问题卡刚转回给你；这条消息未发送，请在问题卡上逐题作答")
@@ -718,7 +722,7 @@ class Ops(GroupOps):
         where = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
         if where.topic_id != topic:
             raise ValueError("这个话题现在不能收话")
-        if held_before and not lead and delivery != "queue":
+        if held_before and not lead and blocks_input and delivery != "queue":
             self._engage_member(state, chat, topic, op_id, "owner_spoke")
             after_rows = [r for _, r in directory_store(state / "questions").query(
                 topic_id=topic, chat_id=chat, status="pending") if str(r.get("token") or "") in held_before]
@@ -1992,6 +1996,33 @@ class Ops(GroupOps):
                 other = supplement_target_of(topic_jobs, job_stage)
                 if other is not None:
                     raise ValueError(f"那一轮（#{target_job_id}）已经结束，未停止当前任务 #{other.job_id}")
+                # Even when the targeted turn already ended on its own, still withdraw pending auto-retries,
+                # revisits and open questions unless a newer turn has already moved the topic on.
+                newer_turn = any(
+                    int(each.get("job_id") or 0) > target_job_id
+                    and str(each.get("merged_into_job_id") or "") != str(target_job_id)
+                    and not each.get("never_started")
+                    for each in topic_job_records(state, member, chat_id=chat)
+                )
+                if record is not None and not newer_turn:
+                    if member != topic:
+                        app, ctx = self.butler_line(state, chat, member)
+                    private = chat == self.runtime.access.owner_space()
+                    cleared = topic_stop.clear(self.env, app, ctx, chat, by="web",
+                                               reason="web_stop" if private else "web_stop_group",
+                                               note=stop_note(state, chat, private))
+                    if cleared != topic_stop.Cleared():
+                        self._engage_member(state, chat, member, str(row.get("op_id") or ""), "owner_spoke")
+                        parts = [f"#{target_job_id} 已结束"]
+                        if cleared.questions:
+                            parts.append("等你的题已收起")
+                        if cleared.launches:
+                            parts.append("没开工的启动卡已收掉")
+                        if cleared.wakeups:
+                            parts.append("排着的自动重试和到点回来看已撤掉")
+                        if cleared.asks:
+                            parts.append("已停止该话题的协助交回")
+                        return "；".join(parts)
                 raise ValueError(f"那一轮（#{target_job_id}）已经结束")
             job = target
         else:

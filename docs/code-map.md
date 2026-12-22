@@ -335,6 +335,7 @@
 
 | 文件 | 管什么 |
 | --- | --- |
+| `app/web/page_inbox.py` | 主进程新页面收件消费（Covey 2.0）：监听本机页面库 `workflows(kind='page_op')` 变更并按序执行。 |
 | `app/web/web_artifacts.py` | 网页按需打开一轮的产物: the page names one file of a turn's 产物 by its `key` and gets, with the operation's ack, what to … |
 | `app/web/web_autonomy.py` | The cards that went on by themselves lately, on the web page's 设置 |
 | `app/web/web_branch.py` | Web co-creation branch operations: distill conclusion, merge back to origin topic, and one-click discard |

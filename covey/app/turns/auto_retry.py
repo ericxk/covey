@@ -229,7 +229,8 @@ def plan_and_cap(harness, ctx, job, turn, now=None):
     kind = next((name for name, spec in KINDS.items()
                  if outcome is not None and (outcome.status, outcome.error_code) == spec.outcome), None)
     if (kind is None or turn.verified_delivery is not None or not job.topic_id
-            or job.cancel_event.is_set() or (kind == INCOMPLETE and (job.timeout or 0) > 0)):
+            or job.cancel_event.is_set() or bool(getattr(job, "cancel_requested_by", ""))
+            or (kind == INCOMPLETE and (job.timeout or 0) > 0)):
         return None, 0
     now = time.time() if now is None else now
     if not applies(harness, ctx, kind):
@@ -249,6 +250,8 @@ def plan_and_cap(harness, ctx, job, turn, now=None):
     record = find_job_record(ctx.state_dir, job_key(job.message_id, job.job_id)) or {}
     from covey.core.statuses import RETRY_AHEAD_STATES
     if record.get("policy_retry_state") in RETRY_AHEAD_STATES:
+        return None, 0
+    if record.get("cancel_requested_by") or record.get("status") in ("cancel_requested", "cancelled"):
         return None, 0
     if (has_saved_reply(ctx, record) or record.get("result_retry_policy") == "native_answer_once"
             or record.get("paused_question_delivery") is not None):
@@ -574,6 +577,8 @@ def blocker(gateway, record, records, topic):
 
     if record.get("retried_by"):
         return "manual"
+    if not record.get("policy_stop") and failure.is_owner_cancel(record):
+        return "stopped"
     branch = topic.get("branch") if isinstance(topic, dict) else None
     if isinstance(branch, dict) and branch.get("state") == "discarded":
         return "discarded"

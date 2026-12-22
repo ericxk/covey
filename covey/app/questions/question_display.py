@@ -1080,6 +1080,4 @@ class QuestionDisplay:
                 return
             record = update_question(path, moved_on, expected={'answered'})
         if record:
-            with question_card_lock(path):
-                latest = read_object(path) or record
-                self.questions.paint_question_state(ctx, latest)
+            self.questions.paint_later(ctx, path)

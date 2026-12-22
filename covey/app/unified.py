@@ -159,7 +159,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     PARTS = ('directory_picker', 'launch_model_picker', 'workspace_manager', 'harness_switch', 'rewind', 'proxy',
              'weekly_usage', 'usage_report', 'memory_accept', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'project_talk', 'project_slash', 'projects', 'project_tidy', 'topic_promote',
-             'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards', 'group_gate',
+             'project_loop', 'devices', 'nodes', 'web_sync', 'page_inbox', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards', 'group_gate',
              'welcome', 'revisits', 'bg_commands', 'schedules', 'collab', 'quick_ask', 'fold_close', 'figure_flip', 'ui_input', 'owner_ledger', 'quota_watch', 'night_auto_advance', 'wait_remind', 'autonomy_recap',
              'batch_switch', 'first_import', 'daily_briefing')
 
@@ -404,7 +404,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # The 网页登录确认 card (app/web/web_login.py): the page's ``login`` operation, and the owner's 允许 / 不是我 told back to it.
             self.web_login = WebLogin(self.runtime, self.messenger, self.voice,
                                       lambda *args, **kwargs: self.web_sync.client.request(*args, **kwargs))
+            from covey.app.web.page_inbox import PageInbox
             self.web_sync = WebSync(self.runtime, self.butler_env, self.web_message, login=self.web_login)
+            self.page_inbox = PageInbox(self.runtime, self.butler_env, self.web_sync)
             self.topics.web_sync = self.web_sync
             self.topic_seen.on_seen = self.web_sync.topics_seen
             self.proxy.owner_send.on_change = self.web_sync.owner_send_changed
@@ -453,7 +455,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                         self.butler_search, self.butler, self.digest, self.memory_tidy, self.app_setup,
                         self.welcome, self.first_import, self.daily_briefing,
                         self.dispatch_cards, self.project_cards, self.project_slash, self.projects, self.project_tidy,
-                        self.project_loop, self.devices, self.nodes, self.web_sync, self.source_watch,
+                        self.project_loop, self.devices, self.nodes, self.web_sync, self.page_inbox, self.source_watch,
                         self.revisits, self.bg_commands, self.schedules, self.collab, self.owner_ledger, self.quota_watch,
                         self.night_auto_advance, self.wait_remind, self.autonomy_recap, *self.extension_features)
             # The bot menu's items (app/panels/bot_menu.py): each answers in the owner's private chat, its card
@@ -635,6 +637,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             except Exception as exc:  # noqa: BLE001 - the start does not depend on it; the next click settles it
                 self.runtime.log(f"batch switch not settled at start: {type(exc).__name__}")
             self.notify_stale_jobs(ctx)
+            self.page_inbox.recover_startup(ctx)
             warm_records(ctx.state_dir, then=hub.follow if hub is not None else None, stop=self.runtime.shutdown)
 
             for name, target in self.worker_targets():

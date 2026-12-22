@@ -49,6 +49,10 @@
       "states": ["running"],
       "restart": "整理专项一次的视图先记 running，结束时（含出错）记结果和 finished_at；Bridge 在整理途中停下时这条记录留在 running、没有 finished_at，整理卡停在“正在整理”。重启后可以再开一次整理（新 run）。"
     },
+    "covey/app/web/page_inbox.py": {
+      "states": ["running"],
+      "restart": "新页面收件先带 expect_rev 原子置 running 再执行；重启在接回任务与 recover_question_delivery 之后、自动重试与定时之前按类型核查真实落盘状态：stop 与未生效的 hold_auto/stop_auto 幂等重做，override_auto 核验新卡已建且续跑已停，say 依次查任务/送达记录/inbound_ledger/问题卡 answer_event（stop_word 未停补停，无明确去向转 uncertain 不重发），recover 查 recover-<op_id>，普通答题重读题目文件（pending 重做，本 op 的 submitting 结合存活任务集最多观察 60 秒超时转 uncertain，aside 遇更新的 restored_at 标 failed 不覆盖撤销）。"
+    },
     "covey/app/web/web_collect.py": {
       "states": ["running"],
       "restart": "推给网页的话题进度字段，每次推送按任务记录现算，不落盘；重启后按任务记录重算。"

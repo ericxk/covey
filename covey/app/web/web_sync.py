@@ -277,13 +277,16 @@ class OpLanes:
         self.concurrency = dict(concurrency or {})
         self.count = itertools.count(1)
 
-    def put(self, lane, work) -> threading.Event:
+    def _enqueue(self, lane, work, front: bool = False) -> threading.Event:
         done = threading.Event()
         with self.lock:
             items = self.lanes.get(lane)
             if items is None:
                 items = self.lanes[lane] = collections.deque()
-            items.append((work, done))
+            if front:
+                items.appendleft((work, done))
+            else:
+                items.append((work, done))
             limit = max(1, int(self.concurrency.get(lane, 1)))
             running = self.active.get(lane, 0)
             start = running < limit
@@ -292,6 +295,34 @@ class OpLanes:
         if start:
             threading.Thread(target=self.drain, args=(lane,), name=f"web-op-{next(self.count)}", daemon=True).start()
         return done
+
+    def put(self, lane, work) -> threading.Event:
+        return self._enqueue(lane, work, front=False)
+
+    def put_front(self, lane, work) -> threading.Event:
+        """Queue ``work`` at the head of ``lane`` so priority stop operations jump ahead of waiting work."""
+        return self._enqueue(lane, work, front=True)
+
+    def put_front_many(self, lane, works) -> list[threading.Event]:
+        """Queue ``works`` at the head of ``lane`` atomically so they run in their given order ahead of waiting work."""
+        items_in = list(works)
+        if not items_in:
+            return []
+        events = [threading.Event() for _ in items_in]
+        with self.lock:
+            items = self.lanes.get(lane)
+            if items is None:
+                items = self.lanes[lane] = collections.deque()
+            for work, done in reversed(list(zip(items_in, events))):
+                items.appendleft((work, done))
+            limit = max(1, int(self.concurrency.get(lane, 1)))
+            running = self.active.get(lane, 0)
+            start = running < limit
+            if start:
+                self.active[lane] = running + 1
+        if start:
+            threading.Thread(target=self.drain, args=(lane,), name=f"web-op-{next(self.count)}", daemon=True).start()
+        return events
 
     def drain(self, lane) -> None:
         while True:
@@ -3249,24 +3280,46 @@ class WebSync:
             return "project:" + str(row["project_key"])
         return "chat"
 
+    def wait_answer_follow_up(self, row, label: str = "") -> None:
+        """Wait for a preceding answer's continuation turn on ``row``'s lane before running a stop or switch."""
+        kind = str(row.get("kind") or "")
+        if kind not in AFTER_ANSWER:
+            return
+        with self.inflight_lock:
+            answering = self.answer_follow_ups.get(self.lane_of(row, self.runtime.access.owner_space()))
+        if answering is not None and not answering.wait(ANSWER_WAIT):
+            tag = label or f"seq={row.get('seq')}"
+            self.runtime.log(f"web op {kind} {tag} goes on: the answer before it has not queued its turn in {ANSWER_WAIT} s")
+
+    def run_op_collected(self, row) -> tuple[str, str, list, list]:
+        """Execute ``row`` through ``Ops.run`` inside ``card_lanes.collecting()`` and split ``primary`` vs ``beside``.
+
+        Shared by the legacy web inbox (``do_op``) and the local page-DB inbox (``PageInbox``) without touching the
+        legacy ``web_op`` ledger."""
+        with card_lanes.collecting() as later:
+            state, message = self.ops.run(row)
+        primary = [item for item in later if not item[2]]
+        beside = [item for item in later if item[2]]
+        return state, message, primary, beside
+
+    def schedule_beside(self, row, beside: list) -> None:
+        """Schedule collected ``beside`` follow-ups (Feishu card repaints) onto ``row``'s async ``beside:`` lane."""
+        if beside:
+            self.put_beside(row, functools.partial(card_lanes.run_follow_ups, beside, self.runtime.log))
+
     def do_op(self, row, fetched) -> None:
         """One operation in its lane: done, written down, acknowledged, then its follow-ups and the push of what it touched.
         A content-free line says where its seconds went (``wait``: from the page's row to this fetch, by the two clocks)."""
         ledger, op_id, seq, kind = self.ledger, str(row["op_id"]), row["seq"], str(row.get("kind") or "")
         readonly_op = self.is_readonly_plugin_op(row)
-        if kind in AFTER_ANSWER:
-            with self.inflight_lock:
-                answering = self.answer_follow_ups.get(self.lane_of(row, self.runtime.access.owner_space()))
-            if answering is not None and not answering.wait(ANSWER_WAIT):
-                self.runtime.log(f"web op {kind} seq={seq} goes on: the answer before it has not queued its turn in {ANSWER_WAIT} s")
+        self.wait_answer_follow_up(row)
         began = time.monotonic()
         queued = (began - self.inflight.get(op_id, began)) * 1000
         bundle = None
         touched = []
-        later = []
+        primary, beside = [], []
         try:
-            with card_lanes.collecting() as later:
-                state, message = self.ops.run(row)
+            state, message, primary, beside = self.run_op_collected(row)
             if state == "failed" and self.runtime.shutdown.is_set() and stops_by_number(row):
                 # Its thread pools and threads are closing, which alone fails a stop: neither written down nor acknowledged here,
                 # it is done by the next Bridge (``inbox_once``), which says so itself when there is nothing to stop.
@@ -3424,10 +3477,8 @@ class WebSync:
                 self.inflight.pop(op_id, None)
                 self.inflight_seq.pop(op_id, None)
                 self.stops.discard(op_id)
-        if not later:
+        if not primary and not beside:
             return
-        primary = [item for item in later if not item[2]]
-        beside = [item for item in later if item[2]]
         if kind == "answer" and primary:
             # An answer's new turn is queued in the topic's ``beside:`` lane, so the topic's next operation need not wait for
             # it: before queuing it the answered task's record turns continued, a write in the jobs folder that waited 33 s on a
@@ -3441,8 +3492,7 @@ class WebSync:
             return
         if primary:
             self.follow_up(primary, touched, (kind, seq, ran))
-        if beside:
-            self.put_beside(row, functools.partial(card_lanes.run_follow_ups, beside, self.runtime.log))
+        self.schedule_beside(row, beside)
 
     def _purge_discarded_topic(self, discarded_topic: str) -> None:
         """Push a versioned delete for a discarded branch and purge its turns/questions/backlog/shared caches."""

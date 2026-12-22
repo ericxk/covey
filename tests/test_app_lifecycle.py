@@ -417,7 +417,7 @@ class WorkerTargetsTest(unittest.TestCase):
         # 超时提醒's (app/panels/wait_remind.py) always: with the setting off a look reads the settings and stops there.
         # 托管小结's (app/panels/autonomy_recap.py) always: with no 托管 on a look reads the settings and its ledger only.
         # 群日报's (app/panels/daily_briefing.py) always: without its config.json a look reads that one file and stops there.
-        app_setup = ["digest", "app-setup", "daily-briefing", "source-watch", "bg-commands", "owner-ledger", "quota", "night-auto-advance",
+        app_setup = ["digest", "app-setup", "daily-briefing", "page-inbox", "source-watch", "bg-commands", "owner-ledger", "quota", "night-auto-advance",
                      "wait-remind", "autonomy-recap", "auto-upgrade"]
         # The old keys of 工作区, 脱敏 and 群聊 are off the app's menu (core/app_manifest.py STALE_MENU_KEYS), and the Feishu 设置
         # card's went with it (app/panels/bot_menu.py RETIRED_KEYS): each answered by one line of where it went, last.

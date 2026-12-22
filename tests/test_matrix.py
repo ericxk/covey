@@ -1547,6 +1547,9 @@ RESTART_CELLS = {
     "covey/app/project/tidy_run.py": {
         "飞书": "缺口：Bridge 在整理途中停下，这次整理的记录留在 running，整理卡停在“正在整理”；重启后再点整理开的是新一次，旧卡不收尾",
         "网页": "缺口：网页的整理面板读到这条没有 finished_at 的 running 记录仍显示在整理（app/project/tidy_web.py last_run）"},
+    "covey/app/web/page_inbox.py": {
+        "飞书": "不适用：页面收件只消费新网页工作台写入本机页面库的操作，不处理飞书卡片",
+        "网页": "test_page_inbox.PageInboxE2ETest.test_e2e_1_kill_recovery_idempotent_all_five_ops"},
     "covey/app/web/web_collect.py": {
         "飞书": "不适用：只是推给网页的进度字段", "网页": "不适用：每次推送按任务记录现算，不落盘，重启后重算"},
     "covey/app/web/web_login.py": {
