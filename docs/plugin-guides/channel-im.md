@@ -22,7 +22,8 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 2. **串行状态、并发业务**：`initialize`、`shutdown`、`auth.*`、`config.update`、`connection.resumed` 与写操作保持串行；心跳 `ping`、拉会话、拉消息、搜联系人、下载媒体等读操作提交到有界 `ThreadPoolExecutor`（建议 4 到 8 路）并发执行。
 3. **单一写锁与帧上限**：所有写入 `sys.stdout` 的帧统一经过一把 `threading.Lock`，防止多线程输出 JSON 帧交错；单帧严格小于 4 MiB。
 4. **握手前拒收请求与 `python -I` 兼容**：完成 `initialize` 前收到的业务请求一律返回 JSON-RPC 错误（如 `-32600`）；加载同目录辅助模块必须使用 `importlib.util.spec_from_file_location` 或包相对导入，不能依赖当前目录隐式进入 `sys.path`。
-5. **退出时不等长轮询**：收到 `shutdown` 时，还挂着等新消息的请求直接放弃，只等手上正在处理的消息和宿主已经交来的请求；之后才返回的那批消息不记去重、不往前挪位点，留给下一个进程重新取。stdin 关闭和 `SIGTERM` 会接着到，重复的退出信号不能让等待从头再来（参考 `plugins/wechat-ilink/ilink_driver.py` 的 `shutdown`）。
+5. **退出时只等手上的活**：收到 `shutdown` 时，只等宿主已经交来的请求和正在交给宿主的那条消息；还挂着等新消息的请求、还没下载完的附件都不等。消息在附件下载完、交给宿主之前才记去重；这时已经在退出，就不交、不记、不往前挪位点，留给下一个进程重新取。等待要有上限，并早于宿主的强制结束（发出 `shutdown` 后约 10 秒），到点还没做完就直接结束进程（参考 `plugins/wechat-ilink/ilink_driver.py` 的 `shutdown`）。
+6. **信号处理函数只做标记**：`SIGTERM` 会打断主线程正在做的任何事，包括正拿着锁的时候。处理函数里只记下要退出并唤醒主循环，收尾由主循环退出后做一次；在处理函数里等活做完或拿锁，会把自己卡住。只收到 `SIGTERM`、stdin 没关时也要能退出（参考 `plugins/wechat-ilink/plugin_main.py`）。
 
 ## 多步登录、单活锁与防脏写
 

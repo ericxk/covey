@@ -140,6 +140,12 @@ class _MockILinkServer:
             def log_message(self, fmt, *args):  # noqa: A002 - quiet unittest output
                 return
 
+            def handle_one_request(self) -> None:
+                try:
+                    super().handle_one_request()
+                except ConnectionError:
+                    self.close_connection = True  # The plugin left while its request was open.
+
             def _read_body(self) -> bytes:
                 length = int(self.headers.get("Content-Length") or 0)
                 return self.rfile.read(length) if length > 0 else b""
@@ -263,10 +269,7 @@ class _MockILinkServer:
                         while len(st.inbox) <= at and time.monotonic() < give_up:
                             time.sleep(0.01)
                         msgs = st.inbox[at:]
-                        try:
-                            self._send_json(200, {"ret": 0, "msgs": msgs, "get_updates_buf": str(at + len(msgs))})
-                        except OSError:
-                            pass  # The plugin left while its poll was open.
+                        self._send_json(200, {"ret": 0, "msgs": msgs, "get_updates_buf": str(at + len(msgs))})
                         return
                     with st.lock:
                         st.poll_calls.append({"body": body, "headers": dict(self.headers)})
@@ -361,8 +364,11 @@ def _patch_client_to_local(client_obj, local_origin: str) -> None:
     client_obj._opener = _local_rewrite_opener(local_origin)
 
 
-def _write_local_entry(ver_dir: Path, local_origin: str) -> None:
-    """Add ``test_local_entry.py``: the real ``plugin_main.py`` with https://*.weixin.qq.com routed to ``local_origin``."""
+def _write_local_entry(ver_dir: Path, local_origin: str, extra: str = "") -> None:
+    """Add ``test_local_entry.py``: the real ``plugin_main.py`` with https://*.weixin.qq.com routed to ``local_origin``.
+
+    ``extra`` runs right before ``main()``, with the entry module as ``pm``.
+    """
     wrapper = ver_dir / "test_local_entry.py"
     wrapper.write_text(
         "\n".join([
@@ -391,6 +397,7 @@ def _write_local_entry(ver_dir: Path, local_origin: str) -> None:
             "    cmod.ILinkClient.__init__ = patched_init",
             "    return mods",
             "pm.load_plugin_modules = patched_load",
+            extra,
             "raise SystemExit(pm.main())",
         ]) + "\n",
         encoding="utf-8",
@@ -1575,12 +1582,13 @@ def _wire_message(msg_id: int, text: str, image_param: str = "") -> dict:
 class _PluginProcess:
     """The real plugin process over the host's own ``PluginRpcClient``, signed in against the mock server."""
 
-    def __init__(self, server: _MockILinkServer, root: Path, name: str):
+    def __init__(self, server: _MockILinkServer, root: Path, name: str, extra: str = ""):
         plugin_dir = root / name
         shutil.copytree(PLUGIN_SRC, plugin_dir)
-        _write_local_entry(plugin_dir, server.base_url)
+        _write_local_entry(plugin_dir, server.base_url, extra)
         data_dir = root / "data"
         self.received: list[str] = []
+        self.images: list[bytes] = []
         self.client = plugin_rpc.PluginRpcClient("wechat-ilink")
         self.client.set_notification_handler(self._on_notification)
         self.client.start(
@@ -1592,6 +1600,7 @@ class _PluginProcess:
 
     def _on_notification(self, method: str, params: dict) -> None:
         if method == "channel.receive":
+            self.images.extend(Path(item["path"]).read_bytes() for item in params["attachments"])
             self.received.append(params["text"])
 
     def close(self) -> float:
@@ -1619,20 +1628,42 @@ class ShutdownTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, f"timed out waiting for {what}")
             time.sleep(0.01)
 
-    def _start(self, name: str) -> _PluginProcess:
+    def _start(self, name: str, extra: str = "") -> _PluginProcess:
         polls = len(self.state.poll_calls)
-        proc = _PluginProcess(self.server, self.root, name)
+        proc = _PluginProcess(self.server, self.root, name, extra)
         self.addCleanup(proc.client.close, 0.0, 0.0)
         self._until(lambda: len(self.state.poll_calls) > polls, "the first poll")
         return proc
 
-    def _received_by_next_process(self) -> list[str]:
-        """What a process started on the same data is handed, up to a message sent after it started."""
-        proc = self._start("next")
-        self.state.inbox.append(_wire_message(9999, "after restart"))
+    def _received_by_next_process(self) -> tuple[list[str], list[bytes]]:
+        """Texts and images a process started on the same data is handed, up to a message sent after it started."""
+        marker = 9000 + len(self.state.inbox)
+        proc = self._start(f"next-{marker}")
+        self.state.inbox.append(_wire_message(marker, "after restart"))
         self._until(lambda: "after restart" in proc.received, "the message sent after the restart")
         proc.close()
-        return proc.received[:-1]
+        return proc.received[:-1], proc.images
+
+    def _start_with_slow_reply(self, name: str, extra: str = "") -> tuple[_PluginProcess, list, threading.Thread]:
+        """A process whose only work is one reply, held by the server until ``send_gate`` opens."""
+        proc = self._start(name, extra)
+        self.state.inbox.append(_wire_message(len(self.state.inbox) + 1, "opens the reply window"))
+        self._until(lambda: proc.received, "the first message")
+        self.state.send_gate = threading.Event()
+        self.addCleanup(self.state.send_gate.set)
+        self.state.waiting.clear()
+        outcome: list = []
+
+        def send() -> None:
+            try:
+                outcome.append(proc.client.call("channel.send", {"ref": name, "text": "reply"}, timeout=20.0)["outcome"])
+            except plugin_rpc.PluginRpcError as exc:
+                outcome.append(str(exc))
+
+        sender = threading.Thread(target=send)
+        sender.start()
+        self._until(lambda: "send" in self.state.waiting, "the send")
+        return proc, outcome, sender
 
     def test_open_long_poll_is_not_waited_for(self):
         for name, delay in (("quick", 0.0), ("stuck", 6.0)):
@@ -1643,56 +1674,87 @@ class ShutdownTests(unittest.TestCase):
                 self.assertEqual(proc.client.process.returncode, 0)
         self.assertEqual(self.state.notify_stops, 2)
 
-    def test_repeated_exit_signals_do_not_start_the_wait_over(self):
+    def test_exit_signals_alone_end_the_process_once(self):
+        """The host's pipe stays open: a crashed or hung host sends no notice and no EOF."""
         idle = self._start("idle")
-        threading.Timer(0.05, plugin_rpc.signal_group, (idle.client.process, signal.SIGTERM)).start()
-        self.assertLess(idle.close(), SOON_SECONDS)
+        plugin_rpc.signal_group(idle.client.process, signal.SIGTERM)
+        self.assertEqual(idle.client.process.wait(timeout=SOON_SECONDS), 0)
+        self.assertEqual(self.state.notify_stops, 1)
 
-        self.state.media_gate = threading.Event()
-        self.state.cdn_blobs["img"] = ILINK_CRYPTO.encrypt_aes_ecb(b"\x89PNG\r\n\x1a\nimg", IMAGE_KEY)
-        busy = self._start("busy")
-        self.state.inbox.append(_wire_message(1, "in hand", "img"))
-        self._until(lambda: "media" in self.state.waiting, "the image download")
-        for after in (0.2, 0.4):
+        busy, outcome, sender = self._start_with_slow_reply("busy")
+        for after in (0.0, 0.2, 0.4):
             threading.Timer(after, plugin_rpc.signal_group, (busy.client.process, signal.SIGTERM)).start()
-        threading.Timer(0.8, self.state.media_gate.set).start()
-        self.assertLess(busy.close(), SOON_SECONDS)
-        self.assertEqual(busy.client.process.returncode, 0)
-        self.assertEqual(busy.received, ["in hand"])
-        self.assertEqual(self._received_by_next_process(), [])
+        threading.Timer(0.8, self.state.send_gate.set).start()
+        self.assertEqual(busy.client.process.wait(timeout=SOON_SECONDS), 0)
+        sender.join(timeout=5.0)
+        self.assertEqual(outcome, ["SENT"])
+        self.assertEqual(self.state.notify_stops, 2, "one offline notice per process, however often it is told to leave")
 
-    def test_work_in_hand_is_finished_before_exit(self):
-        """A message being handled and a reply being sent both take longer than 4s after the shutdown notice."""
-        proc = self._start("first")
-        self.state.inbox.append(_wire_message(1, "opens the reply window"))
-        self._until(lambda: proc.received, "the first message")
-        self.state.media_gate = self.state.send_gate = gate = threading.Event()
-        self.state.cdn_blobs["img"] = ILINK_CRYPTO.encrypt_aes_ecb(b"\x89PNG\r\n\x1a\nimg", IMAGE_KEY)
-        self.state.inbox.extend([_wire_message(2, "in hand", "img"), _wire_message(3, "same batch")])
-        outcome: list = []
+    def test_signal_that_interrupts_the_main_thread_holding_locks(self):
+        """A handler that waited for the work in hand would wait for a reply that needs the lock it interrupted."""
+        proc, outcome, sender = self._start_with_slow_reply("locked", "\n".join([
+            "import signal, time",
+            "handle_frame = pm._PluginServer.handle_frame",
+            "def interrupted(self, row):",
+            "    if row.get('method') == 'ping':",
+            "        with self._driver._work, self.writer._lock:",
+            "            signal.raise_signal(signal.SIGTERM)",
+            "            time.sleep(0.5)",
+            "    handle_frame(self, row)",
+            "pm._PluginServer.handle_frame = interrupted",
+        ]))
+        threading.Timer(0.2, self.state.send_gate.set).start()
+        self.assertEqual(proc.client.call("ping", {}, timeout=SOON_SECONDS), {"ok": True})
+        self.assertEqual(proc.client.process.wait(timeout=SOON_SECONDS), 0)
+        sender.join(timeout=5.0)
+        self.assertEqual(outcome, ["SENT"])
 
-        def send() -> None:
-            try:
-                outcome.append(proc.client.call("channel.send", {"ref": "r1", "text": "reply"}, timeout=20.0)["outcome"])
-            except plugin_rpc.PluginRpcError as exc:
-                outcome.append(str(exc))
-
-        sender = threading.Thread(target=send)
-        sender.start()
-        self._until(lambda: {"media", "send"} <= set(self.state.waiting), "the download and the send")
-        threading.Timer(4.4, gate.set).start()
+    def test_slow_reply_is_finished_before_exit(self):
+        """The reply takes longer than 4s after the shutdown notice, and nothing else keeps the process."""
+        proc, outcome, sender = self._start_with_slow_reply("slow")
+        threading.Timer(4.4, self.state.send_gate.set).start()
         proc.close()
         sender.join(timeout=5.0)
-        self.assertEqual(proc.received, ["opens the reply window", "in hand", "same batch"])
-        saved = json.loads((self.root / "data" / "state.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved["cursor"], "3", "the whole batch is handled and acknowledged before the exit")
         self.assertEqual(outcome, ["SENT"])
         self.assertEqual(len(self.state.sent_messages), 1)
-        self.assertEqual(self._received_by_next_process(), [])
+        self.assertEqual(proc.client.process.returncode, 0)
 
-    def _driver(self, received: list[str]):
+    def test_reply_that_outlasts_the_wait_does_not_keep_the_process(self):
+        proc, outcome, sender = self._start_with_slow_reply("stuck", "\n".join([
+            "load_local = pm.load_plugin_modules",
+            "def load_impatient():",
+            "    mods = load_local()",
+            "    mods['driver'].SHUTDOWN_WORK_SECONDS = 0.5",
+            "    return mods",
+            "pm.load_plugin_modules = load_impatient",
+        ]))
+        self.assertLess(proc.close(), SOON_SECONDS)
+        self.assertEqual(proc.client.process.returncode, 0)
+        sender.join(timeout=5.0)
+        self.assertNotEqual(outcome, ["SENT"])
+
+    def test_download_is_not_waited_for_and_its_batch_is_neither_lost_nor_repeated(self):
+        image = b"\x89PNG\r\n\x1a\nimg"
+        self.state.cdn_blobs["img"] = ILINK_CRYPTO.encrypt_aes_ecb(image, IMAGE_KEY)
+        self.state.media_gate = gate = threading.Event()
+        self.addCleanup(gate.set)
+        proc = self._start("first")
+        self.state.inbox.extend([_wire_message(1, "quick"), _wire_message(2, "slow", "img"), _wire_message(3, "last")])
+        self._until(lambda: "media" in self.state.waiting, "the image download")
+        self.assertLess(proc.close(), SOON_SECONDS)
+        self.assertEqual((proc.received, proc.images), (["quick"], []))
+        saved = json.loads((self.root / "data" / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual((saved["cursor"], saved["seen"]), ("", ["message:1"]))
+
+        self.state.media_gate = None
+        gate.set()
+        self.assertEqual(self._received_by_next_process(), (["slow", "last"], [image]))
+        self.assertEqual(self._received_by_next_process(), ([], []))
+
+    def _driver(self, received: list[str], hand_over=lambda: None):
         def notify(method: str, params: dict) -> None:
             if method == "channel.receive":
+                hand_over()
                 received.append(params["text"])
 
         driver = ILINK_DRIVER.WeChatILinkDriver(
@@ -1733,6 +1795,37 @@ class ShutdownTests(unittest.TestCase):
         self.assertEqual(new, ["late"])
         self.assertEqual([call["body"]["get_updates_buf"] for call in self.state.poll_calls[:3]], ["", "1", "1"])
 
+    def test_hand_over_under_way_is_finished_and_the_rest_of_the_batch_is_left(self):
+        old, new = [], []
+        handing_over, gate = threading.Event(), threading.Event()
+        driver = self._driver(old, lambda: (handing_over.set(), gate.wait(timeout=10.0)))
+        driver.initialize(SIGNED_IN)
+        self.state.inbox.extend([_wire_message(1, "under way"), _wire_message(2, "rest")])
+        self.assertTrue(handing_over.wait(timeout=10.0))
+        stopping = threading.Thread(target=driver.shutdown)
+        stopping.start()
+        stopping.join(timeout=0.3)
+        self.assertTrue(stopping.is_alive(), "shutdown must wait for a message that is already marked as seen")
+        gate.set()
+        stopping.join(timeout=5.0)
+        driver._poll_thread.join(timeout=5.0)
+        self.assertEqual(old, ["under way"])
+
+        self._driver(new).initialize(SIGNED_IN)
+        self._until(lambda: new, "the rest of the batch in the next process")
+        self.assertEqual(new, ["rest"])
+
+    def test_message_that_fails_is_dropped_and_does_not_end_the_polling(self):
+        received: list[str] = []
+        driver = self._driver(received)
+        with mock.patch.object(driver, "_download_inbound_media", side_effect=[OSError("no space"), ([], [])]):
+            driver.initialize(SIGNED_IN)
+            with self.assertLogs(ILINK_DRIVER.LOG, "ERROR"):
+                self.state.inbox.extend([_wire_message(1, "fails"), _wire_message(2, "fine")])
+                self._until(lambda: len(self.state.poll_calls) == 2, "the poll after the batch")
+        self.assertEqual(received, ["fine"])
+        self.assertEqual(json.loads(driver.state_path.read_text(encoding="utf-8"))["seen"], ["message:1", "message:2"])
+
     def test_wait_covers_requests_not_picked_up_yet_and_ends_before_the_host_kills(self):
         self.assertLess(
             ILINK_DRIVER.SHUTDOWN_WORK_SECONDS + ILINK_DRIVER.OFFLINE_NOTICE_SECONDS,
@@ -1741,20 +1834,21 @@ class ShutdownTests(unittest.TestCase):
         driver = self._driver([])
         queued: Future = Future()
         driver.track_request(queued)
-        stopping = threading.Thread(target=driver.shutdown)
+        finished: list[bool] = []
+        stopping = threading.Thread(target=lambda: finished.append(driver.shutdown()))
         stopping.start()
         stopping.join(timeout=0.3)
         self.assertTrue(stopping.is_alive(), "shutdown must wait for a request the host already handed over")
         queued.set_result(None)
         stopping.join(timeout=5.0)
-        self.assertFalse(stopping.is_alive())
+        self.assertEqual(finished, [True])
 
         stuck = self._driver([])
         stuck.track_request(Future())
         with mock.patch.object(ILINK_DRIVER, "SHUTDOWN_WORK_SECONDS", 0.2):
-            stuck.shutdown()
+            self.assertFalse(stuck.shutdown())
         started = time.monotonic()
-        stuck.shutdown()
+        self.assertFalse(stuck.shutdown())
         self.assertLess(time.monotonic() - started, 0.15)
 
 

@@ -16,6 +16,8 @@ Coordinates:
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -47,8 +49,12 @@ PIN_MAX_ATTEMPTS = 5
 _PIN_RE = re.compile(r"^\d{6}$")
 _BACKOFF_SCHEDULE = (1.0, 2.0, 5.0, 10.0, 30.0)
 # The host sends SIGTERM 5s after its shutdown notice and SIGKILL 5s later: both waits together must end before that.
-SHUTDOWN_WORK_SECONDS = 9.0
+SHUTDOWN_WORK_SECONDS = 8.0
 OFFLINE_NOTICE_SECONDS = 0.5
+
+
+class _Leaving(Exception):
+    """Shutdown started before a message was handed over: it stays unrecorded, for the next process to fetch again."""
 
 
 @dataclass
@@ -152,7 +158,8 @@ class WeChatILinkDriver:
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._poll_thread: threading.Thread | None = None
-        # Work that must finish before the process exits: a received batch, and requests the host already handed over.
+        # Work that must finish before the process exits: a message being handed over, and requests the host already
+        # handed over. ``_work`` also guards ``_shutdown_started``.
         self._work = threading.Condition()
         self._work_count = 0
         self._shutdown_started = False
@@ -324,13 +331,15 @@ class WeChatILinkDriver:
         }
 
     def _ensure_poller_locked(self) -> None:
-        if not self._poller_enabled or self._shutdown_started:
+        if not self._poller_enabled:
             return
         if self._poll_thread is not None and self._poll_thread.is_alive():
             return
-        self._stop_event.clear()
-        self._poll_thread = threading.Thread(target=self._poll_loop, name="wechat-ilink-poll", daemon=True)
-        self._poll_thread.start()
+        with self._work:
+            if self._shutdown_started:
+                return
+            self._poll_thread = threading.Thread(target=self._poll_loop, name="wechat-ilink-poll", daemon=True)
+            self._poll_thread.start()
 
     def handle_config_update(self, params: dict[str, Any]) -> None:
         with self._lock:
@@ -788,32 +797,43 @@ class WeChatILinkDriver:
                 with self._lock:
                     self._longpoll_timeout = batch.next_timeout_seconds
 
-                if not self._begin_batch():
-                    # Shutdown came first: nothing is marked as seen and the cursor stays, so the next process gets it.
-                    return
                 try:
                     for msg in batch.messages:
-                        self.handle_inbound_message(client, creds, msg)
-
+                        self._handle_or_drop(client, creds, msg)
                     # Advance cursor only after all messages in the batch are handled.
-                    with self._lock:
+                    with self._must_finish(), self._lock:
                         if self._creds is not None and self._creds.token == creds.token and batch.cursor != self._cursor:
                             self._cursor = batch.cursor
                             self._save_state_locked()
-                finally:
-                    self._end_work()
+                except _Leaving:
+                    return  # The cursor stays: the next process fetches this batch again and skips what is in ``seen``.
         finally:
             with self._lock:
                 if self._active_client is client:
                     self._active_client = None
 
-    def _begin_batch(self) -> bool:
-        """Claim a received batch as work ``shutdown`` waits for; False once shutdown has started."""
+    def _handle_or_drop(self, client: Any, creds: Any, msg: Any) -> None:
+        """Handle one message; one that fails is logged and marked as seen, or it would come back on every restart."""
+        try:
+            self.handle_inbound_message(client, creds, msg)
+        except _Leaving:
+            raise
+        except Exception:  # noqa: BLE001 - one bad message must not end the polling thread
+            LOG.exception("wechat inbound message dropped")
+            with self._must_finish():
+                self._mark_seen(msg)
+
+    @contextmanager
+    def _must_finish(self) -> Iterator[None]:
+        """Work ``shutdown`` waits for once begun; raises ``_Leaving`` when shutdown has already started."""
         with self._work:
             if self._stop_event.is_set():
-                return False
+                raise _Leaving
             self._work_count += 1
-            return True
+        try:
+            yield
+        finally:
+            self._end_work()
 
     def _end_work(self) -> None:
         with self._work:
@@ -927,24 +947,26 @@ class WeChatILinkDriver:
             return False
 
     def handle_inbound_message(self, client: Any, creds: Any, msg: Any) -> dict[str, Any] | None:
-        """Process one decoded iLink message: dedup, owner gate, media decrypt, ref restore, emit."""
+        """Process one decoded iLink message: dedup, owner gate, media decrypt, ref restore, emit.
+
+        It is marked as seen only right before it is handed over, so one that shutdown (or a crash) catches during the
+        media download is fetched again by the next process. Raises ``_Leaving`` in the shutdown case.
+        """
         is_bound_user = msg.from_user_id == creds.user_id
         with self._lock:
             if msg.msg_id in self._seen:
                 return None
-            self._seen.append(msg.msg_id)
-            if len(self._seen) > MAX_SEEN_IDS:
-                self._seen = self._seen[-MAX_SEEN_IDS:]
             self._last_event_ts = time.time()
             if is_bound_user:
                 self._context_token = msg.context_token
                 self._context_updated_at = time.time()
-            self._save_state_locked()
             space_mode = self.space_mode
             use_voice = self.receive_voice_transcript
 
         if not is_bound_user:
-            self._reply_stranger(client, msg)
+            with self._must_finish():
+                self._mark_seen(msg)
+                self._reply_stranger(client, msg)
             return None
 
         text_parts: list[str] = []
@@ -955,37 +977,44 @@ class WeChatILinkDriver:
         combined_text = "\n".join(text_parts).strip()
 
         attachments, unsupported = self._download_inbound_media(client, msg)
-        restored_quote, _topic_tag = self.ref_cache.restore_quote(msg.quote, msg.ref_ids)
+        with self._must_finish():
+            restored_quote, _topic_tag = self.ref_cache.restore_quote(msg.quote, msg.ref_ids)
 
-        if not (combined_text or attachments or restored_quote or unsupported):
-            return None
+            if not (combined_text or attachments or restored_quote or unsupported):
+                return None
 
-        if combined_text:
-            self.ref_cache.record(
-                msg_id=msg.raw_msg_id or msg.msg_id,
-                svr_id=msg.svr_id,
-                client_id=msg.client_id,
-                direction="in",
-                text=combined_text,
-            )
+            if combined_text:
+                self.ref_cache.record(
+                    msg_id=msg.raw_msg_id or msg.msg_id,
+                    svr_id=msg.svr_id,
+                    client_id=msg.client_id,
+                    direction="in",
+                    text=combined_text,
+                )
 
-        payload = {
-            "account_id": creds.user_id,
-            "raw_actor_id": msg.from_user_id,
-            "raw_peer_id": msg.from_user_id,
-            "raw_message_id": msg.msg_id,
-            "event_id": msg.msg_id,
-            "chat_type": "p2p",
-            "text": combined_text,
-            "quoted_text": restored_quote,
-            "reply_to_message_id": msg.ref_ids[0] if msg.ref_ids else "",
-            "attachments": attachments,
-            "unsupported_media": unsupported,
-            "space_mode": space_mode,
-            "timestamp": float(msg.create_time_ms) / 1000.0 if msg.create_time_ms else time.time(),
-        }
-        self._emit_notification("channel.receive", payload)
-        return payload
+            payload = {
+                "account_id": creds.user_id,
+                "raw_actor_id": msg.from_user_id,
+                "raw_peer_id": msg.from_user_id,
+                "raw_message_id": msg.msg_id,
+                "event_id": msg.msg_id,
+                "chat_type": "p2p",
+                "text": combined_text,
+                "quoted_text": restored_quote,
+                "reply_to_message_id": msg.ref_ids[0] if msg.ref_ids else "",
+                "attachments": attachments,
+                "unsupported_media": unsupported,
+                "space_mode": space_mode,
+                "timestamp": float(msg.create_time_ms) / 1000.0 if msg.create_time_ms else time.time(),
+            }
+            self._mark_seen(msg)
+            self._emit_notification("channel.receive", payload)
+            return payload
+
+    def _mark_seen(self, msg: Any) -> None:
+        with self._lock:
+            self._seen = [*self._seen, msg.msg_id][-MAX_SEEN_IDS:]
+            self._save_state_locked()
 
     # --- Outbound send (24h window precheck, single-element splitting, singleflight + 256 LRU) ---
 
@@ -1246,26 +1275,28 @@ class WeChatILinkDriver:
             self._typing = _TypingState(ticket=ticket, last_requested=now, last_sent=now)
         return {"ok": True}
 
-    def shutdown(self) -> None:
+    def shutdown(self) -> bool:
         """Finish the work in hand, tell iLink we are offline (best-effort) and close the SQLite cache.
 
-        An open long-poll is not waited for. Called from the main thread and its signal handlers for the host's notice,
-        stdin EOF and SIGTERM alike; only the first call does anything, so a later one never starts the wait over.
+        Neither an open long-poll nor a media download is waited for: what was not handed over yet is left for the next
+        process. Only the first call does anything. False when some work was still unfinished at the time limit.
         """
-        if self._shutdown_started:
-            return
-        self._shutdown_started = True
         client = self._active_client
         with self._work:
+            if self._shutdown_started:
+                return self._work_count == 0
+            self._shutdown_started = True
             self._stop_event.set()
             self._wake_event.set()
-            if not self._work.wait_for(lambda: self._work_count == 0, timeout=SHUTDOWN_WORK_SECONDS):
-                LOG.warning("exiting with %d piece(s) of work unfinished", self._work_count)
+            finished = self._work.wait_for(lambda: self._work_count == 0, timeout=SHUTDOWN_WORK_SECONDS)
+        if not finished:
+            LOG.warning("wechat plugin leaves with a request or a hand-over unfinished")
         if client is not None:
             notice = threading.Thread(target=self._notify_offline, args=(client,), name="wechat-ilink-offline", daemon=True)
             notice.start()
             notice.join(timeout=OFFLINE_NOTICE_SECONDS)
         self.ref_cache.close()
+        return finished
 
     def _notify_offline(self, client: Any) -> None:
         try:

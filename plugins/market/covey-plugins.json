@@ -3,7 +3,7 @@
   "market_id": "covey-official",
   "name": "Covey 官方插件目录",
   "trust_tier": "official",
-  "updated_at": "2026-12-22T04:02:28Z",
+  "updated_at": "2026-12-22T05:26:38Z",
   "plugins": [
     {
       "id": "mac-use",
@@ -206,8 +206,8 @@
             "any"
           ],
           "url": "packages/wechat-ilink-1.0.2.tar.gz",
-          "sha256": "f246ca17b0553857047242268b231677fb8770cddbbaa49a0d2f3fa61c7e71b2",
-          "size_bytes": 32027
+          "sha256": "26fac3f2af54fe16a3a0f991cde6c70e84b200f3691da75ae986d7dcc9bcc35c",
+          "size_bytes": 32946
         }
       ]
     }

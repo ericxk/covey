@@ -6,12 +6,14 @@ Loads sibling modules via ``importlib.util.spec_from_file_location`` so it runs 
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import logging
 import os
 from pathlib import Path
+import select
 import signal
 import sys
 import threading
@@ -71,8 +73,19 @@ class _PluginServer:
         self.writer = writer
         self.modules = modules
         self._driver: Any | None = None
-        self._shutdown_event = threading.Event()
+        self._exit_requested = False
+        self._wake_read, self._wake_write = os.pipe()
+        os.set_blocking(self._wake_write, False)
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="wechat-rpc")
+
+    def request_exit(self) -> None:
+        """Have ``run_stdio`` stop reading and wind up. All a signal handler may do: it interrupts the main thread
+        anywhere, holding any lock, so it takes no lock and waits for nothing."""
+        self._exit_requested = True
+        try:
+            os.write(self._wake_write, b"x")
+        except BlockingIOError:
+            pass  # Full of earlier wake-ups.
 
     def _require_driver(self) -> Any:
         if self._driver is None:
@@ -110,9 +123,7 @@ class _PluginServer:
 
     def _handle_notification(self, method: str, params: dict[str, Any]) -> None:
         if method == "shutdown":
-            self._shutdown_event.set()
-            if self._driver is not None:
-                self._driver.shutdown()
+            self._exit_requested = True
             return
         if self._driver is None:
             return
@@ -160,10 +171,26 @@ class _PluginServer:
             return driver.channel_typing(params)
         raise KeyError(f"method not supported: {method}")
 
-    def run_stdio(self, in_stream: Any) -> int:
-        for raw_line in in_stream:
-            if self._shutdown_event.is_set():
-                break
+    def _read_lines(self, fd: int) -> Iterator[bytes]:
+        """Lines from ``fd`` until EOF or an exit request. Not ``sys.stdin``: its reads resume after a signal, which
+        would keep the process for as long as the host holds the pipe open."""
+        pending = b""
+        while not self._exit_requested:
+            ready, _, _ = select.select([fd, self._wake_read], [], [])
+            if fd not in ready:
+                continue
+            chunk = os.read(fd, 65536)
+            *lines, pending = (pending + chunk).split(b"\n")
+            for line in lines if chunk else [pending]:
+                if self._exit_requested:
+                    return
+                yield line
+            if not chunk:
+                return
+
+    def run_stdio(self, fd: int) -> bool:
+        """Serve frames from ``fd`` until told to leave, then wind up, here and only once. False when work was cut off."""
+        for raw_line in self._read_lines(fd):
             text = raw_line.strip()
             if not text:
                 continue
@@ -176,10 +203,9 @@ class _PluginServer:
                 self.writer.reply(None, error=(ERR_INVALID_REQUEST, "JSON-RPC frame must be an object", None))
                 continue
             self.handle_frame(row)
-        if self._driver is not None:
-            self._driver.shutdown()
+        finished = self._driver.shutdown() if self._driver is not None else True
         self._pool.shutdown(wait=False, cancel_futures=True)
-        return 0
+        return finished
 
 
 def load_plugin_modules() -> dict[str, Any]:
@@ -208,14 +234,11 @@ def main(argv: list[str] | None = None) -> int:
     writer = _RpcWriter(sys.stdout)
     server = _PluginServer(writer, modules)
 
-    def _on_signal(_signum: int, _frame: Any) -> None:
-        server._shutdown_event.set()
-        if server._driver is not None:
-            server._driver.shutdown()
-
-    signal.signal(signal.SIGTERM, _on_signal)
-    signal.signal(signal.SIGINT, _on_signal)
-    return server.run_stdio(sys.stdin)
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, lambda _signum, _frame: server.request_exit())
+    if not server.run_stdio(sys.stdin.fileno()):
+        os._exit(0)  # The interpreter would wait for the stuck worker thread until the host's SIGKILL.
+    return 0
 
 
 if __name__ == "__main__":
