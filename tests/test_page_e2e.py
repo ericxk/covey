@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 
 from support import REPO
+from support.checkout import local_checkout
 
 _spec = importlib.util.spec_from_file_location("page_e2e_script", REPO / "scripts" / "page_e2e.py")
 page_e2e = importlib.util.module_from_spec(_spec)
@@ -28,7 +29,7 @@ class FakeCliProtocolTest(unittest.TestCase):
 
     def _spawn_cli(self, events_path: Path) -> subprocess.Popen:
         return subprocess.Popen(
-            [sys.executable, "-B", str(REPO / "scripts" / "page_e2e.py"), "_fake_cli", str(events_path)],
+            [sys.executable, "-B", str(local_checkout() / "scripts" / "page_e2e.py"), "_fake_cli", str(events_path)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -240,7 +241,7 @@ class ProcessGuardTest(unittest.TestCase):
         script = f"""
 import importlib.util, json, os, subprocess, sys, time
 from pathlib import Path
-spec = importlib.util.spec_from_file_location("pe", {str(REPO / "scripts" / "page_e2e.py")!r})
+spec = importlib.util.spec_from_file_location("pe", {str(local_checkout() / "scripts" / "page_e2e.py")!r})
 pe = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = pe
 spec.loader.exec_module(pe)
