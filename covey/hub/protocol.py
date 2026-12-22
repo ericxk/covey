@@ -49,6 +49,8 @@ WS_ENTITY_TYPES = (
     "project",
     "turn",
     "question",
+    "checkpoint",
+    "page_op",
     "timer",
     "account",
     "memory",

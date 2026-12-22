@@ -17,6 +17,7 @@ export const CSRF_HEADER = 'X-Covey-CSRF' as const;
 export const CSRF_VALUE = '1' as const;
 export const OP_ID_HEADER = 'X-Covey-Op-Id' as const;
 
+export const CLIENT_OP_SCOPE = 'web_op' as const;
 export const OP_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/u;
 export const QUESTION_TOKEN_PATTERN = /^[0-9A-Za-z_-]{6,128}$/u;
 
