@@ -1685,8 +1685,7 @@ class TieredChaosTest(unittest.TestCase):
     def _build_staged_v2(self, path: Path, kv_items: dict[str, object], topic_count: int = 0) -> str:
         conn = sqlite3.connect(str(path), timeout=0, isolation_level=None)
         conn.execute("PRAGMA journal_mode=WAL")
-        for sql in (*schema.SCHEMA_V1_DDL, *schema.SCHEMA_V2_DDL):
-            conn.execute(sql)
+        schema.create_tables(conn)  # Every migration: one claiming SCHEMA_VERSION with fewer columns is refused.
         conn.execute("BEGIN IMMEDIATE")
         conn.executemany(
             "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)",
