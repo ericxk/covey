@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import env as cenv
+from covey.core import env as cenv, spaces
 from covey.core.jobs import job_key, safe_slug
 from covey.core.run_dir import HANDOFF
 from covey.core.state import read_object
@@ -29,6 +29,8 @@ class TurnContext:
     chat_id: str
     job_key: str = ""  # The turn's job key (core/jobs.py job_key): its checkpoint is <state>/checkpoints/<job_key>.json.
     job_record: dict | None = None  # Merged fields + extras of the turn's handoff job record for per-turn checks.
+    harness_config: Path | None = None  # Resolved --harness-config path from handoff.json argv, if present.
+    owner_id: str = ""  # Logical owner id recorded in handoff.json, if present.
 
 
 def resolve_turn(command: str, refusal, environ=None) -> tuple[TurnContext | None, str]:
@@ -77,5 +79,7 @@ def resolve_turn(command: str, refusal, environ=None) -> tuple[TurnContext | Non
     named = message_id or ("" if job_id in (None, "", 0, "0") else str(job_id))
     # job_key falls back to "job" when nothing in it is usable: one file every such turn would share, so no key instead.
     key = job_key(message_id, job_id) if safe_slug(named, fallback="") else ""
+    harness_config = spaces.config_path_from_argv(handoff.get("argv") if isinstance(handoff, dict) else None)
+    owner_id = str(handoff.get("owner") or "").strip() if isinstance(handoff, dict) else ""
     return TurnContext(state_dir=state_dir, task_dir=task_dir, topic_id=topic_id, chat_id=chat_id, job_key=key,
-                       job_record=job_record), ""
+                       job_record=job_record, harness_config=harness_config, owner_id=owner_id), ""

@@ -135,9 +135,9 @@ def _stored_audience(value) -> str:
     return raw if raw in ("lead", "topic") else ""
 
 
-def visible_to(entry: Entry, role: str = "") -> bool:
-    """Whether ``entry`` is visible to ``role`` ('' unfiltered, 'lead' project lead, 'topic' ordinary/member topic)."""
-    target = _stored_audience(getattr(entry, "audience", ""))
+def audience_visible(audience, role: str = "") -> bool:
+    """Whether an entry with stored ``audience`` is visible to ``role`` ('' unfiltered, 'lead', 'topic')."""
+    target = _stored_audience(audience)
     if not role or not target:
         return True
     if role == "lead":
@@ -145,6 +145,11 @@ def visible_to(entry: Entry, role: str = "") -> bool:
     if role == "topic":
         return target == "topic"
     return True
+
+
+def visible_to(entry: Entry, role: str = "") -> bool:
+    """Whether ``entry`` is visible to ``role`` ('' unfiltered, 'lead' project lead, 'topic' ordinary/member topic)."""
+    return audience_visible(getattr(entry, "audience", ""), role)
 
 
 # ---------------------------------------------------------------------------------------------------------------- paths

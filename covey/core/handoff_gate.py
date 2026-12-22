@@ -12,9 +12,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import butler, collab, projects, triage, turn_source
+from covey.core import butler, collab, projects, spaces, triage, turn_source
 from covey.core.jobs import job_field
-from covey.core.memory_words import owner_chat
 from covey.core.state import read_object
 from covey.core.topics import load_topic
 
@@ -184,7 +183,56 @@ def _is_direct_core(job_record, state_dir="", allow_legacy_answer: bool = False)
     return False
 
 
-def _topic_allowed_core(state_dir, topic_id: str, chat_id: str) -> bool:
+def core_agent_chat(
+    state_dir,
+    chat_id: str,
+    *,
+    group=None,
+    harness_config=None,
+    owner_id: str = "",
+) -> bool:
+    """Core-layer counterpart of ``app/access.py Access.agent_chat`` sharing ``core/spaces.py`` rules.
+
+    Supports primary space, Feishu & external channel chats (``owner-identity.json`` / ``owner-chat.json``),
+    owner alt accounts (``owner-chats.json``), and personal groups (``harnesses.json`` ``spaces.personal_groups``,
+    or recorded ``spaces/<hash>.json`` kind when no config file was passed). Rejects team/proxy groups and unknown
+    chats whenever any owner space is recorded on disk; preserves minimal synthetic test fallback when state has none.
+    """
+    chat = str(chat_id or "").strip()
+    if not chat:
+        return False
+    if not state_dir:
+        return True
+    settings, has_config = spaces.load_settings(harness_config)
+    space_rec = spaces.read_space(Path(state_dir), chat)
+    if has_config:
+        effective = settings
+    elif space_rec.get("kind") == spaces.PERSONAL:
+        effective = spaces.Settings(personal_groups=frozenset({chat}))
+    else:
+        effective = spaces.DEFAULT
+    private_chats = spaces.owner_private_chats(state_dir, settings if has_config else None, owner_id)
+    if spaces.is_agent_chat(effective, chat, private_chats, group):
+        return True
+    if chat in effective.personal_groups:
+        return False
+    if space_rec.get("kind") in (spaces.TEAM, spaces.PROXY):
+        return False
+    if private_chats or effective.personal_groups:
+        return False
+    return group is not True
+
+
+def topic_allowed_core(
+    state_dir,
+    topic_id: str,
+    chat_id: str,
+    *,
+    group=None,
+    harness_config=None,
+    owner_id: str = "",
+) -> bool:
+    """Core-layer topic eligibility check aligned with ``butler_asks.topic_ok`` / ``access.agent_chat``."""
     if not topic_id or collab.is_channel(topic_id):
         return False
     if butler.is_butler_topic(topic_id, chat_id):
@@ -192,8 +240,7 @@ def _topic_allowed_core(state_dir, topic_id: str, chat_id: str) -> bool:
     if state_dir and projects.is_lead_topic(Path(state_dir), topic_id, str(chat_id or "") or None):
         return False
     if state_dir:
-        known_owner_chat = owner_chat(state_dir)
-        if known_owner_chat and chat_id and str(chat_id) != known_owner_chat:
+        if not core_agent_chat(state_dir, chat_id, group=group, harness_config=harness_config, owner_id=owner_id):
             return False
         try:
             if load_topic(Path(state_dir), topic_id).get("proxy"):
@@ -224,6 +271,7 @@ def check_checkpoint_fields(
     direct_ask: bool | None = None,
     agent_chat_private: bool | None = None,
     topic_allowed: bool | None = None,
+    harness_config=None,
 ) -> tuple[FieldRefusal, ...]:
     """Single permission check for cross-role checkpoint fields (``collab_ask``, ``ask_lead``, ``ask_butler``).
 
@@ -250,9 +298,16 @@ def check_checkpoint_fields(
     base_topic_ok = (
         topic_allowed
         if topic_allowed is not None
-        else _topic_allowed_core(state_dir, topic_id, chat_id)
+        else topic_allowed_core(state_dir, topic_id, chat_id, group=None, harness_config=harness_config)
     )
-    private_ok = base_topic_ok if agent_chat_private is None else (base_topic_ok and bool(agent_chat_private))
+    if agent_chat_private is not None:
+        private_ok = base_topic_ok and bool(agent_chat_private)
+    elif topic_allowed is not None:
+        private_ok = base_topic_ok
+    else:
+        private_ok = base_topic_ok and core_agent_chat(
+            state_dir, chat_id, group=False, harness_config=harness_config,
+        )
 
     refusals: list[FieldRefusal] = []
     for name in selected:

@@ -317,7 +317,7 @@ def memory_revise(env, args, request=None):
             else:
                 new = memstore.add(state, kind=entry.kind, scope=entry.scope, owner_key=entry.owner_key, text=text,
                                    title=title, why=knowledge.clean_text(args.get("why")), said="owner", by="butler",
-                                   repos=entry.repos, who="butler")
+                                   repos=entry.repos, audience=entry.audience, who="butler")
             memstore.supersede(state, entry.ref, new.ref, who="butler")
             return reply(True, f"换成新的了：{new.title}（原来的「{entry.title}」已收起）", code=new.code, ref=new.ref,
                          old=entry.ref)
@@ -371,7 +371,7 @@ def memory_search(env, args, *, lead=""):
     kinds = tuple(k for k in (args.get("kinds") or ()) if k in KIND_WORDS)
     if query:
         context = {"owner": not lead, "project": project, "topic": topic, "statuses": SEARCH_STATUS,
-                   **({"kinds": kinds} if kinds else {})}
+                   **({"role": "lead"} if lead else {}), **({"kinds": kinds} if kinds else {})}
         rows = ranking.eval_search(env.state_dir, query, context, limit)
         states = {}
         for row in rows:  # The search says each hit's status; looked up only when it does not.
@@ -382,6 +382,8 @@ def memory_search(env, args, *, lead=""):
         if lead:  # The topic it names, else its project.
             scope, owner = ("topic", topic) if topic else ("project", lead)
         found = memstore.entries(env.state_dir, scope=scope, owner_key=owner, **({"kinds": kinds} if kinds else {}))
+        if lead:
+            found = [entry for entry in found if memstore.visible_to(entry, role="lead")]
         found = sorted(found, key=lambda entry: entry.at, reverse=True)[:limit]
         rows = [{"ref": e.ref, "code": e.code, "kind": e.kind, "scope": e.scope, "title": e.title, "text": e.text,
                  "sim": 0.0} for e in found]

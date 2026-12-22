@@ -413,7 +413,7 @@ def revise(state_dir, ref, action, *, proof: Proven | None, by: str, source: str
             if old is None:
                 raise ValueError("这条记忆已经不在了")
             by_ref = write(state_dir, kind=old.kind, scope=old.scope, owner_key=old.owner_key, text=text, why=why,
-                           repos=old.repos, proof=proof, by=by, source=source, place="").entry.ref
+                           repos=old.repos, audience=old.audience, proof=proof, by=by, source=source, place="").entry.ref
         memstore.supersede(state_dir, ref, by_ref, who=by, because=because)
         entry = memstore.find(state_dir, by_ref)
     else:

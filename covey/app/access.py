@@ -802,10 +802,8 @@ class Access:
         chat_id = str(chat_id or '')
         if not chat_id:
             return False
-        if chat_id in self.spaces.personal_groups:
-            return group is not False
-        private_chats = self._owner_private_chats()
-        return group is not True and chat_id in private_chats
+        private_chats = () if chat_id in self.spaces.personal_groups else self._owner_private_chats()
+        return spaces.is_agent_chat(self.spaces, chat_id, private_chats, group)
 
     def remember_owner_chat(self, chat_id) -> None:
         """``chat_id`` is the owner's Feishu private chat: saved when it is not the one saved."""

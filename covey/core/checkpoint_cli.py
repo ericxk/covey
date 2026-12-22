@@ -150,12 +150,22 @@ def main(argv=None) -> int:
                         if name in patch and handoff_gate.has_field_value(patch, name)
                     ]
                     if touched:
+                        base_ok = handoff_gate.topic_allowed_core(
+                            turn.state_dir, turn.topic_id, turn.chat_id,
+                            harness_config=turn.harness_config, owner_id=turn.owner_id,
+                        )
+                        priv_ok = handoff_gate.core_agent_chat(
+                            turn.state_dir, turn.chat_id, group=False,
+                            harness_config=turn.harness_config, owner_id=turn.owner_id,
+                        )
                         refusals = handoff_gate.check_checkpoint_fields(
                             touched,
                             state_dir=turn.state_dir,
                             topic_id=turn.topic_id,
                             chat_id=turn.chat_id,
                             job_record=turn.job_record,
+                            topic_allowed=base_ok,
+                            agent_chat_private=priv_ok,
                         )
                         if refusals:
                             extra_errors = tuple(item.line() for item in refusals)

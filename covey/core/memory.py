@@ -251,13 +251,19 @@ def select(found) -> tuple[list, int]:
     return kept, sum(len(scopes[scope]["left"]) for scope in SCOPES)
 
 
-def project_view(rows, project_id, *, since=None, used=None) -> dict:
+def project_view(rows, project_id, *, since=None, used=None, role: str = "", sidecar=None) -> dict:
     """A project's memory as every reader takes it (a member topic's turn, the lead's pack, the web page): ``rows`` is every
     entry of it, tombstones too (core/project_memory.py entries). {version (core/project_memory.py version), items (the live
     lines but the style line, as ``items`` makes them), kept, left, parts (``fill``'s of the project), voided, new}. ``since``,
     when the reader's previous turn began (None: it had none, or reads it whole): ``voided`` the lines deleted after it,
     as items, ``new`` the refs of the kept ones written after it. ``used`` (``items``): when a turn last used each line, so the
-    choice is the one the turn's own memory block makes (app/memory/memory_turn.py) and what both say was left out is the same count."""
+    choice is the one the turn's own memory block makes (app/memory/memory_turn.py) and what both say was left out is the same count.
+    ``role`` / ``sidecar``: optional audience filter ('topic' / 'lead') matching ``memstore.visible_to`` for COVEY_MEMORY=0."""
+    if role and isinstance(sidecar, dict) and sidecar:
+        from covey.core import memstore
+
+        rows = [row for row in rows if memstore.audience_visible(
+            sidecar.get(str(row["id"]), {}).get("audience"), role)]
     live = [row for row in rows if not row["deleted"] and row["kind"] != "style"]
     found = items(project=live, project_id=project_id, used=used)
     room = fill(found)[PROJECT]

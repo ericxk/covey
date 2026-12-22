@@ -3964,3 +3964,13 @@ class HandoffGateSingleSourceTest(unittest.TestCase):
                     and node.args[1].value == "tool_trace")
             ]
             self.assertEqual(hits, [], f"{rel} 不得读取 tool_trace，必须只核对磁盘结构化记录")
+
+    def test_agent_chat_scope_uses_shared_spaces_helper_not_single_owner_chat(self):
+        gate_source = read(PACKAGE / "core" / "handoff_gate.py")
+        self.assertNotIn("memory_words", gate_source)
+        self.assertNotIn("owner_chat(", gate_source)
+        shared = module_uses(gated_sources(), {"covey.core.spaces": {"is_agent_chat"}})
+        self.assertLessEqual(
+            {"covey/app/access.py", "covey/core/handoff_gate.py"},
+            {key.split("::")[0] for key in shared},
+        )

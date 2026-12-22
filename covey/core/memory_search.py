@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from covey.core import butler, memory_rank, memory_usage, memstore, projects
+from covey.core import butler, memory_rank, memory_usage, memstore, projects, state_adapter
 
 LIMIT = 8  # Lines the command lists unless told.
 TEXT = 300  # Characters of a line printed.
@@ -228,8 +228,13 @@ def _stat(path) -> tuple | None:
 
 def stamp(state_dir) -> tuple:
     """What the index of ``state_dir`` was made from: the sentinel and the projects' folder, as stat says (the usage file is
-    not: ``usage_of``)."""
+    not: ``usage_of``). In DB mode memory/.rev and projects/ live in DB tables, so their newest change is the stamp."""
     state = Path(state_dir)
+    if state_adapter.is_db_mode(state):
+        try:
+            return (state_adapter.newest_change(state, ("memories", "memory_codes", "memory_aliases", "projects")),)
+        except (OSError, *state_adapter.UNAVAILABLE):
+            return (None,)
     return tuple(_stat(path) for path in (memstore.rev_path(state), state / "projects"))
 
 

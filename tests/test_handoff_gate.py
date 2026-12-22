@@ -26,17 +26,20 @@ from unittest import mock
 import test_butler_asks as butler_asks_tests
 import test_collab_flow as collab_flow_tests
 from support import UNSET_OFF, make_context, make_job
+from support.processes import leftover_check
 from support.records import write_topic
+from support.state_db import db_home, file_home
 from support.world import UnifiedCase
 
 from covey.app import prompts
-from covey.app.butler import butler_asks
+from covey.app.access import Access
+from covey.app.butler import butler_asks, butler_knowledge
 from covey.app.collab import collab_flow
 from covey.app.memory import memory_picks, memory_turn
-from covey.app.project import member_asks, project_lead, project_tools
+from covey.app.project import member_asks, project_context, project_lead, project_tools
 from covey.app.turns import question_bounce
-from covey.core import (butler, butler_opened, checkpoint_cli, memory, memory_search,
-                        memstore, projects, topic_first, turn_source)
+from covey.core import (butler, butler_opened, checkpoint_cli, memory, memory_gate, memory_search,
+                        memstore, owner_identity, projects, spaces, topic_first, turn_source)
 from covey.core.butler_requests import Request
 from covey.core.harness import RunCallbacks, RunResult
 from covey.core.jobs import checkpoint_file, find_job_record, job_key, upsert_job_record
@@ -46,6 +49,7 @@ from covey.core.state import read_object, write_json
 from covey.core.topics import load_topic, topic_file
 
 CROSS_ROLE_FIELDS = ("collab_ask", "ask_lead", "ask_butler")
+setUpModule, tearDownModule = leftover_check(timeout=5)
 
 
 def _owner_source(mid: str = "om_turn1") -> dict:
@@ -142,17 +146,26 @@ class CheckpointCliCrossRoleGateTest(unittest.TestCase):
         })
         projects.add_member(self.state, self.PID, self.TOPIC)
 
-    def _run_set(self, key: str, patch: dict, *, job_fields: dict | None = None, existing: dict | None = None):
+    def _run_set(self, key: str, patch: dict, *, job_fields: dict | None = None, existing: dict | None = None,
+                 topic_id: str | None = None, chat_id: str | None = None, argv: list[str] | None = None,
+                 owner: str = ""):
+        tid = topic_id or self.TOPIC
+        cid = chat_id or self.CHAT
         task_dir = self.state / "runs" / key
         task_dir.mkdir(parents=True, exist_ok=True)
-        fields = {"job_id": 11, "topic_id": self.TOPIC, "chat_id": self.CHAT, "message_id": key,
+        fields = {"job_id": 11, "topic_id": tid, "chat_id": cid, "message_id": key,
                   "checkpoint_path": "", **(job_fields or {})}
-        write_json(task_dir / HANDOFF, {"schema_version": 1, "job": {"fields": fields, "extras": {}}})
+        handoff = {"schema_version": 1, "job": {"fields": fields, "extras": {}}}
+        if argv is not None:
+            handoff["argv"] = list(argv)
+        if owner:
+            handoff["owner"] = owner
+        write_json(task_dir / HANDOFF, handoff)
         path = checkpoint_file(self.state, job_key(key, 11))
         write_json(path, existing or {"phase": "初始", "requires_user": False})
         before = path.read_bytes()
         out, err = io.StringIO(), io.StringIO()
-        env = {"COVEY_TASK_DIR": str(task_dir), "COVEY_STATE": str(self.state), "COVEY_TOPIC": self.TOPIC}
+        env = {"COVEY_TASK_DIR": str(task_dir), "COVEY_STATE": str(self.state), "COVEY_TOPIC": tid}
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = checkpoint_cli.main(["set", json.dumps(patch, ensure_ascii=False)])
         return code, out.getvalue(), err.getvalue(), path, before
@@ -229,6 +242,93 @@ class CheckpointCliCrossRoleGateTest(unittest.TestCase):
         self.assertEqual(code, checkpoint_cli.BAD)
         self.assertIn("活跃专项", err)
         self.assertEqual(path.read_bytes(), before)
+
+    def test_multi_space_cli_matches_app_access_and_topic_ok(self):
+        owner, alt_owner = "ou_main_owner_1", "ou_alt_owner_2"
+        primary_dm = "oc_primary_dm"
+        alt_dm = "oc_alt_dm"
+        personal_group = "oc_personal_grp"
+        ext_dm = "ch_dingtalk_owner"
+        team_group = "oc_team_grp"
+        stale_alt_dm = "oc_stale_alt_dm"
+
+        config = {
+            "spaces": {
+                "owner_accounts": [alt_owner],
+                "personal_groups": [personal_group],
+            },
+        }
+        config_path = self.root / "harnesses.json"
+        write_json(config_path, config)
+        write_json(self.state / owner_identity.OWNER_CHAT_FILE, {"owner": owner, "chat_id": primary_dm})
+        write_json(self.state / "owner-chats.json", {"owner": owner, "chats": {alt_owner: alt_dm}})
+        write_json(self.state / owner_identity.FILE_NAME, owner_identity.OwnerIdentity(
+            owner_id=owner,
+            primary_space=primary_dm,
+            channel_actors=(("feishu", (owner,)), ("dingtalk", ("dt_owner",))),
+            channel_chats=(("feishu", primary_dm), ("dingtalk", ext_dm)),
+        ).to_dict())
+        spaces.save_space(self.state, team_group, spaces.TEAM, title="团队群")
+
+        runtime = SimpleNamespace(
+            state_dir=self.state, owner_open_id=owner, feishu_enabled=True, plugins=None,
+            log=lambda *_args, **_kw: None,
+        )
+        access = Access(runtime)
+        access.spaces = spaces.parse(config)[0]
+        access.channel_enabled = lambda ch: ch in ("feishu", "web", "dingtalk")
+
+        argv = ["--harness-config", str(config_path), "--state-dir", str(self.state)]
+        matrix = (
+            ("primary_dm", primary_dm, True, True),
+            ("alt_dm", alt_dm, True, True),
+            ("ext_dm", ext_dm, True, True),
+            ("personal_group", personal_group, True, False),
+            ("team_group", team_group, False, False),
+        )
+        for idx, (label, chat, expect_ask, expect_collab) in enumerate(matrix, 1):
+            pid = f"p5555555550{idx}"
+            tid = f"{idx:02x}" * 16
+            projects.create(self.state, projects.new_record(chat_id=chat, name=f"空间{label}", project_id=pid))
+            write_json(topic_file(self.state, tid), {
+                "topic_id": tid, "chat_id": chat, "workdir": str(self.root),
+                "project": projects.project_field(pid, projects.MEMBER),
+            })
+            projects.add_member(self.state, pid, tid)
+            app_topic_ok = butler_asks.topic_ok(self.state, tid, chat, access)
+            app_private_ok = app_topic_ok and access.agent_chat(chat, group=False)
+            self.assertEqual(app_topic_ok, expect_ask, label)
+            self.assertEqual(app_private_ok, expect_collab, label)
+
+            owner_fields = {"turn_source": _owner_source(f"om_sp_{idx}")}
+            for fname, patch, expected in (
+                ("ask_butler", {"ask_butler": {"ask": "转管家", "why": label}}, app_topic_ok),
+                ("ask_lead", {"ask_lead": {"ask": "交负责人", "why": label}}, app_topic_ok),
+                ("collab_ask", {"collab_ask": [{"to": "T2", "question": label}]}, app_private_ok),
+            ):
+                with self.subTest(space=label, field=fname):
+                    code, _, err, _, _ = self._run_set(
+                        f"om_{label}_{fname}", patch, job_fields=owner_fields,
+                        topic_id=tid, chat_id=chat, argv=argv, owner=owner,
+                    )
+                    self.assertEqual(code == 0, expected, f"space={label} field={fname} code={code} err={err}")
+
+        # Stale owner-chats.json belonging to a different owner is refused by both access and CLI.
+        write_json(self.state / "owner-chats.json", {
+            "owner": "ou_other_owner_9", "chats": {alt_owner: stale_alt_dm},
+        })
+        access.files.pop("owner-chats.json", None)
+        stale_tid = "99" * 16
+        write_json(topic_file(self.state, stale_tid), {
+            "topic_id": stale_tid, "chat_id": stale_alt_dm, "workdir": str(self.root),
+        })
+        self.assertFalse(butler_asks.topic_ok(self.state, stale_tid, stale_alt_dm, access))
+        code, _, _, _, _ = self._run_set(
+            "om_stale_alt", {"ask_butler": {"ask": "转管家", "why": "stale"}},
+            job_fields={"turn_source": _owner_source("om_stale_alt")},
+            topic_id=stale_tid, chat_id=stale_alt_dm, argv=argv, owner=owner,
+        )
+        self.assertEqual(code, checkpoint_cli.BAD)
 
 
 class AfterJobVisibleNoticeTest(butler_asks_tests.Case):
@@ -311,6 +411,25 @@ class AfterJobVisibleNoticeTest(butler_asks_tests.Case):
         self.assertEqual(self.send_message.call_count, 1)
         self.assertIn("⚠️", self.send_message.call_args.args[2])
         self.assertIn("转交管家", self.send_message.call_args.args[2])
+
+    def test_tell_ignored_logs_unreadable_topic_instead_of_silent_return(self):
+        broken_topic = "bb" * 16
+        bad_path = topic_file(self.state, broken_topic)
+        bad_path.parent.mkdir(parents=True, exist_ok=True)
+        bad_path.write_text("{not-valid-json", encoding="utf-8")
+        logs: list[str] = []
+        self.gateway.runtime.log = logs.append
+        self.send_message.reset_mock()
+        rec = {"job_id": 99, "key": "lead-broken-1", "topic_id": broken_topic,
+               "chat_id": butler_asks_tests.CHAT, "message_id": "lead-broken-1"}
+        job = SimpleNamespace(message_id="lead-broken-1", job_id=99, topic_id=broken_topic,
+                              chat_id=butler_asks_tests.CHAT)
+        butler_asks.tell_ignored(
+            self.gateway, job, self.ctx, rec,
+            target=butler_asks.TARGET_BUTLER, reason="not_owner", line="⚠️ 未转交",
+        )
+        self.assertEqual(self.send_message.call_count, 0)
+        self.assertTrue(any("ignored ask topic unreadable" in line for line in logs), logs)
 
 
 class DynamicPromptBoundaryTest(UnifiedCase):
@@ -448,7 +567,7 @@ class ProjectRuleAudienceTest(unittest.TestCase):
 
         # Project lead store_memory sees legacy ("") and lead_only, NOT topic_only.
         record = projects.read_record(self.state, self.PID)
-        lines, _ = project_lead.store_memory(self.state, record)
+        lines, _, _ = project_lead.store_memory(self.state, record)
         pack_text = "\n".join(lines)
         self.assertIn("所有改动提交前必须跑单测", pack_text)
         self.assertIn("优先留给核心主线调度", pack_text)
@@ -504,6 +623,157 @@ class ProjectRuleAudienceTest(unittest.TestCase):
             project_tools.project_remember(env, Request("r5", "project_remember", {
                 "kind": "rule", "text": "测试无效受众", "audience": "everyone",
             }, "lead-job-1", 0.0))
+
+    def test_supersede_preserves_audience_across_butler_and_memory_gate(self):
+        lead_rule = memstore.add(self.state, kind="rule", scope="project", owner_key=self.PID,
+                                 text="本专项有空闲并发位时必须保留一条主线推进", said="summary",
+                                 by="lead", audience="lead")
+        env = SimpleNamespace(state_dir=self.state, chat=lambda: self.CHAT)
+
+        # 1) Butler memory_revise(action="supersede") preserves audience="lead".
+        res = butler_knowledge.memory_revise(env, {
+            "key": lead_rule.code, "action": "supersede",
+            "text": "本专项有空闲并发位时至少保留两条主线推进", "why": "提高并发",
+        })
+        self.assertTrue(res["ok"], res)
+        new_entry = memstore.find(self.state, res["data"]["ref"])
+        self.assertEqual(new_entry.audience, "lead")
+        carried, _ = memory_turn.rules_of(self.state, topic=self.T1, project=self.PID, owner=True, lead=False)
+        self.assertNotIn(new_entry.ref, {e.ref for e in carried})
+        lead_lines, _, _ = project_lead.store_memory(self.state, projects.read_record(self.state, self.PID))
+        self.assertIn("至少保留两条主线推进", "\n".join(lead_lines))
+
+        # 2) core/memory_gate.revise(action="supersede") preserves audience="lead".
+        gated = memory_gate.revise(
+            self.state, new_entry.ref, "supersede", proof=None, by="butler", source="butler",
+            text="本专项有空闲并发位时固定保留主线槽位不挤停", why="统一表述",
+        )
+        self.assertEqual(gated.entry.audience, "lead")
+        carried2, _ = memory_turn.rules_of(self.state, topic=self.T1, project=self.PID, owner=True, lead=False)
+        self.assertNotIn(gated.entry.ref, {e.ref for e in carried2})
+
+    def test_lead_butler_knowledge_memory_search_hides_topic_only_entries(self):
+        shared = memstore.add(self.state, kind="rule", scope="project", owner_key=self.PID,
+                              text="上线核验基准检查清单全员遵守", said="summary", by="lead")
+        lead_only = memstore.add(self.state, kind="rule", scope="project", owner_key=self.PID,
+                                 text="上线核验并发调度检查清单仅负责人读", said="summary", by="lead",
+                                 audience="lead")
+        topic_only = memstore.add(self.state, kind="rule", scope="project", owner_key=self.PID,
+                                  text="上线核验交付附短号检查清单仅子话题读", said="summary", by="lead",
+                                  audience="topic")
+        env = SimpleNamespace(state_dir=self.state, chat=lambda: self.CHAT)
+
+        # Non-empty query branch: lead sees shared + lead_only, never topic_only.
+        q_res = butler_knowledge.memory_search(env, {"query": "上线核验 检查清单"}, lead=self.PID)
+        self.assertTrue(q_res["ok"], q_res)
+        q_refs = {item["ref"] for item in q_res["data"]["items"]}
+        self.assertIn(shared.ref, q_refs)
+        self.assertIn(lead_only.ref, q_refs)
+        self.assertNotIn(topic_only.ref, q_refs)
+
+        # Empty query branch: lead sees shared + lead_only, never topic_only.
+        e_res = butler_knowledge.memory_search(env, {"query": ""}, lead=self.PID)
+        self.assertTrue(e_res["ok"], e_res)
+        e_refs = {item["ref"] for item in e_res["data"]["items"]}
+        self.assertIn(shared.ref, e_refs)
+        self.assertIn(lead_only.ref, e_refs)
+        self.assertNotIn(topic_only.ref, e_refs)
+
+        # Butler (lead="") still sees all entries including topic_only.
+        b_res = butler_knowledge.memory_search(env, {"query": "", "project": self.PID}, lead="")
+        b_refs = {item["ref"] for item in b_res["data"]["items"]}
+        self.assertIn(topic_only.ref, b_refs)
+
+    def test_legacy_covey_memory_off_project_view_filters_audience(self):
+        memstore.add(self.state, kind="rule", scope="project", owner_key=self.PID,
+                     text="全员可见构建前跑门禁", said="summary", by="lead")
+        memstore.add(self.state, kind="rule", scope="project", owner_key=self.PID,
+                     text="负责人专用并发排班原则", said="summary", by="lead", audience="lead")
+        memstore.add(self.state, kind="rule", scope="project", owner_key=self.PID,
+                     text="子话题专用汇报附短提交号", said="summary", by="lead", audience="topic")
+        ctx = SimpleNamespace(state_dir=self.state, topic_id=self.T1)
+        job = SimpleNamespace(topic_id=self.T1, job_id=1, chat_id=self.CHAT)
+        with mock.patch.dict(os.environ, {memory.ENV: "0"}):
+            view = project_context.memory_view(ctx, job)
+            member_texts = [item["text"] for item in view["kept"]]
+            self.assertIn("全员可见构建前跑门禁", member_texts)
+            self.assertIn("子话题专用汇报附短提交号", member_texts)
+            self.assertNotIn("负责人专用并发排班原则", member_texts)
+
+            rendered = project_context.block(ctx, job, resumed=False)
+            self.assertIn("全员可见构建前跑门禁", rendered)
+            self.assertIn("子话题专用汇报附短提交号", rendered)
+            self.assertNotIn("负责人专用并发排班原则", rendered)
+
+            record = projects.read_record(self.state, self.PID)
+            pack = project_lead.state_pack(self.state, record, "lead-legacy-1", full=True, receipts=[])
+            self.assertIn("全员可见构建前跑门禁", pack)
+            self.assertIn("负责人专用并发排班原则", pack)
+            self.assertNotIn("子话题专用汇报附短提交号", pack)
+
+    def test_project_memory_revise_audience_only_uses_revise_refusal_for_owner_entries(self):
+        upsert_job_record(self.state, "lead-job-own", job_id=2, topic_id=self.LEAD, chat_id=self.CHAT,
+                          message_id="lead-job-own", status="running")
+        owner_rule = memstore.add(self.state, kind="rule", scope="project", owner_key=self.PID,
+                                  text="用户亲口定的本专项永远不关闭", said="owner", by="owner")
+        env = SimpleNamespace(state_dir=self.state, chat=lambda: self.CHAT)
+        with mock.patch.object(project_tools, "revise_refusal", wraps=project_tools.revise_refusal) as spy:
+            with self.assertRaisesRegex(ValueError, "用户定的规矩"):
+                project_tools.project_memory_revise(env, Request("r-own", "project_memory_revise", {
+                    "op": "update", "id": owner_rule.code, "audience": "lead",
+                }, "lead-job-own", 0.0))
+            self.assertEqual(spy.call_count, 1)
+            self.assertEqual(spy.call_args.args[0], "update")
+
+    def test_audience_filtering_and_supersede_consistent_in_file_and_db_modes(self):
+        for mode_name, make_home in (("file", file_home), ("db", db_home)):
+            with self.subTest(mode=mode_name):
+                home = make_home(self)
+                memory_turn._plans.clear()
+                pid = "b1c2d3e4f5a6"
+                chat = "oc_mode_dm"
+                t1 = "b1" * 32
+                lead_tid = projects.lead_topic_id(chat, pid)
+                projects.create(home.state, projects.new_record(
+                    chat_id=chat, name=f"模式专项-{mode_name}", project_id=pid, now=time.time(),
+                ))
+                write_topic(home.state, topic_id=t1, topic_number=3, chat_id=chat, title="成员话题",
+                            project=projects.project_field(pid, projects.MEMBER))
+                projects.add_member(home.state, pid, t1)
+                write_topic(home.state, topic_id=lead_tid, chat_id=chat, title="负责人",
+                            project=projects.project_field(pid, projects.LEAD))
+
+                shared = memstore.add(home.state, kind="rule", scope="project", owner_key=pid,
+                                      text="模式核验公共构建规矩", said="summary", by="lead")
+                lead_only = memstore.add(home.state, kind="rule", scope="project", owner_key=pid,
+                                         text="模式核验负责人并发排班规矩", said="summary", by="lead",
+                                         audience="lead")
+                topic_only = memstore.add(home.state, kind="rule", scope="project", owner_key=pid,
+                                          text="模式核验子话题输出短号规矩", said="summary", by="lead",
+                                          audience="topic")
+
+                carried, _ = memory_turn.rules_of(home.state, topic=t1, project=pid, owner=True, lead=False)
+                carried_refs = {e.ref for e in carried}
+                self.assertIn(shared.ref, carried_refs)
+                self.assertIn(topic_only.ref, carried_refs)
+                self.assertNotIn(lead_only.ref, carried_refs)
+
+                env = SimpleNamespace(state_dir=home.state, chat=lambda: chat)
+                lead_hits = butler_knowledge.memory_search(env, {"query": "模式核验"}, lead=pid)
+                hit_refs = {item["ref"] for item in lead_hits["data"]["items"]}
+                self.assertIn(lead_only.ref, hit_refs)
+                self.assertNotIn(topic_only.ref, hit_refs)
+
+                sup = butler_knowledge.memory_revise(env, {
+                    "key": lead_only.code, "action": "supersede",
+                    "text": "模式核验负责人并发排班新规矩", "why": "迭代",
+                })
+                self.assertTrue(sup["ok"], sup)
+                after = memstore.find(home.state, sup["data"]["ref"])
+                self.assertEqual(after.audience, "lead")
+                carried_after, _ = memory_turn.rules_of(home.state, topic=t1, project=pid, owner=True, lead=False)
+                self.assertNotIn(after.ref, {e.ref for e in carried_after})
+                memory_turn._plans.clear()
 
 
 class HandoffBounceAndObserveTest(UnifiedCase):

@@ -21,12 +21,15 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+from pathlib import Path
 
-from covey.core.channel_ids import ACTOR_ID, CHAT_ID, FEISHU_OPEN_ID
+from covey.core import owner_identity
+from covey.core.channel_ids import ACTOR_ID, CHAT_ID, FEISHU_OPEN_ID, WEB, parse_channel
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, utc_now_iso, write_json
 
 PERSONAL, TEAM, PROXY = 'personal', 'team', 'proxy'
+OWNER_CHATS_FILE = 'owner-chats.json'
 OPEN_ID = FEISHU_OPEN_ID
 # old key -> the ``spaces`` field it stands for.
 ALIASES = {'owner_only': 'allow_team_spaces', 'owner_aliases': 'owner_accounts', 'home_chat': 'notify_space',
@@ -99,6 +102,102 @@ def space_of(settings: Settings, chat_id, *, private=False, proxy=False, active=
     if private:
         return PERSONAL
     return TEAM if active and settings.allow_team_spaces else ''
+
+
+def is_agent_chat(settings: Settings, chat_id: str, private_chats, group=None) -> bool:
+    """Whether ``chat_id`` is an owner agent space (personal group or owner private chat).
+
+    ``group`` None: either; True: only a personal group; False: only a private chat.
+    Shared by app/access.py ``Access.agent_chat`` and core/handoff_gate.py CLI checks.
+    """
+    chat = str(chat_id or '')
+    if not chat:
+        return False
+    if chat in settings.personal_groups:
+        return group is not False
+    return group is not True and chat in private_chats
+
+
+def config_path_from_argv(argv) -> Path | None:
+    """Extract the last ``--harness-config`` path from a runner ``argv`` list, or None when absent."""
+    if not isinstance(argv, (list, tuple)):
+        return None
+    found: Path | None = None
+    items = list(argv)
+    idx = 0
+    while idx < len(items):
+        raw = str(items[idx] or '')
+        if raw == '--harness-config' and idx + 1 < len(items):
+            value = str(items[idx + 1] or '').strip()
+            if value:
+                found = Path(value)
+            idx += 2
+            continue
+        if raw.startswith('--harness-config='):
+            value = raw.partition('=')[2].strip()
+            if value:
+                found = Path(value)
+        idx += 1
+    return found
+
+
+def load_settings(config_path) -> tuple[Settings, bool]:
+    """Read and parse ``spaces`` settings from ``config_path`` (harnesses.json).
+
+    Returns ``(settings, True)`` when a readable JSON config was parsed, else ``(DEFAULT, False)``.
+    """
+    if not config_path:
+        return DEFAULT, False
+    path = Path(config_path)
+    if not path.is_file():
+        return DEFAULT, False
+    try:
+        raw = read_object(path)
+        parsed, _ = parse(raw)
+        return parsed, True
+    except (OSError, ValueError):
+        return DEFAULT, False
+
+
+def owner_private_chats(state_dir, settings: Settings | None = None, owner: str = '') -> frozenset:
+    """Owner private chats recorded in ``state_dir`` across primary space, channel chats, legacy chat and alt accounts.
+
+    When ``settings`` is provided (parsed from harnesses.json), ``owner-chats.json`` honors ``settings.owner_accounts``
+    exactly as app/access.py ``account_chats`` does; when ``settings`` is None, any valid saved account chat matching
+    the owner is included (matching core/attention_scan.py ``owner_chats``).
+    """
+    if not state_dir:
+        return frozenset()
+    base = Path(state_dir)
+    identity = owner_identity.read_identity(base)
+    chats: set[str] = set()
+    known_owners: set[str] = set()
+    if owner:
+        known_owners.add(str(owner).strip())
+    if identity is not None:
+        if identity.primary_space:
+            chats.add(identity.primary_space)
+        for _ch, ch_chat in identity.channel_chats:
+            if ch_chat:
+                chats.add(ch_chat)
+        known_owners.update(identity.all_actors())
+    saved_chat = read_object(base / owner_identity.OWNER_CHAT_FILE)
+    chat_val = saved_chat.get('chat_id')
+    saved_owner = str(saved_chat.get('owner') or '').strip()
+    if isinstance(chat_val, str) and CHAT_ID.fullmatch(chat_val) and parse_channel(chat_val) != WEB:
+        if not known_owners or not saved_owner or saved_owner in known_owners:
+            chats.add(chat_val)
+    saved_accounts = read_object(base / OWNER_CHATS_FILE)
+    acct_map = saved_accounts.get('chats')
+    acct_owner = str(saved_accounts.get('owner') or '').strip()
+    owner_ok = not known_owners or not acct_owner or acct_owner in known_owners
+    if isinstance(acct_map, dict) and owner_ok:
+        for user, acct_chat in acct_map.items():
+            if settings is not None and user not in settings.owner_accounts:
+                continue
+            if isinstance(acct_chat, str) and CHAT_ID.fullmatch(acct_chat):
+                chats.add(acct_chat)
+    return frozenset(c for c in chats if isinstance(c, str) and CHAT_ID.fullmatch(c))
 
 
 SPACES_DIR = 'spaces'

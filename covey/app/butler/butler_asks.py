@@ -848,7 +848,8 @@ def tell_ignored(gateway, job, ctx, record, *, target: str, reason: str, line: s
     try:
         if load_topic(state, topic).get("proxy"):
             return
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        gateway.runtime.log(f"ignored ask topic unreadable job=#{record.get('job_id')} topic={topic[-8:]}: {type(exc).__name__}")
         return
     if key:
         path = lead_record_path(state, key) if target == TARGET_LEAD else record_path(state, key)

@@ -1213,7 +1213,7 @@ def project_goal(env, request):
     """The project's goal as the lead keeps it: the record's ``lead_goal`` {text, at, job}. The record's ``goal`` stays what
     the project was opened with (the owner's words, or the work it took over), which reads as no goal. With 协作 on also its
     background, ``lead_background`` {text, at, job} (``background``): one of the two at least."""
-    pid, _ = lead(env, request)
+    pid, record = lead(env, request)
     background = " ".join(str(request.args.get("background") or "").split())[:project_actions.BACKGROUND]
     if background and not turn_source.enabled():
         raise ValueError(BRIEF_OFF)
@@ -1411,7 +1411,7 @@ def revise_decision(state, action, entry, args, origin):
 def project_memory_revise(env, request):
     """Update, replace or put away a line of the project's memory (core/project_memory.py update, supersede, retire), named by
     its id or short code; a decision of decisions.jsonl through core/memstore.py (``revise_decision``)."""
-    pid, _ = lead(env, request)
+    pid, record = lead(env, request)
     args = request.args
     action, entry_id = str(args.get("op") or ""), str(args.get("id") or "").strip()
     if action not in REVISE_ACTIONS:
@@ -1450,8 +1450,13 @@ def project_memory_revise(env, request):
             if not text and not kind and audience is not None:
                 if was is None:
                     raise ValueError(f"专项记忆里找不到 {entry_id}")
-                if was.said == "owner":
-                    raise ValueError("这是用户定的规矩（或他明确留下的限制），负责人不能改、替代或作废；要改请问用户，由用户自己在专项卡上改。")
+                target = next((row for row in project_memory.entries(state, record)
+                               if row["id"] == entry_id and not row["deleted"]), None)
+                if target is None:
+                    raise ValueError(f"专项记忆里找不到 {entry_id}")
+                refused = revise_refusal("update", target)
+                if refused:
+                    raise ValueError(refused)
                 after = memstore.change(state, ref, action="edit", who="lead", because=because, audience=audience)
                 acted(env, pid, request, "memory")
                 return reply(True, f"已改专项记忆：{after.text}。改之前的原文留在修改记录里。", id=entry_id)

@@ -120,7 +120,9 @@ def memory_view(ctx, job):
     rows = project_memory.entries(ctx.state_dir, record)
     return core_memory.project_view(rows + decision_rows(ctx.state_dir, pid, rows), pid,
                                     since=since,
-                                    used=memory_usage.last_used(ctx.state_dir) if core_memory.learning() else None)
+                                    used=memory_usage.last_used(ctx.state_dir) if core_memory.learning() else None,
+                                    role="topic",
+                                    sidecar=memstore.sidecar(ctx.state_dir, "project", pid))
 
 
 def block(ctx, job, *, resumed: bool) -> str:

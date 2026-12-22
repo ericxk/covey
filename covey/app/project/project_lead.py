@@ -58,7 +58,7 @@ from covey.app.prompts import HANDOFF_EXAMPLE, HANDOFF_FOUR, HANDOFF_PLAIN, proj
 from covey.app.project.triage_view import pack_block
 from covey.core import board_read, butler, collab, deliveries, desk_state, devices, file_cache, project_actions, project_checklist, project_library, project_memory, projects, revisits, topic_first, triage
 from covey.core import memory as core_memory
-from covey.core import job_archive, occupancy, role_rules, turn_source
+from covey.core import job_archive, memstore, occupancy, role_rules, turn_source
 from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, deployed, read_checkpoint, short_commit,
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
@@ -2124,7 +2124,8 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     else:
         mem_rows = project_memory.entries(state_dir, record)
         view = core_memory.project_view(mem_rows + project_context.decision_rows(state_dir, record["id"], mem_rows),
-                                        record["id"], since=None if full else since)
+                                        record["id"], since=None if full else since,
+                                        role="lead", sidecar=memstore.sidecar(state_dir, "project", record["id"]))
         rules = memory_lines(view, memory_codes(state_dir, record["id"]) if view["parts"] else None)
         head = LEAD_MEMORY_HEAD
     memory_version = digest("\n".join([*rules, *decided]))
