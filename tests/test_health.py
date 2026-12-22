@@ -409,6 +409,54 @@ class HealthTests(unittest.TestCase):
             self.assertEqual(ok_row['status'], 'ready')
             self.assertEqual(ok_row['problems'], [])
 
+    def test_doctor_reports_web_sync_steps_that_never_end(self):
+        from covey.app.health import bridge_snapshot
+        from covey.app.runtime import Runtime
+        from covey.app.web.web_push_client import WebError
+        from covey.app.web.web_sync import WebSync
+        from covey.service import doctor, doctor_words
+
+        start = 1_797_900_000.0
+        manifest = {'state_dir': '/absolute/state', 'environment': {'COVEY_WEB_CONFIG': '/absolute/web.json'}}
+        runtime = Runtime(script_path=Path(__file__), log_sink=lambda _: None)
+        sync = WebSync(runtime, mock.Mock(state_dir=None))
+
+        def look(minutes):
+            return doctor.web_sync_row(manifest, bridge_snapshot(runtime, {}), now=start + minutes * 60)
+
+        for label in ('push', 'pass', 'inbox'):
+            sync.note_loop(label, now=start)
+        self.assertEqual(look(600)['status'], 'ready')  # Nothing was tried meanwhile (a machine that slept).
+        sync.note_loop('push', now=start + 60, unfinished=True)
+        sync.note_loop('push', now=start + 120, unfinished=True)
+        sync.note_loop('pass', now=start + 60, unfinished=True)
+        sync.note_loop_ok('inbox', now=start + 1100)
+        self.assertEqual(look(19.9)['status'], 'ready')  # Slow, or just started.
+        row = look(20)
+        self.assertEqual(row['status'], 'degraded')
+        self.assertEqual({name: info['level'] for name, info in row['unfinished'].items()}, {'push': 'fault', 'pass': 'note'})
+        self.assertIn('网页同步一直跑不完：push 已经 20 分钟没有跑完一次（启动后一次都没跑完，其间试了 2 次都没跑完）',
+                      row['problems'][0]['what'])
+        rows = doctor_words.web_sync_rows(row)
+        self.assertEqual([mark for mark, _, _ in rows], [doctor_words.FAULT, doctor_words.NOTE])
+
+        # One that ends clears it; from then on the time counts from it, and an error in between changes nothing of that.
+        sync.note_loop_ok('push', now=start + 1300)
+        sync.note_loop_ok('pass', now=start + 1300)
+        self.assertEqual(look(30)['status'], 'ready')
+        sync.note_loop('push', now=start + 1400, unfinished=True)
+        sync.note_loop_error('push', 1, WebError('http 500', 500), now=start + 2480)
+        self.assertEqual(look(41.6)['unfinished'], {})
+        row = look(41.7)
+        self.assertEqual((row['status'], list(row['unfinished']), row['failing']), ('degraded', ['push'], {}))
+        self.assertIn('上次跑完 ', row['problems'][0]['what'])
+        sync.note_loop_error('push', 10, WebError('http 500', 500), now=start + 2600)
+        self.assertEqual([one['what'][:9] for one in look(44)['problems']], ['网页同步持续失败：'])  # Said once.
+
+        # A Bridge from before these fields is not judged by them.
+        older = {'web_sync': {'enabled': True, 'loops': {'push': {'failures': 0, 'last_ok_at': start}}}}
+        self.assertEqual(doctor.web_sync_row(manifest, older, now=start + 9000)['status'], 'ready')
+
     def test_doctor_web_sync_log_fallback_detects_older_bridge_and_clears_on_recovery_or_restart(self):
         from datetime import datetime, timezone
         from covey.service import doctor

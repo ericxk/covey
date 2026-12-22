@@ -976,6 +976,40 @@ class StuckTest(WebCase):
         self.assertFalse(threads[0].is_alive())
         self.assertFalse(threads[1].is_alive())
 
+    def test_steps_left_behind_are_counted_in_the_health_until_one_ends(self):
+        """2026-12-22: after an upgrade every quick look was left behind for 45 minutes, and the health said nothing of the
+        push at all: a step left behind neither failed nor succeeded."""
+        release, seen, starts = threading.Event(), [], []
+        self.addCleanup(release.set)
+
+        def push():
+            return self.runtime.web_sync_health["loops"]["push"]
+
+        def step():
+            seen.append(dict(push()))
+            starts.append(1)
+            if len(starts) <= 2:
+                release.wait(10)
+            else:
+                self.runtime.shutdown.set()
+        with mock.patch.object(app_web, "STUCK_SECONDS", 0.1), mock.patch.object(app_web, "PILE_WAIT", 0.1):
+            self.sync.loop("push", step, lambda: 0.01)
+        self.assertEqual([one["unfinished"] for one in seen], [0, 1, 2])
+        self.assertEqual([one["last_ok_at"] for one in seen], [None] * 3)
+        self.assertEqual(len({one["started_at"] for one in seen}), 1)
+        self.assertEqual(push()["unfinished"], 0)
+        self.assertGreaterEqual(push()["last_ok_at"], push()["started_at"])
+
+    def test_a_quick_look_given_up_for_a_busy_store_is_not_one_that_ended(self):
+        def step():
+            self.sync.busy += 1
+            if self.sync.busy == 3:
+                self.runtime.shutdown.set()
+            return 0
+        self.sync.loop("push", step, lambda: 0.01)
+        found = self.runtime.web_sync_health["loops"]["push"]
+        self.assertEqual((found["unfinished"], found["last_ok_at"]), (3, None))
+
     def test_no_new_thread_while_too_many_are_still_stuck(self):
         release, starts = threading.Event(), []
 

@@ -427,6 +427,11 @@ WEB_SYNC_CORE_LOOPS = ('push', 'touch', 'inbox', 'pass', 'reread')
 WEB_SYNC_WARN_FAILURES = 3
 WEB_SYNC_FAULT_FAILURES = 10
 WEB_SYNC_FAULT_SECONDS = 300.0
+# No step of a loop ended in this long, though some were tried: broken, not slow. On a full host with a network disk the
+# quick look's slow spells that passed by themselves took 13.5 minutes at most (2026-12-04 to 12-22), and every longer one
+# went on until the Bridge was restarted. A fault for the quick look only: the other loops' logs do not say when a step
+# ended, so how long a slow spell of theirs lasts is not known, and they are only a note.
+WEB_SYNC_UNFINISHED_SECONDS = 1200.0
 WEB_SYNC_LOG_TAIL_BYTES = 65536
 WEB_SYNC_LOG_RECENT_SECONDS = 1800.0
 _WEB_SYNC_LOG_FAIL_RE = re.compile(
@@ -512,6 +517,11 @@ def web_sync_row(manifest, health, now=None) -> dict | None:
     """Inspect web workbench sync health from the Bridge health snapshot (falling back to the tail of ``bridge.log``
     for an older running Bridge without ``web_sync`` in its snapshot). Returns None when web sync is not configured
     and absent from the snapshot.
+
+    Two ways to be broken: steps that end in an error (``failing``), and steps that never end (``unfinished``: none ended
+    for WEB_SYNC_UNFINISHED_SECONDS, counted from the last that did, else from the loop's start, and at least one was
+    left behind since). A loop with nothing to send still ends its steps; one that was not running (a Bridge just
+    started, a machine that slept) has left none behind; an older Bridge says neither, and is not judged.
     """
     now = time.time() if now is None else float(now)
     environment = manifest.get('environment') or {}
@@ -532,15 +542,29 @@ def web_sync_row(manifest, health, now=None) -> dict | None:
 
     order = {name: idx for idx, name in enumerate(WEB_SYNC_CORE_LOOPS)}
     failing: dict = {}
+    unfinished: dict = {}
+
+    def moment(value):
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
     for label in sorted(loops, key=lambda name: (order.get(name, len(order)), str(name))):
         entry = loops.get(label)
         if not isinstance(entry, dict):
             continue
+        last_ok_at = moment(entry.get('last_ok_at'))
+        idle_since = last_ok_at if last_ok_at is not None else moment(entry.get('started_at'))
+        if moment(entry.get('unfinished')) and idle_since is not None and now - idle_since >= WEB_SYNC_UNFINISHED_SECONDS:
+            unfinished[str(label)] = {
+                'unfinished': int(entry['unfinished']),
+                'idle_seconds': round(now - idle_since, 1),
+                'started_at': entry.get('started_at'),
+                'last_ok_at': last_ok_at,
+                'level': 'fault' if label == 'push' else 'note',
+            }
         failures = entry.get('failures')
         if not isinstance(failures, int) or isinstance(failures, bool) or failures <= 0:
             continue
-        raw_since = entry.get('failing_since')
-        failing_since = float(raw_since) if isinstance(raw_since, (int, float)) and not isinstance(raw_since, bool) else None
+        failing_since = moment(entry.get('failing_since'))
         failing_seconds = round(max(0.0, now - failing_since), 1) if failing_since is not None else 0.0
         if label in WEB_SYNC_CORE_LOOPS:
             if failures >= WEB_SYNC_FAULT_FAILURES or failing_seconds >= WEB_SYNC_FAULT_SECONDS:
@@ -562,6 +586,9 @@ def web_sync_row(manifest, health, now=None) -> dict | None:
             'last_ok_at': entry.get('last_ok_at'),
             'level': level,
         }
+
+    # A loop said to keep failing is said once.
+    unfinished = {name: info for name, info in unfinished.items() if failing.get(name, {}).get('level') != 'fault'}
 
     if source == 'log' and not failing:
         return None
@@ -602,6 +629,15 @@ def web_sync_row(manifest, health, now=None) -> dict | None:
         else:
             advice = f"看日志：grep 'web sync' {log_path}"
         problems.append({'what': prefix + '；'.join(parts), 'next': advice, 'level': level})
+    for level in ('fault', 'note'):
+        parts = [f"{name} 已经 {web_sync_duration(info['idle_seconds'])}没有跑完一次"
+                 f"（{'启动后一次都没跑完' if info['last_ok_at'] is None else '上次跑完 ' + time.strftime('%m-%d %H:%M', time.localtime(info['last_ok_at']))}"
+                 f"，其间试了 {info['unfinished']} 次都没跑完）"
+                 for name, info in unfinished.items() if info['level'] == level]
+        if parts:
+            problems.append({'what': '网页同步一直跑不完：' + '；'.join(parts), 'level': level,
+                             'next': f"看日志：grep 'web sync' {log_path}；stuck 那几行的 at: 和 thread at 写着卡在哪一步，"
+                                     '升级后才出现的先看新版本改了什么'})
 
     if any(p['level'] == 'fault' for p in problems):
         status = 'degraded'
@@ -609,7 +645,7 @@ def web_sync_row(manifest, health, now=None) -> dict | None:
         status = 'warning'
     else:
         status = 'ready'
-    result = {'status': status, 'source': source, 'failing': failing, 'problems': problems}
+    result = {'status': status, 'source': source, 'failing': failing, 'unfinished': unfinished, 'problems': problems}
     if isinstance(contract, int) and not isinstance(contract, bool) and contract > 0:
         result['contract'] = contract
     return result

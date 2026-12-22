@@ -478,7 +478,8 @@ class WebSync:
         self.pace = Pace(runtime.log)  # The quick looks' and the touches' step times, logged once a minute.
         self.down = {}  # thread name -> failures in a row.
         self.health_lock = threading.Lock()
-        self.loop_health = {}  # thread name -> {failures, failing_since, last_error, last_error_at, last_ok_at}.
+        # thread name -> {started_at, last_ok_at, unfinished, failures, failing_since, last_error, last_error_at} (note_loop).
+        self.loop_health = {}
         self.images_wait, self.images_down = 0.0, 0  # push_images: no sending before this time; failures in a row.
 
     @property
@@ -495,33 +496,35 @@ class WebSync:
             "loops": {name: dict(state) for name, state in sorted(self.loop_health.items())},
         }
 
-    def note_loop_ok(self, label: str, now: float | None = None) -> None:
+    def note_loop(self, label: str, now: float | None = None, unfinished: bool = False) -> None:
+        """The loop ``label`` runs (``started_at``, kept from its first note); with ``unfinished``, one more step in a row that did
+        not end (left behind, or given up for a busy store). A step like that neither fails nor succeeds, so without this a loop whose
+        steps never end looked healthy (service/doctor.py ``web_sync_row`` reads it with ``last_ok_at``)."""
         at = time.time() if now is None else float(now)
         with self.health_lock:
-            self.loop_health[label] = {
-                "failures": 0,
-                "failing_since": None,
-                "last_error": "",
-                "last_error_at": None,
-                "last_ok_at": at,
-            }
+            entry = self.loop_health.setdefault(label, {
+                "started_at": at, "last_ok_at": None, "unfinished": 0,
+                "failures": 0, "failing_since": None, "last_error": "", "last_error_at": None})
+            entry["unfinished"] += int(unfinished)
+            self._publish_health()
+
+    def note_loop_ok(self, label: str, now: float | None = None) -> None:
+        at = time.time() if now is None else float(now)
+        self.note_loop(label, at)
+        with self.health_lock:
+            self.loop_health[label].update(last_ok_at=at, unfinished=0, failures=0, failing_since=None, last_error="",
+                                           last_error_at=None)
             self._publish_health()
 
     def note_loop_error(self, label: str, failed: int, exc: Exception, now: float | None = None) -> None:
         at = time.time() if now is None else float(now)
         detail = self.why(exc)
         err = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+        self.note_loop(label, at)
         with self.health_lock:
-            prev = self.loop_health.get(label) or {}
-            prev_since = prev.get("failing_since") if prev.get("failures") else None
-            since = float(prev_since) if isinstance(prev_since, (int, float)) and not isinstance(prev_since, bool) else at
-            self.loop_health[label] = {
-                "failures": int(failed),
-                "failing_since": since,
-                "last_error": err,
-                "last_error_at": at,
-                "last_ok_at": prev.get("last_ok_at"),
-            }
+            entry = self.loop_health[label]
+            entry.update(failures=int(failed), failing_since=entry["failing_since"] if entry["failures"] else at,
+                         last_error=err, last_error_at=at)
             self._publish_health()
 
     def threads(self):
@@ -604,6 +607,7 @@ class WebSync:
         which also has the stuck thread's stack and, on Linux, its wchan and kernel stack (core/loops.py Stuck ``trace``)."""
         limit = STUCK_SECONDS if stuck is None else stuck
         worker, left, piles = Worker(f"web-{label}-step"), [], 0
+        self.note_loop(label)
         while not self.runtime.shutdown.is_set():
             backing = False
             try:
@@ -613,10 +617,14 @@ class WebSync:
                     self.pace.note(label, time.monotonic() - began)
                 if self.down.pop(label, 0):
                     self.runtime.log(f"web sync {label} recovered")
-                self.note_loop_ok(label)
+                if label == "push" and self.busy:  # This look was given up for a busy store (push_hot): nothing was sent.
+                    self.note_loop(label, unfinished=True)
+                else:
+                    self.note_loop_ok(label)
                 piles = 0
                 wait = 0 if again and got else seconds()
             except Stuck as stuck:
+                self.note_loop(label, unfinished=True)
                 left = [each for each in (*left, worker) if each.thread.is_alive()]
                 at = f", at: {where() or 'its end'}" if where is not None else ""
                 thread = f"; thread {stuck.trace}" if stuck.trace else ""  # Its stack, and the kernel's wchan on Linux.

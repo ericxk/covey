@@ -96,6 +96,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | 网页上一直没有内容 | `bridge.log` 的 `web sync push failed (N): …`：地址、密钥文件或网络不对；改好后不用重启，下一次重试就会推上去 |
 | 网页上能看，点了没反应 | `web sync inbox failed` 是取不到操作；`web op <操作> failed` 是取到了但执行失败，网页上那条操作会显示失败原因 |
 | 有的话题不更新 | `web sync push leaves topic … while its read is stuck`（或 `web sync pass …`）：读这个话题的记录卡住了（多半是网络盘），卡住的读结束后会自己补上；`web sync … stuck … at: …` 写着卡在哪一步，行尾 `; thread at …` 是卡住那个线程当时的调用栈，Linux 上还有 `syscall`（卡在哪个系统调用，如 `openat`）和读得到时的 `wchan`（内核里等在哪，如 `rpc_wait_bit_killable` 是在等 NFS 服务器） |
+| 整个页面停在原样 | 先跑 `covey_doctor.py`：推送一直报错写“网页同步持续失败”，一直跑不完（每一步都卡住、被丢下）写“网页同步一直跑不完”；后一种接着看 `web sync … stuck` 那几行卡在哪 |
 | 状态整体慢半拍 | `web sync push waits: the jobs index is held …`：别的线程在读任务索引时卡在网络盘上，快看先跳过，索引放开后记一行 `goes on` 接着推；这期间飞书侧写任务记录也会慢 |
 | 设置页是空的 | `web settings not built` / `not pushed`，其余同上 |
 
@@ -275,6 +276,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **卡住**：快看、全量、取的每一步在各自的工作线程里跑。
   - 快看一步 15 秒、全量一步 60 秒没有进展（网络盘上的 open、read 可能一直不返回），记一行 `web sync push stuck`（全量是 `web sync pass stuck`），写明卡在哪一步（`at: indexes`、`board`、`topic <话题>`、`projects`、`posting`…），丢下它，下一步换新线程。读过的缓存留着、不清空，已推过的记录（`sent`）也留着；全量这边从头开始一轮，快看不受影响。
   - 快看读任务和问题的索引最多等 5 秒：别的线程拿着索引锁卡在网络盘上时，快看这一步直接跳过（记一行 `web sync push waits`），不再一个个丢下线程。
+  - 一步都跑不完时诊断会报出来：每条循环在健康快照的 `web_sync.loops` 里记最近一次跑完的时间（`last_ok_at`）、什么时候开始跑的（`started_at`）和之后连着几步没跑完（`unfinished`：卡住被丢下的，和快看因索引忙而跳过的）。20 分钟没有跑完一步、其间又试过，`covey_doctor.py` 就报“网页同步一直跑不完”：快看（`push`）算故障，退出码 2，其他循环只提示；`--runtime-only` 不受影响，不会因此触发部署回滚。刚启动、机器睡过、没有东西要推都不算。
   - 丢下的那一步后来返回了，读到的也是旧的，一条都不推（不然网页会被改回旧状态）。
   - 看完一个话题、走完一个阶段、网页收下一批都算进展，所以第一次全量推一个大私聊只要一直在动，就不算卡住；取这边按一步开始的时间算。
   - 缓存满了先丢最久没用的四分之一，不整份清空（以前一轮全量要把几百个话题的历史和过程文件反复重读）。
