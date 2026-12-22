@@ -522,12 +522,18 @@ def answered(row) -> bool:
             and not str(row.get("undo_token") or "").startswith("w-"))
 
 
+def put_back(row) -> bool:
+    """Whether ``row`` is one line of the digest's 撤销 of a whole 整理记忆 run (memory_tidy ``decide``): one step, itself an undo."""
+    because = row.get("because") if isinstance(row.get("because"), dict) else {}
+    return because.get("source") == "tidy_undo" and bool(row.get("undo_token"))
+
+
 def _batched(rows) -> list:
-    """``rows`` (newest first) with the rows of one page operation that changed several entries (its ``w-`` token, not an undo,
-    not what it did to 待审核) put together into one, where its newest row was."""
-    def batched(row) -> bool:  # A change of an entry by a page operation; what it did to 待审核 stays a line of its own.
+    """``rows`` (newest first) with the rows of one page operation or digest 整理记忆 撤销 that changed several entries (its
+    ``w-`` token or ``tidy_undo`` token, not an undo, not what it did to 待审核) put together into one, where its newest row was."""
+    def batched(row) -> bool:  # A change of an entry by a page operation or digest tidy undo; 待审核 stays a line of its own.
         refs = [str(ref) for ref in row.get("refs") or ()]
-        return (str(row.get("undo_token") or "").startswith("w-") and row.get("action") != "undo" and bool(refs)
+        return ((str(row.get("undo_token") or "").startswith("w-") or put_back(row)) and row.get("action") != "undo" and bool(refs)
                 and not all(ref.startswith("review:") for ref in refs))
 
     groups = {}
@@ -583,7 +589,7 @@ def log_view(rows, views=None) -> list:
         token = str(row.get("undo_token") or "")
         review = bool(item["refs"]) and all(ref.startswith("review:") for ref in item["refs"])
         all_active = bool(attached) and all(entry.get("status") == "active" for entry in attached)
-        if (token and row.get("action") != "undo" and token not in undone and not all_active
+        if (token and row.get("action") != "undo" and not put_back(row) and token not in undone and not all_active
                 and (not review or row.get("action") in ("accept", "reject"))):
             item["undo_token"] = token  # An item of 待审核 the Bridge closed (expired, its line gone) is not undone from here.
         out.append(item)

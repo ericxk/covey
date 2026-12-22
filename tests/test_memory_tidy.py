@@ -529,6 +529,121 @@ class OneOffBatchArchiveTest(Case):
         self.assertIn(dec.ref, saved["kept"])
         self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
 
+    def test_a_put_back_line_is_not_taken_again_by_any_rule(self):
+        """Restored lines (via web 放回 or digest 撤销) stay active across all tidy rules: idle, foreign, done, batch_done."""
+        from covey.app.web import web_memory
+
+        # 1. Idle (30+ days unused) decisions: one restored via web 放回, rest via digest 撤销.
+        olds = [
+            memstore.add_decision(
+                self.state, scope="project", owner_key=PID,
+                question=f"第 {n} 个镜像先发预发吗？", answer="先发预发",
+                topic_key="ab" * 16, question_ref=f"0123456789abcde{n}-1", now=NOW - 40 * DAY,
+            )
+            for n in range(3)
+        ]
+        # 2. Foreign (references another project's memory id) & Done (carried out on another line) legacy entries.
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="回放", goal="回放工具", project_id=OTHER, now=NOW))
+        other_id = project_memory.add(self.state, OTHER, "回放口径：每次抽 50 个请求", "decision", "lead", now=NOW - 3 * DAY)[0]["id"]
+        legacy_memory.note_answers(
+            self.state, PID, {"token": CARD, "topic_id": "ab" * 16},
+            [{"index": 1, "item": f"memory-{other_id}",
+              "text": f"主人答：回放专项的记忆〔{other_id}〕这条以后怎么算？→长期都照这条做"}],
+            now=NOW - 2 * DAY,
+        )
+        foreign_id = project_memory.answer_id(CARD, 1)
+        mine = self.line("网关用 A 方案部署", source="lead", at=NOW - 2 * DAY)
+        done_tok = "1122334455667788"
+        legacy_memory.note_answers(
+            self.state, PID, {"token": done_tok},
+            [{"index": 1, "item": "keep", "text": "主人答：网关用 A 方案那条以后怎么算？→长期都照这条做"}],
+            now=NOW - DAY,
+        )
+        project_memory.fix(self.state, PID, mine, "confirm", origin={"message_id": "om_done", "question": done_tok, "item": "keep"}, now=NOW)
+        done_id = project_memory.answer_id(done_tok, 1)
+
+        tidy = self.tidy()
+        run = tidy.run(self.ctx, CHAT, "2026-12-01", now=NOW)
+        self.assertEqual([why for _, why in run["projects"][0]["decided"]], ["idle"] * 3)
+        settled_map = {entry: why for entry, _, why in run["projects"][0]["settled"]}
+        self.assertEqual((settled_map.get(foreign_id), settled_map.get(done_id)), ("foreign", "done"))
+
+        web_memory.edit_v43(self.state, {"action": "restore", "keys": [olds[0].ref]}, token="w-1", now=NOW + 60)
+        tidy.decide(self.ctx, run["id"], "undo", now=NOW + 120)
+
+        for offset in (1, 2, 31):
+            tidy.run(self.ctx, CHAT, f"d{offset}", now=NOW + offset * DAY)
+            self.assertEqual([memstore.find(self.state, old.ref).status for old in olds], ["active"] * 3, offset)
+            for lid in (foreign_id, done_id):
+                self.assertEqual(memstore.find(self.state, f"project:{PID}:{lid}").status, "active", (offset, lid))
+
+    def test_a_whole_undo_is_one_line_of_the_log_and_is_not_undone_itself(self):
+        from covey.app.web import web_memory
+
+        # Batch of 3 archived decisions undone from digest -> collapsed into 1 restore row without undo_token.
+        refs = [
+            memstore.add_decision(
+                self.state, scope="project", owner_key=PID,
+                question=f"第 {n} 个镜像先发预发吗？", answer="先发预发",
+                topic_key="ab" * 16, question_ref=f"0123456789abcde{n}-1", now=NOW - 40 * DAY,
+            ).ref
+            for n in range(3)
+        ]
+        tidy = self.tidy()
+        run = tidy.run(self.ctx, CHAT, "2026-12-01", now=NOW)
+        tidy.decide(self.ctx, run["id"], "undo", now=NOW + 60)
+        views = {ref: {"key": ref, "status": memstore.find(self.state, ref).status} for ref in refs}
+        log = web_memory.log_view(memstore.log_read(self.state, limit=100), views=views)
+        restores = [row for row in log if row["action"] == "restore"]
+        self.assertEqual([(len(row["refs"]), "undo_token" in row) for row in restores], [(3, False)])
+        archives = [row for row in log if row["action"] == "archive"]
+        self.assertEqual(["undo_token" in row for row in archives], [False])
+
+        # Single-item digest undo also omits undo_token so it cannot be reversed back into archived.
+        single = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="单条旧镜像先发预发吗？", answer="先发预发",
+            topic_key="ab" * 16, question_ref="single0000000001-1", now=NOW - 40 * DAY,
+        )
+        run2 = tidy.run(self.ctx, CHAT, "2026-12-02", now=NOW + DAY)
+        tidy.decide(self.ctx, run2["id"], "undo", now=NOW + DAY + 60)
+        restores2 = [row for row in web_memory.log_view(memstore.log_read(self.state, limit=100))
+                     if row["action"] == "restore" and single.ref in row["refs"]]
+        self.assertEqual([(len(row["refs"]), "undo_token" in row) for row in restores2], [(1, False)])
+
+    def test_an_answer_that_turned_the_action_down_or_put_it_off_stays(self):
+        tid = "88" * 32
+        self._write_topic_job(tid, number=508, status="done", finished_at=NOW - 10 * DAY)
+        held = [
+            ("服务上线清单已全部入库就绪，是否现在安排启动第一组（4×8=32 卡）试跑上线？", "暂缓占卡，保持 0 组待命（推荐）"),
+            ("这批改动是否现在合入并上线？", "先不合，等我看完再说"),
+            ("现在是否热升本机并推送给同事？", "先别升，明天再看"),
+            ("本批清理脚本是否现在重启一次？", "暂不重启"),
+            ("是否现在把这批配置推到 stable？", "暂停推送"),
+            ("是否现在升级这台开发机？", "不升，机器先别动"),
+            ("要不要现在清掉旧缓存目录？", "别清，我还要看日志"),
+            ("现在要不要回退本机版本？", "保持不回退"),
+            ("这次是否切到 dev 通道验证？", "维持当前版本"),
+        ]
+        entries = [
+            memstore.add_decision(
+                self.state, scope="project", owner_key=PID, question=q, answer=a, topic_key=tid,
+                question_ref=f"h{idx:015d}-1", now=NOW - 10 * DAY,
+            )
+            for idx, (q, a) in enumerate(held)
+        ]
+        approved = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="本次修复分支 c0ffee99 是否现在合入主干并部署本机？", answer="同意合入并部署",
+            topic_key=tid, question_ref="happroved0000001-1", now=NOW - 10 * DAY,
+        )
+        self.tidy().run(self.ctx, CHAT, "2026-12-22", now=NOW)
+        self.assertEqual(
+            [(entry.text, memstore.find(self.state, entry.ref).status) for entry in entries],
+            [(entry.text, "active") for entry in entries],
+        )
+        self.assertEqual(memstore.find(self.state, approved.ref).status, "done")
+
     def test_design_guard_scans_answer_and_rejects_open_choice_sizing_and_borderline_decisions(self):
         tid = "77" * 32
         self._write_topic_job(tid, number=507, status="done", finished_at=NOW - 10 * DAY)

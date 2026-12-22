@@ -13,7 +13,7 @@ the lead's that is a limit (``KEPT_KINDS``) or the style line:
    its origin (``DONE``: it was carried out on that line).
 1a. One-off batch decisions (``BATCH_DONE``): a deterministic, rule-only check for completed single-batch / single-instance
    operational approvals (or lines explicitly marked 只限当次). Long-term cues, design/architecture/policy/scale guards on
-   the full text, and open-choice questions are never archived by this rule. A matched decision is archived only when it has
+   the full text, open-choice questions, and answers turning the action down or putting it off are never archived by this rule. A matched decision is archived only when it has
    not been used in RECENT_USE_GRACE_HOURS (24 h), neither its asking topic nor any project topic named by T-number is still
    open (statuses.NOT_ENDED; read failures are treated as live and retried the next day), and the completion grace window
    has passed (24 h after a member topic finishes, or 72 h for a lead-asked decision).
@@ -33,7 +33,7 @@ the lead's that is a limit (``KEPT_KINDS``) or the style line:
    is settled through core/memory_gate.py revise; together they are recorded as one grouped ``archive`` entry per project run
    in 记录 (core/memstore.py ``log_change``) so the web page's 记忆 → 记录 shows the archived items for expansion, per-item
    放回, and whole-batch 撤销. Either is still read back by 查记忆 (core/memory_search.py). Any entry restored by 撤销 or web
-   放回 is permanently recorded in top-level ``kept`` so the one-off batch rule never re-archives it even after RUNS_KEPT days.
+   放回 is permanently recorded in top-level ``kept`` so no rule re-archives it even after RUNS_KEPT days.
 
 The record, <state>/memory-tidy.json: {schema_version, runs: [{id, slot, chat_id, at, projects: [{id, name, settled: [[entry,
 before, why]], decided?: [[ref, why]], failed?}], paths?, undone?}], kept: [ref]}, the last RUNS_KEPT runs plus permanent
@@ -92,6 +92,8 @@ DESIGN_GUARD_RE = re.compile(
 )
 # Open-choice final question clause (which/how/what/how many): never a yes/no approval to a single batch.
 OPEN_CHOICE_RE = re.compile(r"哪|怎么|怎样|如何|什么|多少|几[个套台档期步批张份]")
+# An answer that turns the asked action down or puts it off: it still holds, nothing was carried out.
+HOLD_ANSWER_RE = re.compile(r"\s*(?:先不|先别|暂不|暂缓|暂停|不|别|保持|维持)")
 # General, deployment-agnostic affirmative signals for one-off operational / single-batch approvals.
 ONE_OFF_ACTION_RE = re.compile(
     r"(?<!批量)合入|合进|合并到|(?<!自动)上线(?!前)|部署|发版|切版|切出|推\s*stable|推到\s*stable|热升|升级|升到|升上去"
@@ -188,13 +190,13 @@ def one_off_batch(text, applies="") -> bool:
     if str(applies or "").strip() == project_memory.ONCE:
         return True
     full = str(text or "")
-    question = full.split("→", 1)[0]
+    question, _, answer = full.partition("→")
     clauses = [part for part in re.split(r"[。；;\n]", question) if part.strip()]
     if not clauses:
         return False
     if any(cue in full for cue in LONG_TERM_CUES) or DESIGN_GUARD_RE.search(full):
         return False
-    if OPEN_CHOICE_RE.search(clauses[-1]):
+    if OPEN_CHOICE_RE.search(clauses[-1]) or HOLD_ANSWER_RE.match(answer):
         return False
     if not (ONE_OFF_ACTION_RE.search(question) or ONE_OFF_ACTION_RE.search(full)):
         return False
@@ -292,7 +294,7 @@ def run_refs(run) -> set[str]:
 
 
 def mark_kept(state_dir, refs) -> list[str]:
-    """Persist ``refs`` into top-level ``kept`` in memory-tidy.json so one-off batch auto-archival never re-hides them."""
+    """Persist ``refs`` into top-level ``kept`` in memory-tidy.json so no tidy rule re-hides them."""
     wanted = [str(ref) for ref in refs or () if isinstance(ref, str) and ref]
     if not wanted:
         return load(state_dir)["kept"]
@@ -389,11 +391,13 @@ class MemoryTidy:
             changes, decided = [], []
             for line in tidied:
                 refs = refs_of(line, pid)
+                if any(ref in restored for ref in refs):
+                    continue  # The owner put it back: no rule takes it away again.
                 if foreign(line, ids, pid):
                     reason = FOREIGN
                 elif carried(line, done, pid):
                     reason = DONE
-                elif not any(ref in restored for ref in refs) and batch_done(
+                elif batch_done(
                         state, pid, line, now=now, usage=usage, lead_topic=lead_topic,
                         project_threads=project_threads, topic_cache=topic_cache, log=self.runtime.log):
                     reason = BATCH_DONE
