@@ -371,6 +371,7 @@ python3 -B scripts/brand_assets.py demo --out /absolute/covey/docs/media --work 
 | `clock.py`、`processes.py`、`git.py`、`cards.py`、`sessions.py` | 不真等的时钟；`leftover_check()`（有后台线程或子进程活过模块就失败）；git 夹具；卡片断言；直接写会话标识 |
 | `step_contract.py` | 每个 Harness 适配器都守的步骤生命周期（`check_step_lifecycle`），扩展子类化 `StepDriver` 跑同一套 |
 | `form_transitions.py` | 测试期检查表单记录的状态变化（见下） |
+| `real_bridge.py`、`stand_ins.py` | 整个 Bridge 走真实路径的夹具，只换仓外的程序；找出一条测试把本仓什么东西换掉了的扫描（见下） |
 | `memguard.py`、`proxy.py` | 内存看门狗的 `GuardCase`，代答的 `ProxyCase`（换上假的代答发送器 `fake_sender`，不靠扩展） |
 
 - 核心测试不按名字引用扩展：测扩展自己行为的用例放在扩展仓；核心里要经扩展钩子才跑的用 `requires_hook`、`require_hook`（`support/__init__.py`），没有提供这个钩子的扩展时跳过。能用 mock 换上假钩子的就换上，带不带扩展都真跑：代答的几组测试经 `support/proxy.py` 的 `fake_sender` 拿发送器，发送器自己怎么发由它的扩展或插件测。`requires_extension`、`require_extension` 要写明包名，给扩展自己的测试用。
@@ -380,6 +381,15 @@ python3 -B scripts/brand_assets.py demo --out /absolute/covey/docs/media --work 
 - 断言整句界面文字时，从产品模块导入这句话的常量，不在测试里另抄一份；产品里还是行内字面量的，先提成模块常量。
 
 `test_backend_contract` 对每个后端驱动（codex、claude、dsh、agy，扩展启用时再加扩展给的驱动）跑同一组投递不变量：保存的回复只重投一次、不重跑模型；部分结果带说明发出、会话保持封住；部分失败不清掉更新的会话指针；失败的一轮不授权、不发正文；重启后 outbox 只发已授权的回复。`HarnessContractTests`、`SharedResultGateTests` 用假后端检查接口和结果闸门。加后端时加一个驱动。完整链用例只替换模型、进程传输、外部发送等边界，模拟通过不等于真实 SDK、进程清理或飞书发送已通过。
+
+### 关键入口的真实路径测试
+
+有几个入口出过同一类事：测试一直是绿的，因为它把出错的那个函数换掉了。这些入口登记在 `tests/test_structure.py` 的 `REAL_ENTRIES`，每个指到一条走真实路径的测试（现在都在 `tests/test_real_entries.py`）；还补不了的写在 `REAL_ENTRIES_DUE`，说明在等什么。
+
+- 夹具是 `support/real_bridge.py` 的 `RealBridge`：真的 `UnifiedBridgeApp`、任务进程、网页同步和 `covey` 命令，只换三样仓外的东西：`lark-cli`、五家模型 CLI（`tests/fixtures/harness/` 下的两个脚本程序）和网页站点（本机回环地址上的 HTTP 服务）。状态、数据根和 HOME 都在临时目录。
+- `click(操作, 话题, 专项, **参数)` 是网页点一下，返回网页收到的回执；`say` 是飞书来一条消息；`rules` 定模型每一轮做什么；`refuse` 让飞书拒掉接下来几次调用。要等几分钟的事，给那一轮传 `now`，或用 `clock_ahead` 拨快本进程的时钟。
+- `RealEntryTest` 从登记的测试出发，顺着它用到的测试代码（基类、助手、夹具，连同这些模块导入时做的事）找替身，本仓的东西被换掉就失败；换标准库的（`time.time`、`os.environ`）不算。它只管登记的测试，别的测试照常可以用替身。它看不出手写的假对象被当参数传进去，这一种靠审查。
+- 又有入口这样出事时：先写测试，用 `python3 -B scripts/test_map.py prove --base <修复前的提交> <测试>` 确认它在修复前会失败、失败的原因就是那个 Bug，再登记进表，并在说明里用一句 `Replaced:` 写清换掉了什么。
 
 ### 任务进程协议与跨版本检查
 

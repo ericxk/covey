@@ -11,6 +11,7 @@ scripts in bin/ as real processes. scripts/test_map.py runs this module for ever
 - The backend table matches what is registered and what setup probes.
 - Every repo path the docs name in backticks or link to exists (names the code lacks are only printed).
 - Every environment variable and command-line option the code reads has its row in docs/configuration.md.
+- The entries that broke in use behind a replaced function each have a test that replaces nothing of this repository.
 """
 
 import ast
@@ -33,6 +34,7 @@ from support import REPO, routed_scan
 from support.checkout import local_checkout
 from support.source_cache import parse, read, walk
 from support.source_imports import imported_modules, imports, load_time_imports, module_name
+from support.stand_ins import stand_ins
 from support.world import UnifiedCase
 import test_availability_matrix as availability_matrix
 
@@ -3647,3 +3649,151 @@ class PluginSpecSyncTest(unittest.TestCase):
             [],
             "禁止在业务入口直接拷写 backend_capabilities(...).bridge_tools，须经 butler_harness.takes_tools / has_tool_capable_model 或菜单项判定",
         )
+
+# 真出过事的入口：每个入口当时都有测试，可测试把出错的那个函数换掉了，所以一直是绿的。这里给每个入口登记走真实路径的测试
+# （tests/support/real_bridge.py：只换 lark-cli、模型 CLI、网页站点这些仓外的东西）；还补不了的写明在等什么。
+# 只管登记的这些测试，别的测试照常可以用替身。
+REAL_ENTRIES = {
+    "网页：停止本轮并换配置": (
+        "test_real_entries.PageEntryTest.test_stopping_a_turn_to_switch_leaves_the_topic_with_its_lead",),
+    "网页：重开负责人并换模型工具": (
+        "test_real_entries.PageEntryTest.test_a_lead_opened_again_on_another_engine_keeps_its_topic",),
+    "飞书：发送失败后重试": (
+        "test_real_entries.PageEntryTest.test_a_recap_feishu_refused_goes_out_at_the_next_look",),
+    "命令行：covey checkpoint 写和清问题卡": (
+        "test_real_entries.PageEntryTest.test_the_command_that_empties_a_question_card_takes_it_away",),
+    "群聊：各后端不回复时安静跳过": tuple(
+        f"test_real_entries.QuietTurnTest.test_a_quiet_turn_on_{backend}" for backend in ("claude", "codex", "dsh", "agy", "an_acp_agent")),
+    "网页：共创支线并回后舍弃": (
+        "test_real_entries.PageEntryTest.test_a_discarded_branch_leaves_the_page",),
+}
+REAL_ENTRIES_DUE = {
+    "网页：停止任务": "停止正在收成一个入口（app/project/topic_stop.py），那次改动带端到端测试；它合入时把测试登记到上面",
+    "Hub：写命令": "写命令还没有进主干；新版方案定下保留哪些之后，跟着那次改动补",
+}
+
+
+class RealEntryTest(unittest.TestCase):
+    """REAL_ENTRIES 里的测试都在，不会被跳过，说明里写了换掉的是什么；它和它用到的测试代码（夹具、基类、助手，连同这些模块导入时
+    做的事）都没有把本仓的东西换掉。怎么找见 tests/support/stand_ins.py；它看不出手写的假对象被当参数传进去，这一种靠审查。"""
+
+    # "<模块>::<所在函数>::<换掉的东西>"。名单里是今天还在的写法和它为什么可以，只减不增。
+    KEPT = {
+        # tests/support/__init__.py 给所有测试做的：不往飞书传头像；网关固定成一个测试网关，不读本机装的扩展。
+        "support::<module>::_avatars.image_key",
+        "support::ensure_acme_gateway::gateways.configure", "support::ensure_acme_gateway::gateways.manifests",
+        "support::ensure_acme_gateway::configure.keeps_acme",
+        # 同样给所有测试做的两道检查：外面包一层，里面还是调原来的函数。
+        *("support.form_transitions::install" + rest for rest in (
+            "::state.write_private_text", "::store.note_change", "::write_private_text.form_check",
+            ".write_private_text::_writing.path")),
+        *("support.readonly_records::install::" + name for name in (
+            "file_cache.read_object_cached", "memstore.review_items", "query.readonly_checked", "query.unchecked",
+            "read_object_cached.unchecked", "review_items.unchecked", "store.JsonDirectoryStore.query")),
+        # 启动参数和日志出口：是设置，不是函数。前一个 app/unified.py main 起真服务时也这样填。
+        "support.real_bridge::RealBridge.__init__::self.runtime.cli_argv",
+        "support.real_bridge::RealBridge.__init__::self.runtime.log_sink",
+    }
+
+    @staticmethod
+    def source_of(name):
+        """tests/ 里模块 ``name`` 的源码；不是 tests/ 的就是 None。"""
+        path = REPO / "tests" / Path(*name.split("."))
+        found = next((file for file in (path.with_suffix(".py"), path / "__init__.py") if file.is_file()), None)
+        return read(found) if found else None
+
+    def test_every_entry_has_its_test_or_says_what_it_waits_for(self):
+        self.assertEqual(set(REAL_ENTRIES) & set(REAL_ENTRIES_DUE), set(), "补上测试的入口从 REAL_ENTRIES_DUE 里删掉")
+        self.assertEqual([entry for entry, held in {**REAL_ENTRIES, **REAL_ENTRIES_DUE}.items() if not held], [],
+                         "入口要么指到测试，要么写明在等什么")
+        for entry, tests in REAL_ENTRIES.items():
+            for name in tests:
+                with self.subTest(entry=entry, test=name):
+                    module, cls, method = name.split(".")
+                    tree = parse(self.source_of(module) or "")
+                    owner = next((node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == cls), None)
+                    test = next((node for node in getattr(owner, "body", ()) if getattr(node, "name", "") == method), None)
+                    self.assertIsNotNone(test, "登记的测试不在了：改了名就改这里，删掉之前先给这个入口另补一条")
+                    self.assertIn("Replaced:", (ast.get_docstring(test) or "") + (ast.get_docstring(owner) or ""),
+                                  "说明里用一句 Replaced: 写清换掉了哪些仓外的东西")
+
+    def test_the_entries_tests_replace_nothing_of_this_repository(self):
+        found = set(stand_ins([name for tests in REAL_ENTRIES.values() for name in tests], self.source_of))
+        self.assertEqual(sorted(found - self.KEPT), [],
+                         "这个入口就是因为测试换掉了出错的函数才漏掉 Bug 的：只换仓外的东西（见 tests/support/real_bridge.py）")
+        self.assertEqual(sorted(self.KEPT - found), [], "这几处已经不换了：把它们从 KEPT 里删掉")
+
+    def caught(self, name, source, others=None):
+        """登记的测试 ``name`` 所在模块换成 ``source`` 之后，多认出来的替换（去掉模块名和函数名）。"""
+        sources = {name.split(".")[0]: source, **(others or {})}
+        found = stand_ins([name], lambda module: sources.get(module) or self.source_of(module))
+        return sorted(key.split("::", 2)[2] for key in set(found) - self.KEPT)
+
+    def with_line(self, name, line):
+        """``name`` 所在模块的源码，在那条测试的开头加上 ``line``。"""
+        module, cls, method = name.split(".")
+        tree = ast.parse(self.source_of(module))  # Not support.source_cache's: this one is changed.
+        owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == cls)
+        test = next(node for node in owner.body if getattr(node, "name", "") == method)
+        test.body[1:1] = ast.parse(line).body
+        return ast.unparse(tree)
+
+    def test_a_replacement_put_into_any_of_them_is_caught(self):
+        for name in (name for tests in REAL_ENTRIES.values() for name in tests):
+            with self.subTest(test=name):
+                source = self.with_line(name, "mock.patch('covey.app.runner_ipc.forward_card_action').start()")
+                self.assertEqual(self.caught(name, source), ["covey.app.runner_ipc.forward_card_action"])
+
+    def test_each_way_of_replacing_is_caught_and_what_is_outside_is_let_be(self):
+        name = next(iter(REAL_ENTRIES.values()))[0]
+        for line, what in (
+                ("mock.patch.object(bridge.app.web_sync, 'inbox_once').start()", ["bridge.app.web_sync.inbox_once"]),
+                ("mock.patch.multiple('covey.core.home', ensure_shim=None).start()", ["covey.core.home"]),
+                ("mock.patch.dict('covey.core.harness.HARNESS_REGISTRY', {}).start()", ["covey.core.harness.HARNESS_REGISTRY"]),
+                ("mock.patch(f'covey.app.{where}.run').start()", ["f'covey.app.{where}.run'"]),
+                ("mock.patch(target=where).start()", ["where"]),
+                ("put = mock.patch.object\nput(bridge.app, 'handle_event')", ["patch.object"]),
+                ("from covey.app import runner_ipc as ipc\nipc.forward_card_action = print", ["ipc.forward_card_action"]),
+                ("import importlib\nimportlib.import_module('covey.core.home').ensure_shim = print",
+                 ["importlib.import_module('covey.core.home').ensure_shim"]),
+                ("import sys\nsys.modules['covey.app.runner_ipc'] = None", ["sys.modules['covey.app.runner_ipc']"]),
+                ("setattr(bridge.app, 'handle_event', print)", ["bridge.app.handle_event"]),
+                ("look = bridge.app.project_loop\nlook.tick = print", ["look.tick"]),
+                ("bridge.app.apps['claude'] = None", ["bridge.app.apps['claude']"]),
+                ("from covey.app.project.project_loop import ProjectLoop\nclass Loop(ProjectLoop):\n    def tick(self): pass",
+                 ["class Loop(covey.app.project.project_loop.ProjectLoop)"]),
+                ("bridge.app.handle_event({}, mock.Mock())", ["Mock"]),
+                ("from types import SimpleNamespace as Fake\nbridge.app.topics = Fake(default='claude')",
+                 ["SimpleNamespace", "bridge.app.topics"]),
+                ("self.skipTest('later')", ["skip"]),
+                # 仓外的、测试自己的：照常可以。
+                ("mock.patch('time.time', mock.Mock(return_value=1)).start()", []),
+                ("import subprocess\nmock.patch.object(subprocess, 'run').start()", []),
+                ("import os\nmock.patch.dict(os.environ, {'A': '1'}).start()\nos.environ['A'] = '2'", []),
+                ("setattr(self, 'a', 1)\nself.a = 2\nrows = {}\nrows['a'] = 3", [])):
+            with self.subTest(line=line):
+                self.assertEqual(self.caught(name, self.with_line(name, line)), what)
+
+    def test_a_replacement_behind_the_test_is_caught_and_another_tests_is_not(self):
+        put = "mock.patch('covey.core.home.ensure_shim').start()"
+        head = "import unittest\nfrom unittest import mock\nimport support.beside as beside\nfrom support.beside import Base, put_off\n"
+        beside = "import unittest\nfrom unittest import mock\nclass Base(unittest.TestCase):\n    %s\ndef put_off():\n    %s\n"
+        quiet = beside % ("pass", "pass")
+        for title, source, other, what in (
+                ("别的测试", f"class T(Base):\n    def test_a(self): pass\n    def test_b(self): {put}", quiet, []),
+                ("没用到的助手", "class T(Base):\n    def test_a(self): pass", beside % ("pass", put), []),
+                ("setUp", f"class T(Base):\n    def setUp(self): {put}\n    def test_a(self): pass", quiet, None),
+                ("自己的助手", f"class T(Base):\n    def go(self): {put}\n    def test_a(self): self.go()", quiet, None),
+                ("装饰器", "@mock.patch('covey.core.home.ensure_shim')\nclass T(Base):\n    def test_a(self, shim): pass", quiet, None),
+                ("模块导入时", f"{put}\nclass T(Base):\n    def test_a(self): pass", quiet, None),
+                ("setUpModule", f"def setUpModule(): {put}\nclass T(Base):\n    def test_a(self): pass", quiet, None),
+                ("基类的 setUp", "class T(Base):\n    def test_a(self): pass", beside % (f"def setUp(self): {put}", "pass"), None),
+                ("基类里的测试", "class T(Base): pass", beside % (f"def test_a(self): {put}", "pass"), None),
+                ("公共助手", "class T(Base):\n    def test_a(self): beside.put_off()", beside % ("pass", put), None),
+                ("当值传走的助手", "class T(Base):\n    def test_a(self): self.addCleanup(put_off)", beside % ("pass", put), None),
+                ("公共模块导入时", "class T(Base):\n    def test_a(self): pass", quiet + put, None)):
+            with self.subTest(title):
+                found = self.caught("made_up.T.test_a", head + source, {"support.beside": other})
+                self.assertEqual(found, ["covey.core.home.ensure_shim"] if what is None else what)
+        with self.assertRaises(KeyError):
+            self.caught("made_up.T.test_gone", head + "class T(Base): pass", {"support.beside": quiet})
