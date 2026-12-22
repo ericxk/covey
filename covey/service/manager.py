@@ -23,7 +23,7 @@ import time
 from urllib.parse import urlsplit
 
 from covey.core import env as cenv
-from covey.core import home, local_paths
+from covey.core import home, local_paths, model_overrides
 from covey.core.paths import entry_script, service_root, tmpdir
 from covey.core.file_lock import LOCK_ROOT_ENV, file_lock, open_lock
 from covey.core.lock_root import adopt_lock_root
@@ -131,10 +131,12 @@ def runtime_environment(environ=None):
 
 
 def service_environment(base, saved):
-    """The environment of a service's process: ``base`` (the Manager's own) with the manifest's settings over it under
+    """The environment of a service's process: ``base`` (the Manager's own, with stale model override variables
+    stripped so a Bridge restart never inherits old pinned models) with the manifest's settings over it under
     either spelling, the Manager's marker, and both spellings of every setting (a task process of an older release
     reads only the LARK_BRIDGE_ names)."""
     env = dict(base)
+    model_overrides.strip_model_override_env(env)
     for name in saved:
         for spelling in cenv.spellings(name):
             env.pop(spelling, None)
@@ -820,6 +822,9 @@ class Manager:
         dropped = home.own_environment(os.environ)  # Started some other way than ensure_manager (outside_turn): its Bridges too.
         if dropped:
             say(f"manager environment: a turn's {', '.join(dropped)} left out")
+        dropped_models = model_overrides.strip_model_override_env(os.environ)
+        if dropped_models:
+            say(f"manager environment: stale model override {', '.join(dropped_models)} left out")
         try:
             while not self.stop.is_set():
                 required_mount = cenv.get('COVEY_REQUIRED_MOUNT')
@@ -889,14 +894,17 @@ def outside_turn(environ):
     either spelling: a task runner of an older release set only the old one), without what that turn alone had
     (TURN_ONLY_ENV, AGY_LLM_GATEWAY_*, an ANTHROPIC_BASE_URL on this machine and the keys beside it). Kept, every Harness
     of every service went on sending to a relay that ended with that turn. Anywhere else the owner's own settings (an
-    upstream ANTHROPIC_BASE_URL) stay. Either way without the home's turn variables and ``<数据根>/bin`` on PATH
-    (core/home.py ``own_environment``): with them the Bridge's own lark-cli calls went through 本机高危命令拦截's shim."""
+    upstream ANTHROPIC_BASE_URL) stay. Either way without stale Claude model override variables
+    (ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_*_MODEL / ANTHROPIC_SMALL_FAST_MODEL) and without the home's turn variables and
+    ``<数据根>/bin`` on PATH (core/home.py ``own_environment``): with them the Bridge's own lark-cli calls went through
+    本机高危命令拦截's shim."""
     kept = dict(environ)
     if TASK_DIR_ENV in environ or OLD_TASK_DIR_ENV in environ:
         relay = urlsplit(environ.get("ANTHROPIC_BASE_URL") or "").hostname in LOOPBACK_HOSTS
         kept = {name: value for name, value in environ.items()
                 if name not in TURN_ONLY_ENV and not name.startswith("AGY_LLM_GATEWAY_")
                 and not (relay and name in TURN_RELAY_ENV)}
+    model_overrides.strip_model_override_env(kept)
     home.own_environment(kept)
     return kept
 

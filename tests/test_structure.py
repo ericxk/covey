@@ -3582,6 +3582,31 @@ class PluginCacheInvalidationTest(unittest.TestCase):
         self.assertEqual((new, stale), ({}, {"covey/app/gone.py::f::plugin_gateways.forget_resolved": 1}))
 
 
+class CatalogFingerprintTest(unittest.TestCase):
+    """5 家核心 Harness 全部提供 catalog_fingerprint，CLI 型后端统一经 core/model_settings.command_fingerprint
+    追踪真实命令与脚本，不再写死 binary_fingerprint(\"claude\"|\"codex\"|\"agy\")。"""
+
+    CLI_BACKENDS = {
+        "claude": "covey/backends/claude/bridge.py",
+        "codex": "covey/backends/codex/bridge.py",
+        "agy": "covey/backends/agy/bridge.py",
+        "acp": "covey/backends/acp/bridge.py",
+    }
+
+    def test_all_core_harnesses_expose_catalog_fingerprint_and_use_command_fingerprint(self):
+        for name in CORE_HARNESSES:
+            _spec, backend, _store = components(name)
+            self.assertTrue(callable(getattr(backend, "catalog_fingerprint", None)),
+                            f"{name} 后端缺少 catalog_fingerprint")
+        for name, rel in self.CLI_BACKENDS.items():
+            source = read(REPO / rel)
+            uses = module_uses([(rel, source)], {"covey.core.model_settings": {"binary_fingerprint", "command_fingerprint"}})
+            self.assertTrue(any(k.endswith("::model_settings.command_fingerprint") for k in uses),
+                            f"{rel}（{name}）应使用 core/model_settings.command_fingerprint")
+            self.assertFalse(any(k.endswith("::model_settings.binary_fingerprint") for k in uses),
+                             f"{rel}（{name}）不要直接调 binary_fingerprint，统一走 command_fingerprint")
+
+
 class PluginSpecSyncTest(unittest.TestCase):
     """Four-way plugin spec sync: auto-generated protocol doc, 11-slot spec map, all 6 templates and scripts/README."""
 

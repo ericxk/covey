@@ -28,7 +28,9 @@ LOGIN_END = '# <<< covey boot watchdog <<<'
 LAUNCH = (
     'import os, sys; env = dict(x.split("=", 1) for x in open("/proc/1/environ", "rb").read().decode('
     '"utf-8", "replace").split("\\0") if "=" in x) if os.access("/proc/1/environ", os.R_OK) else '
-    '{k: v for k, v in os.environ.items() if not k.endswith("_TASK_DIR") and k != "CLAUDECODE"}; '
+    '{k: v for k, v in os.environ.items() if not k.endswith("_TASK_DIR") and k != "CLAUDECODE" '
+    'and k not in ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL") '
+    'and not (k.startswith("ANTHROPIC_DEFAULT_") and k.endswith("_MODEL"))}; '
     'os.execve(sys.executable, [sys.executable, "-B", *sys.argv[1:]], env)'
 )
 DEFAULT_LOGIN_COMMENT = '# Keeps the Covey Manager running via login shell watchdog when systemd is unavailable.'

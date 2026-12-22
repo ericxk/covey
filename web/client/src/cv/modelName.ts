@@ -17,7 +17,7 @@ const RAW_SLUG_RE = /[-_]/u;
 const LOWER_WORD_RE = /(?:^|[\s_-])[a-z]/u;
 const GPT_COMPACT_RE = /^gpt(\d)(\d?)$/u;
 const ALNUM_CODE_RE = /^[a-z]+\d+$/u;
-const SINGLE_DIGIT_RE = /^\d$/u;
+const MINOR_VERSION_RE = /^\d{1,2}$/u;
 const DIGITS_RE = /^\d+$/u;
 const BRANDS: Record<string, string> = {
   deepseek: 'DeepSeek',
@@ -27,7 +27,7 @@ const BRANDS: Record<string, string> = {
   kimi: 'Kimi',
   minimax: 'MiniMax',
 };
-const CLAUDE_TIERS: Set<string> = new Set(['opus', 'sonnet', 'haiku']);
+const CLAUDE_TIERS: Set<string> = new Set(['opus', 'sonnet', 'haiku', 'fable']);
 
 /** 先去掉方括号上下文与推理预设后缀，再提取尾部 6 位或 8 位日期戳（供下拉重名消歧使用） */
 function trailingDateOf(raw: string): string {
@@ -70,7 +70,7 @@ function formatBareModel(raw: string): string {
   if (!parts.length) return trimmed;
   if (parts[0] === 'ali' && parts.length > 1) parts.shift();
   if (parts[0] === 'claude' && parts.length > 1 && CLAUDE_TIERS.has(parts[1])) parts.shift();
-  while (parts.length > 2 && SINGLE_DIGIT_RE.test(parts[parts.length - 1]) && DIGITS_RE.test(parts[parts.length - 2])) {
+  while (parts.length > 2 && MINOR_VERSION_RE.test(parts[parts.length - 1]) && DIGITS_RE.test(parts[parts.length - 2])) {
     const tail = parts.pop() as string;
     parts[parts.length - 1] = `${parts[parts.length - 1]}.${tail}`;
   }

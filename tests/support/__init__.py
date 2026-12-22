@@ -43,10 +43,15 @@ _KEPT = {"LARK_BRIDGE_EXTENSIONS", "LARK_BRIDGE_EXTENSION_PATH", "COVEY_EXTENSIO
 INHERITED_DATA_HOME = os.environ.get("COVEY_DATA_HOME", "")
 # Nor Claude Code's address and key there (a turn's own relay has both), read before a test's own settings.json
 # (core/same_account.py): only the real-model smoke signs in with them.
-_CLAUDE_LOGIN = () if os.environ.get("BRIDGE_REAL_MODEL_SMOKE") == "1" else ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
+_CLAUDE_LOGIN = () if os.environ.get("BRIDGE_REAL_MODEL_SMOKE") == "1" else (
+    "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+)
 for _name in [name for name in os.environ
               if ((name.startswith("COVEY_") or name.startswith("LARK_") and "BRIDGE" in name)
-                  and name not in _KEPT) or name.startswith("AGY_LLM_GATEWAY_") or name in _CLAUDE_LOGIN]:
+                  and name not in _KEPT) or name.startswith("AGY_LLM_GATEWAY_")
+              or (os.environ.get("BRIDGE_REAL_MODEL_SMOKE") != "1"
+                  and name.startswith("ANTHROPIC_DEFAULT_") and name.endswith("_MODEL"))
+              or name in _CLAUDE_LOGIN]:
     del os.environ[_name]
 # Nor do they reach Feishu: a Bridge's startup would try a direct connection and add the host to this
 # process's no_proxy (feishu/sdk.py lark_cli_direct). The tests of direct turn it on themselves.

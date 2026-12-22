@@ -27,6 +27,7 @@ from covey.core.paths import service_root
 from covey.core import claude_retention
 from covey.core import env as cenv
 from covey.core import local_paths
+from covey.core import model_overrides
 from covey.core import web_sync as core_web_sync
 from covey.state import fs as state_fs
 from covey.core.file_lock import LOCK_ROOT_ENV
@@ -735,6 +736,30 @@ def retention_row(manifest):
     return row
 
 
+def model_overrides_row(manifest, identity=None, manager=None) -> dict | None:
+    """External model-pinning variables, Claude settings overrides, or wrapper pins for ``manifest``.
+
+    Independent advisory row: read-only, never modifies external configs, and never makes the service degraded.
+    """
+    try:
+        if not claude_enabled(manifest):
+            return None
+        manifest_env = manifest.get('environment') or {}
+        merged_env = {**os.environ, **manifest_env}
+        bridge_pid = identity.get('pid') if isinstance(identity, dict) and is_owned(identity) else None
+        mgr_proc = (manager or {}).get('process') if isinstance(manager, dict) else None
+        manager_pid = mgr_proc.get('pid') if isinstance(mgr_proc, dict) and is_owned(mgr_proc) else None
+        return model_overrides.report(
+            manifest.get('state_dir'),
+            environ=merged_env,
+            bridge_env=model_overrides.read_proc_model_overrides(bridge_pid),
+            manager_env=model_overrides.read_proc_model_overrides(manager_pid),
+            shell_env=os.environ,
+        )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
 NEED_KINDS = {'scope': '权限', 'event': '事件', 'callback': '回调'}
 
 
@@ -851,6 +876,8 @@ def diagnose(root, *, check_events=True, probe=False):
         if (baseline := agy_baseline_row(manifest)) is not None:
             row['agy_baseline'] = baseline  # agy's 中途汇报 rule and nudge hook in the service's HOME: said, never degraded.
         if manifest['desired_state'] != 'running':
+            if (found := model_overrides_row(manifest, manager=manager)) is not None:
+                row['model_overrides'] = found  # External model pins: said, never makes the service degraded.
             row['status'] = 'stopped'
             row['todo'] = todo_row(manifest, None)
             services.append(row)
@@ -882,6 +909,8 @@ def diagnose(root, *, check_events=True, probe=False):
             row['agy_tools_left_out'] = found  # Antigravity core Bridge tools dropped: said, never blocks runtime-only.
         if (found := upgrade_row(manifest, root)) is not None:
             row['upgrade'] = found  # How far behind, and the daily automatic upgrade: said, never makes the service degraded.
+        if (found := model_overrides_row(manifest, identity=identity, manager=manager)) is not None:
+            row['model_overrides'] = found  # External model pins: said, never makes the service degraded.
         feishu_off = (health.get('event_transport') == 'none' if isinstance(health, dict)
                       else not str(manifest.get('profile') or '').strip())
         if check_events and feishu_off:

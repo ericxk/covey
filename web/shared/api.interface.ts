@@ -3410,8 +3410,33 @@ export interface SettingsConfigPage {
   autonomy_v2?: SettingsAutonomyV2;
   /** 干活话题备用池（普通话题限流、额度用完、上游连续出错或安全拒答时的备用模型规则与冷却状态） */
   worker_failover?: SettingsWorkerFailover;
+  /** 外部脚本、环境变量或 settings.json 固定/钉死 Claude Code 模型版本时的只读提醒与解除步骤 */
+  model_overrides?: SettingsModelOverrides;
   /** 本机可用 4 级模型树（Harness → 供应商 → 模型 → 思考预算），供插件 format:"model_binding" 选择器使用 */
   model_catalog?: ModelCatalogHarness[];
+}
+
+export interface SettingsModelOverrideItem {
+  harness: string;
+  tier: string;
+  var: string;
+  source: 'bridge_env' | 'manager_env' | 'shell_env' | 'claude_settings' | 'wrapper' | string;
+  source_label: string;
+  path?: string;
+  pinned: string;
+  pinned_display: string;
+  native: string;
+  native_display: string;
+  stale: boolean;
+  summary: string;
+}
+
+export interface SettingsModelOverrides {
+  status: 'stale' | 'pinned';
+  headline: string;
+  detail: string;
+  items: SettingsModelOverrideItem[];
+  steps: string[];
 }
 
 export interface ModelCatalogEffort {

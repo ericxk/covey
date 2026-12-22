@@ -35,6 +35,7 @@ import {
   inPickerOf,
 } from './parts';
 import { ModelPicker } from './ModelPicker';
+import { ModelOverridesNotice } from './ModelOverridesNotice';
 import { ExtensionCard } from './ExtensionCard';
 import { BackupActiveBanner } from '../SchedulerBackupBar';
 import { WorkerFailoverCard, WorkerFailoverInfoPopover } from './WorkerFailoverCard';
@@ -161,6 +162,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
 
   return (
     <>
+      <ModelOverridesNotice overrides={p.model_overrides} />
       <section className="st-sec" data-testid="settings-model-defaults">
         <div className="st-sec-head">
           <h3 className="st-h">默认模型</h3>

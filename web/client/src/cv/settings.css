@@ -243,6 +243,35 @@
   .cv .st-warn{font-size:12px;color:var(--ui-warn-ink)}
   .cv .st-gone{margin:4px 0 0;font-size:12px;line-height:1.5;color:var(--ui-warn-ink);white-space:normal;overflow-wrap:anywhere}
   .cv .st-problems{margin:12px 0 0;padding:8px 12px 8px 28px;border:1px solid color-mix(in srgb,var(--ui-warn) 35%,transparent);border-radius:var(--ui-r-card);background:var(--ui-warn-tint);color:var(--ui-warn-ink);font-size:12px;line-height:1.6}
+
+  /* 外部模型覆写只读提醒条（设置 → 模型顶部） */
+  .cv .st-ov{margin:0 0 var(--sp-5);padding:var(--sp-3) var(--sp-4);border:1px solid var(--ui-line);border-radius:var(--ui-r-card);background:var(--ui-inset);color:var(--ui-ink)}
+  .cv .st-ov.stale{border-color:color-mix(in srgb,var(--ui-warn) 38%,var(--ui-line));background:var(--ui-warn-tint)}
+  .cv .st-ov-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:wrap}
+  .cv .st-ov-title{display:inline-flex;align-items:center;gap:var(--sp-2);min-width:0}
+  .cv .st-ov-ico{width:16px;height:16px;flex:none;color:var(--ui-ink-2)}
+  .cv .st-ov.stale .st-ov-ico{color:var(--ui-warn-ink)}
+  .cv .st-ov-h{font-size:var(--fs-sm);font-weight:var(--fw-semibold);line-height:1.45;color:var(--ui-ink)}
+  .cv .st-ov.stale .st-ov-h{color:var(--ui-warn-ink)}
+  .cv .st-ov-toggle{display:inline-flex;align-items:center;gap:4px;min-height:28px;padding:2px var(--sp-2);border:1px solid var(--ui-line);border-radius:var(--ui-r-ctl);background:var(--ui-surface);color:var(--ui-ink-2);font-size:var(--fs-xs);font-weight:var(--fw-medium);line-height:1.4;cursor:pointer;transition:background-color .15s,color .15s}
+  .cv .st-ov-toggle:hover{background:var(--ui-hover);color:var(--ui-ink)}
+  .cv .st-ov-toggle:focus-visible{outline:2px solid var(--ui-ring);outline-offset:2px}
+  .cv .st-ov-chev{width:14px;height:14px;flex:none;transition:transform .15s}
+  .cv .st-ov-chev.open{transform:rotate(180deg)}
+  .cv .st-ov-desc{margin:6px 0 0;font-size:var(--fs-xs);line-height:1.55;color:var(--ui-ink-2)}
+  .cv .st-ov-list{list-style:none;margin:var(--sp-3) 0 0;padding:0;border-top:1px solid var(--ui-line)}
+  .cv .st-ov-row{display:flex;flex-direction:column;gap:4px;padding:var(--sp-2) 0;border-bottom:1px solid var(--ui-line)}
+  .cv .st-ov-row:last-child{border-bottom:0;padding-bottom:0}
+  .cv .st-ov-main{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px var(--sp-2)}
+  .cv .st-ov-tier{display:inline-block;padding:1px 6px;border-radius:var(--ui-r-chip);background:var(--ui-surface);border:1px solid var(--ui-line);font-size:var(--fs-xs);font-weight:var(--fw-semibold);color:var(--ui-ink)}
+  .cv .st-ov-val{font-size:var(--fs-sm);font-weight:var(--fw-medium);color:var(--ui-ink);overflow-wrap:anywhere}
+  .cv .st-ov-arrow{font-weight:var(--fw-semibold);color:var(--ui-warn-ink)}
+  .cv .st-ov-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px var(--sp-2);font-size:var(--fs-xs);line-height:1.45;color:var(--ui-ink-3)}
+  .cv .st-ov-code{padding:1px 5px;border-radius:4px;background:var(--ui-surface);color:var(--ui-ink-2);font:11px/1.4 var(--mono);overflow-wrap:anywhere}
+  .cv .st-ov-guide{margin-top:var(--sp-3);padding-top:var(--sp-2);border-top:1px solid var(--ui-line)}
+  .cv .st-ov-gh{font-size:var(--fs-xs);font-weight:var(--fw-semibold);color:var(--ui-ink-2);margin-bottom:4px}
+  .cv .st-ov-steps{list-style:decimal;margin:0;padding-left:18px;font-size:var(--fs-xs);line-height:1.6;color:var(--ui-ink-2);overflow-wrap:anywhere}
+  .cv .st-ov-steps li+li{margin-top:4px}
   .cv .st-addc{padding:var(--sp-3) 0}
   .cv .st-addc .st-addr{display:flex;align-items:center;gap:8px;padding:0;border-top:0}
   .cv .st-addc .st-in-t{flex:1;min-width:0}
@@ -376,9 +405,11 @@
   .cv.m .st-pick-r i{display:none}
   .cv.m .assist-health-btn{min-height:36px;padding:6px var(--sp-3) 6px var(--sp-2)}
   .cv.m .assist-health-lbl{white-space:normal;overflow:visible;text-overflow:clip}
+  .cv.m .st-ov-toggle{min-height:var(--hit);padding:6px var(--sp-3);font-size:var(--fs-sm)}
 
   /* 手机端（<768px）：保持 16px 输入框防缩放，所有触控热区 ≥44px */
   @media (max-width:767px){
+    .cv .st-ov-toggle{min-height:var(--hit);padding:6px var(--sp-3);font-size:var(--fs-sm)}
     .cv .assist-health-btn{min-height:36px;padding:6px var(--sp-3) 6px var(--sp-2)}
     .cv .assist-health-lbl{white-space:normal;overflow:visible;text-overflow:clip}
     .cv .st-in,.cv .st-in.st-flat{padding:var(--sp-3) var(--sp-4) 96px}

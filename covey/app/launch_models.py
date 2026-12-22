@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from covey.app import availability
 from covey.core.harness import backend_capabilities, context_for_model
-from covey.core.model_names import readable_model
+from covey.core.model_names import claude_version_name, readable_model
 from covey.core import budgets, gates, gateways, plugin_cache, plugin_gateways
 from covey.core.model_route import resolve_route
 from covey.core.providers import menu_name, own_account, provider_of, providers
@@ -330,7 +330,9 @@ def refresh_catalog(app, ctx, background: bool = False):
         # Registered as core/budgets.py keeps them: ``levels`` from the lowest up, ``recommended`` the level a choice nobody
         # made starts at on every card, page and background call; ``default`` is the catalog's own, as it reported it.
         clean[model] = {'display_name': row.get('display_name') or model, **budgets.register(levels, recommendation),
-                        'default': row.get('default_reasoning_level') or '', **({'family': family} if family else {})}
+                        'default': row.get('default_reasoning_level') or '', **({'family': family} if family else {}),
+                        **({'resolved_model': row['resolved_model']} if row.get('resolved_model') else {}),
+                        **({'override_pinned': True} if row.get('override_pinned') else {})}
     from covey.core import local_paths
 
     with _SAVED_LOCK:
@@ -504,9 +506,8 @@ def shown_model(state_dir, harness, model):
         row = rows.get(key)
         if isinstance(row, dict) and row.get('display_name'):
             return gateway_free(str(row['display_name']).removeprefix('Claude '))
-    family = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?", bare)
-    if family:
-        return f"{family[1].capitalize()} {family[2]}" + (f".{family[3]}" if family[3] else "")
+    if claude_name := claude_version_name(bare):
+        return claude_name
     return bare.rsplit('/', 1)[-1]
 
 

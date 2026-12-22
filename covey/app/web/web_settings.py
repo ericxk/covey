@@ -62,6 +62,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import os
 import re
 import threading
 import time
@@ -78,7 +79,7 @@ from covey.app.web import web_autonomy, web_launch, web_panels
 from covey.app.card_actions import GROUPS_RETIRED, REVIEW_KINDS, REVIEW_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app.launch.workspace_manager import derived_repos, repo_entries
 from covey.core import assist as assist_records
-from covey.core import autonomy_scope, budgets, butler, butler_settings, file_cache, home as homes, home_files, night_auto_advance, projects, repomap, web_sync
+from covey.core import autonomy_scope, budgets, butler, butler_settings, claude_retention, file_cache, home as homes, home_files, model_overrides, night_auto_advance, projects, repomap, web_sync
 from covey.core.defaults import EFFORT_ORDER
 from covey.core import home_switch as switch_records
 from covey.core import memstore, role_rules, state_adapter, state_router
@@ -696,6 +697,7 @@ class WebSettings:
             CONFIG: [butler_settings.path(state), autonomy_scope.listing_path(state), core_failover.path(state), worker_failover.pool_rules.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
                      state / "launch-defaults", local_launch_models, state / "launch-models",
                      local_native_models / "claude-gateway.json", state / "native-models" / "claude-gateway.json",
+                     local_native_models / model_overrides.OVERRIDE_CACHE_FILE, claude_retention.settings_path(),
                      state / "model-settings", state / "model-usage.json", state / "acp-offers",
                      state / self_upgrade.CONFIG, plugin_registry, *self.extension_paths(state)],
             REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
@@ -1297,6 +1299,7 @@ class WebSettings:
                       "when": web_rules.WHEN_NIGHT_AUTO_BUSY if busy else web_rules.takes_effect(settings_rows.NIGHT_AUTO_ADVANCE),
                       "minutes": 0 if night_row.current == "off" else int(night_row.current), "window": window}
         catalog = build_model_catalog(choices, state_dir=ctx.state_dir)
+        overrides = self.model_overrides_view(ctx)
         try:  # The cards that went on by themselves lately: the rest of 托管与等待 goes on without them.
             recent = web_autonomy.recent(ctx.state_dir, chat, now)
         except Exception as exc:  # noqa: BLE001 - the page draws 托管与等待 without its list
@@ -1307,8 +1310,19 @@ class WebSettings:
                 "reminders": reminders, "auto_upgrade": auto_upgrade, "night_auto_advance": night_auto,
                 "autonomy": autonomy(shown, now, window, recent),
                 "autonomy_v2": autonomy_v2(settings, now, self.overrides_now(ctx)),
+                **({"model_overrides": overrides} if overrides is not None else {}),
                 **({"model_catalog": catalog} if catalog else {}),
                 **({"next": ahead} if ahead else {}), **({"extensions": extensions} if extensions else {})}
+
+    def model_overrides_view(self, ctx) -> dict | None:
+        """Read-only report of external Claude model pins for the web Settings Model tab; None when clean."""
+        if "claude" not in self.apps():
+            return None
+        try:
+            return model_overrides.report(ctx.state_dir, environ=os.environ, bridge_env=os.environ)
+        except Exception as exc:  # noqa: BLE001 - diagnostic banner never blocks settings snapshot
+            self.env.runtime.log(f"web settings model overrides unreadable: {type(exc).__name__}")
+            return None
 
     def harness_next(self, ctx, found, choices, chat) -> dict:
         """``next`` (T1001): {section: {Harness option: the section's rows once it is picked}} for 新话题 (``topic``), 管家和负责人

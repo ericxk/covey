@@ -300,11 +300,19 @@ class ClaudeBackend(BackendRuntime):
         return with_extension_models(merged)
 
     def catalog_fingerprint(self, ctx):
-        """Stat-only fingerprint of the local Claude CLI binary; changes wake catalog refresh."""
+        """Stat-only fingerprint of the configured Claude CLI command and user settings file."""
         if device_of(ctx):
             return None
-        from covey.core.model_settings import binary_fingerprint
-        return binary_fingerprint("claude")
+        from covey.core import claude_retention
+        from covey.core.model_settings import command_fingerprint
+        cmd_fp = command_fingerprint(getattr(ctx, "backend_cmd", None) or ("claude",))
+        settings_path = claude_retention.settings_path()
+        try:
+            st = settings_path.stat()
+            settings_fp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            settings_fp = None
+        return cmd_fp, settings_fp
 
     def model_catalog(self, ctx):
         return self._catalog_with_extras(ctx, refresh=False)

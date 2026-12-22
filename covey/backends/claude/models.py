@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import re
 import subprocess
 import threading
 import time
@@ -11,7 +12,7 @@ import time
 from covey.backends.claude.argv import stream_argv
 from covey.backends.claude.process import ClaudeProcess
 from covey.backends.gateway import connection
-from covey.core import extensions, gateways
+from covey.core import extensions, gateways, model_names, model_overrides
 from covey.core.defaults import ULTRACODE, ULTRACODE_RUNS_AS
 from covey.core.state import read_json, write_json
 
@@ -31,11 +32,42 @@ def levels_with_ultracode(efforts):
     return efforts + [ULTRACODE] if ULTRACODE_RUNS_AS in efforts and ULTRACODE not in efforts else efforts
 
 
-def catalog_row(slug, display_name, description, efforts, default):
+def catalog_row(slug, display_name, description, efforts, default, *, resolved_model="", override_pinned=False):
     """One model of Claude's list."""
-    return {"slug": slug, "display_name": display_name, "description": description, "visibility": "list",
-            "supported_reasoning_levels": [{"effort": effort} for effort in levels_with_ultracode(efforts)],
-            "default_reasoning_level": default}
+    row = {"slug": slug, "display_name": display_name, "description": description, "visibility": "list",
+           "supported_reasoning_levels": [{"effort": effort} for effort in levels_with_ultracode(efforts)],
+           "default_reasoning_level": default}
+    if resolved_model:
+        row["resolved_model"] = resolved_model
+    if override_pinned:
+        row["override_pinned"] = True
+    return row
+
+
+_VERSION_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])\d+(?:\.\d+)*(?![A-Za-z0-9])")
+_PARENS_SUFFIX_RE = re.compile(r"\s*(\([^()]+\))\s*$")
+
+
+def resolve_display_name(slug: str, raw_display: str, description: str = "", resolved_model: str = "") -> str:
+    """Enrich an unversioned Claude display name (e.g. ``Opus``) using ``description`` or ``resolvedModel``."""
+    display = str(raw_display or slug).strip() or slug
+    if slug == "default":
+        return display
+    suffix_match = _PARENS_SUFFIX_RE.search(display)
+    base = display[:suffix_match.start()].strip() if suffix_match else display
+    suffix = f" {suffix_match.group(1)}" if suffix_match else ""
+    if _VERSION_TOKEN_RE.search(base):
+        return display
+    desc = str(description or "").strip()
+    if desc and base:
+        found = re.match(rf"^(?:Claude\s+)?{re.escape(base)}\s+(\d+(?:\.\d+)*)\b", desc, re.I)
+        if found:
+            return f"{base} {found.group(1)}{suffix}"
+    for candidate in (resolved_model, slug):
+        named = model_names.claude_version_name(candidate)
+        if named:
+            return f"{named}{suffix}"
+    return display
 
 
 # Claude Code lists a gateway's models (claude-opus-5, …) from one cache filed under the base URL it was
@@ -84,8 +116,12 @@ def normalize_catalog(info):
         raw = row.get("supportedEffortLevels", [])
         known = [x for x in raw if isinstance(x, str) and x in EFFORTS] if isinstance(raw, list) else []
         levels = list(dict.fromkeys(known)) if row.get("supportsEffort") is True else []
-        catalog[slug] = catalog_row(slug, str(row.get("displayName") or slug), str(row.get("description") or ""),
-                                    levels, "")  # Do not invent a model's default effort.
+        description = str(row.get("description") or "")
+        resolved_model = str(row.get("resolvedModel") or "").strip()
+        display_name = resolve_display_name(slug, str(row.get("displayName") or slug), description, resolved_model)
+        override_pinned = model_overrides.custom_override_from_description(description) is not None
+        catalog[slug] = catalog_row(slug, display_name, description, levels, "",
+                                    resolved_model=resolved_model, override_pinned=override_pinned)  # Do not invent a model's default effort.
     return catalog
 
 
@@ -144,17 +180,78 @@ def model_catalog(backend, ctx, env, *, refresh=False):
                                     options={"login_shell": True} if ctx.options.get("login_shell") else {})
         process = ClaudeProcess(stream_argv(backend, probe, catalog=True), probe, env)
         try:
-            catalog = keep_gateway_models(probe, normalize_catalog(process.initialize()))
+            info = process.initialize()
+            catalog = keep_gateway_models(probe, normalize_catalog(info))
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError("Claude 模型目录查询超时，请稍后刷新") from exc
         finally:
             if not process.close():
                 raise RuntimeError("Claude 模型目录进程清理未确认")
+        if refresh:
+            _record_override_diagnostics(backend, probe, env, info)
         _CACHE[key] = (time.monotonic(), catalog)
         return {
             k: {**v, "supported_reasoning_levels": [dict(x) for x in v["supported_reasoning_levels"]]}
             for k, v in catalog.items()
         }
+
+
+def _tier_resolved_models(info: dict) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for row in (info.get("models") if isinstance(info, dict) else None) or ():
+        if not isinstance(row, dict):
+            continue
+        slug = str(row.get("value") or "").strip().lower()
+        resolved = str(row.get("resolvedModel") or "").strip()
+        if slug in model_overrides.TIER_LABELS and resolved:
+            found[slug] = resolved
+    return found
+
+
+def _record_override_diagnostics(backend, probe, env: dict, info: dict) -> None:
+    """Persist public wrapper/env override comparison metadata during background refresh; never breaks catalog refresh."""
+    from covey.core.model_settings import command_fingerprint
+
+    try:
+        wrapper_pins: dict[str, str] = {}
+        for row in (info.get("models") if isinstance(info, dict) else None) or ():
+            if not isinstance(row, dict):
+                continue
+            parsed = model_overrides.custom_override_from_description(str(row.get("description") or ""))
+            if parsed is not None:
+                slug = str(row.get("value") or parsed[0]).strip().lower()
+                resolved = str(row.get("resolvedModel") or parsed[1]).strip()
+                if slug in model_overrides.TIER_LABELS and resolved:
+                    wrapper_pins[slug] = resolved
+        env_overrides = model_overrides.extract_model_override_env(env)
+        native_defaults: dict[str, str] = {}
+        cache_key = [str(command_fingerprint(probe.backend_cmd)), [[k, v] for k, v in sorted(env_overrides.items())]]
+        previous = model_overrides.read_refresh_cache(probe.state_dir)
+        if not env_overrides and not wrapper_pins:
+            native_defaults = _tier_resolved_models(info)
+        elif env_overrides:
+            if previous.get("cache_key") == cache_key and isinstance(previous.get("native_defaults"), dict):
+                native_defaults = dict(previous["native_defaults"])
+            else:
+                clean_env = dict(env)
+                model_overrides.strip_model_override_env(clean_env)
+                clean_proc = ClaudeProcess(stream_argv(backend, probe, catalog=True), probe, clean_env)
+                try:
+                    native_defaults = _tier_resolved_models(clean_proc.initialize())
+                except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                    LOG.warning("claude clean-env override baseline skipped: %s", type(exc).__name__)
+                finally:
+                    clean_proc.close()
+        elif isinstance(previous.get("native_defaults"), dict):
+            native_defaults = dict(previous["native_defaults"])
+        model_overrides.write_refresh_cache(probe.state_dir, {
+            "checked_at": time.time(),
+            "cache_key": cache_key,
+            "native_defaults": native_defaults,
+            "wrapper_pins": wrapper_pins,
+        })
+    except Exception as exc:  # noqa: BLE001 - diagnostic cache never interrupts catalog refresh
+        LOG.warning("claude override diagnostics skipped: %s", type(exc).__name__)
 
 
 LOG = logging.getLogger(__name__)

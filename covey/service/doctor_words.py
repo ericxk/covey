@@ -144,6 +144,7 @@ def service_rows(row, state, root_arg) -> list:
         rows.append((OK, f"Claude Code 会话保留 {cleanup.get('days')} 天", ""))
     elif cleanup:
         rows.append((INFO, "没读出 Claude Code 保留会话几天（它默认只留 30 天）", ""))
+    rows += model_overrides_rows(_dict(row.get("model_overrides")), state_arg)
     dropped = [str(line) for line in row.get("dropped_config") or ()]
     if dropped:
         rows.append((NOTE, f"有 {len(dropped)} 项配置新版本不再用：" + "；".join(dropped),
@@ -176,6 +177,31 @@ def service_rows(row, state, root_arg) -> list:
     rows += agy_baseline_rows(_dict(row.get("agy_baseline")))
     rows += upgrade_rows(_dict(row.get("upgrade")))
     return rows
+
+
+def model_overrides_rows(found, state_arg="") -> list:
+    """External model overrides row (service/doctor.py ``model_overrides_row``); [] when clean."""
+    items = [item for item in (found or {}).get("items") or () if isinstance(item, dict)]
+    if not items:
+        return []
+    headline = str(found.get("headline") or "检测到外部配置固定了 Claude Code 模型版本")
+    parts = []
+    for item in items:
+        summary = str(item.get("summary") or "").strip()
+        src = str(item.get("source_label") or "").strip()
+        var = str(item.get("var") or "").strip()
+        where = f"{src} {var}".strip() if var else src
+        if summary and where:
+            parts.append(f"{summary}（{where}）")
+        elif summary or where:
+            parts.append(summary or where)
+    steps = [
+        str(step).replace(" --state-dir <状态目录>", state_arg) if state_arg else str(step)
+        for step in (found.get("steps") or ())
+        if str(step).strip()
+    ]
+    next_step = " ".join(f"{idx}. {text}" for idx, text in enumerate(steps, 1)) if steps else "按设置页「模型」区指引手动解除外部覆写"
+    return [(NOTE, f"{headline}：{'；'.join(parts)}", next_step)]
 
 
 def agy_baseline_rows(found) -> list:

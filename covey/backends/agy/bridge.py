@@ -293,13 +293,13 @@ class AntigravityBackend(BackendRuntime):
         return tuple(entries)
 
     def catalog_fingerprint(self, ctx):
-        """Stat-only fingerprint of the active native Antigravity login, account, CLI binary, and login-hold state."""
+        """Stat-only fingerprint of the active native Antigravity login, account, CLI command, and login-hold state."""
         if device_of(ctx):
             return None
-        from covey.core.model_settings import binary_fingerprint
+        from covey.core.model_settings import command_fingerprint
         env, account = self._native_catalog_env(ctx)
         held_fp = self._login_held_fingerprint(ctx, native_env(self.environment(ctx)))
-        return account, auth_fingerprint(env), binary_fingerprint("agy"), held_fp
+        return account, auth_fingerprint(env), command_fingerprint(getattr(ctx, "backend_cmd", None) or ("agy",)), held_fp
 
     def start_refusal(self, ctx, quick=False):
         """(error code, words, reset, {"group"}) when a turn on ``ctx.model`` ('' agy's own default, of the gemini group)

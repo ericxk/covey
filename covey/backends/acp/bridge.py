@@ -182,14 +182,26 @@ def read_catalog(ctx, agent):
         return {}, 0.0
 
 
+def _freeze_fp(raw):
+    if isinstance(raw, list):
+        return tuple(_freeze_fp(item) for item in raw)
+    return raw
+
+
+def _json_fp(fp):
+    if isinstance(fp, tuple):
+        return [_json_fp(item) for item in fp]
+    return fp
+
+
 def read_catalog_binary(ctx, agent):
-    """The CLI binary fingerprint saved alongside ``agent``'s cached catalog, or None."""
+    """The CLI command fingerprint saved alongside ``agent``'s cached catalog, or None."""
     try:
         saved = read_json(catalog_path(ctx, agent))
     except (OSError, ValueError):
         return None
     raw = saved.get("binary") if isinstance(saved, dict) else None
-    return tuple(raw) if isinstance(raw, list) else None
+    return _freeze_fp(raw) if isinstance(raw, list) else None
 
 
 def probe(agent, ctx):
@@ -351,10 +363,14 @@ class AcpBackend(BackendRuntime):
         return found
 
     def catalog_fingerprint(self, ctx):
-        """Stat-only fingerprint of configured ACP agent binaries; changes wake catalog refresh."""
-        from covey.core.model_settings import binary_fingerprint
+        """Stat-only fingerprint of configured ACP agent commands and models_command scripts."""
+        from covey.core.model_settings import command_fingerprint
         return tuple(
-            (agent.name, binary_fingerprint(agent.command[0]) if agent.command else None)
+            (
+                agent.name,
+                command_fingerprint(agent.command) if agent.command else None,
+                command_fingerprint(agent.models_command) if agent.models_command else None,
+            )
             for agent in sorted(acp_agents.agents().values(), key=lambda a: a.name)
         )
 
@@ -366,21 +382,24 @@ class AcpBackend(BackendRuntime):
         return rows
 
     def refresh_model_catalog(self, ctx):
-        from covey.core.model_settings import binary_fingerprint
+        from covey.core.model_settings import command_fingerprint
         found, why = {}, ""
         for agent in self.agents().values():
             if agent.models:
                 models = _normalize_catalog_map(dict(agent.models))
             else:
                 models, saved = read_catalog(ctx, agent)
-                fp = binary_fingerprint(agent.command[0]) if agent.command else None
-                same_binary = (fp is None) or (read_catalog_binary(ctx, agent) == fp)
+                fp = (
+                    command_fingerprint(agent.command) if agent.command else None,
+                    command_fingerprint(agent.models_command) if agent.models_command else None,
+                )
+                same_binary = (fp == (None, None)) or (read_catalog_binary(ctx, agent) == fp)
                 if not (models and same_binary and time.time() - saved < CATALOG_FRESH):  # A failed probe leaves the older answer in use.
                     try:
                         models = probe(agent, ctx)
                         plain = {mid: row["display_name"] for mid, row in models.items()}
                         write_json(catalog_path(ctx, agent, for_write=True),
-                                   {"updated_at": time.time(), "binary": list(fp) if fp else None,
+                                   {"updated_at": time.time(), "binary": _json_fp(fp) if fp != (None, None) else None,
                                     "models": plain, "details": models}, ensure_ascii=False)
                     except (ValueError, OSError) as exc:
                         why = why or str(exc)
