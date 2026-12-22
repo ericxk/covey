@@ -3,6 +3,9 @@
 // 三态运行栏单停止钮 showStripStop、停并重改收件判定、按话题草稿隔离与 EntityStore accountIds 索引。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { EntityStore } from '@v2/store';
 import {
   availabilityLabel,
@@ -272,10 +275,29 @@ test('停并重改收件判定：accepted/running 保持等待与 isStopping，d
     { outcome: 'pending' },
   );
 
-  // 2) done 或轮次变 cancelled：允许回填
-  const doneRes = evaluateStopRecallOutcome({ ...baseOp, state: 'done' }, runningTurn);
+  // 2) done（轮次仍 running）或轮次变 cancelled：允许回填；done 期间仍视为正在停且发话走排队
+  const doneOp = { ...baseOp, state: 'done' };
+  const doneRes = evaluateStopRecallOutcome(doneOp, runningTurn);
   assert.equal(doneRes.outcome, 'restore');
-  assert.equal(hasActiveStopPageOp([{ ...baseOp, state: 'done' }], '502'), false);
+  assert.equal(doneRes.notice, '停止已送到，原话已放回输入框');
+  assert.equal(hasActiveStopPageOp([doneOp], '502'), true);
+
+  const doneGapState = resolveComposerActionState({
+    hasRunning: true,
+    isStopping: hasActiveStopPageOp([doneOp], '502'),
+    hasDraft: true,
+    sending: false,
+    canStop: false,
+    canStopAndRecall: false,
+  });
+  assert.equal(doneGapState.sendActionKind, 'queue');
+  assert.equal(doneGapState.showQueue, false);
+  assert.equal(doneGapState.stripStopDisabled, true);
+
+  // 失败/超时/不确定解除正在停，允许重新点停止
+  assert.equal(hasActiveStopPageOp([{ ...baseOp, state: 'failed' }], '502'), false);
+  assert.equal(hasActiveStopPageOp([{ ...baseOp, state: 'expired' }], '502'), false);
+  assert.equal(hasActiveStopPageOp([{ ...baseOp, state: 'uncertain' }], '502'), false);
 
   const cancelledRes = evaluateStopRecallOutcome(
     undefined,
@@ -387,4 +409,40 @@ test('EntityStore accountIds 索引在 bootstrap 与增量 delta 下准确更新
 
   assert.equal(accountIndexHits, 2);
   assert.equal(store.getEntity('account', 'acc_1')?.label, '主号 45%');
+});
+
+test('test_composer_regression_guards：聊天框 7 条交互与展示防错门禁（禁猜 Harness/假模型表/localStorage/无实效钮/底部透缝）', () => {
+  const topicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/features/topic');
+  const logicSrc = fs.readFileSync(path.join(topicDir, 'composerLogic.ts'), 'utf8');
+  const composerSrc = fs.readFileSync(path.join(topicDir, 'TopicComposer.tsx'), 'utf8');
+  const panelsSrc = fs.readFileSync(path.join(topicDir, 'ComposerPanels.tsx'), 'utf8');
+  const pageSrc = fs.readFileSync(path.join(topicDir, 'TopicPage.tsx'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(topicDir, 'composer.css'), 'utf8');
+
+  // 防错 1 & 2：停并重改必须通过 useTopicPageOpIds 与收件/轮次判定等待真正停下，并按原话题隔离回填
+  assert.match(pageSrc, /\buseTopicPageOpIds\b/);
+  assert.match(pageSrc, /\bhasActiveStopPageOp\b/);
+  assert.match(pageSrc, /\bevaluateStopRecallOutcome\b/);
+  assert.match(pageSrc, /\boriginTopicId\b/);
+
+  // 防错 3：提示条停止钮受状态机 showStripStop 与 stripStopDisabled 唯一控制，杜绝重复或灰掉
+  assert.match(composerSrc, /\bactionState\.showStripStop\b/);
+  assert.match(composerSrc, /\bactionState\.stripStopDisabled\b/);
+
+  // 防错 4：禁止前端正则猜 Harness
+  assert.doesNotMatch(logicSrc, /\binferHarnessFromModelId\b/);
+
+  // 防错 5 & 6：剥离注释后禁止代码读写 localStorage，禁止写死过时默认模型表与 3 个无实效按钮
+  const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  for (const src of [logicSrc, composerSrc, panelsSrc]) {
+    const codeOnly = stripComments(src);
+    assert.doesNotMatch(codeOnly, /\blocalStorage\b/);
+    assert.doesNotMatch(codeOnly, /data-composer-pin-harness|data-composer-pin-model|data-refresh-models/);
+  }
+  assert.doesNotMatch(logicSrc, /gpt-5\.4-codex|gemini-3-flash|claude-haiku-4-5/);
+
+  // 防错 7：抵消主舞台 20px 下内边距消除滚动透缝，且 TopicPage 外层不叠加 pb-2
+  assert.match(cssSrc, /bottom:\s*-20px;/);
+  assert.match(cssSrc, /margin-bottom:\s*-20px;/);
+  assert.doesNotMatch(pageSrc, /data-topic-page=\{topicId\}[^>]*\bpb-2\b/);
 });

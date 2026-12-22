@@ -450,7 +450,7 @@ export function TopicComposer({
               data-composer-strip-stop="true"
               aria-label={isStopping ? '正在停止' : '停止当前任务'}
               onClick={() => void onStop()}
-              className="v2-focus inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border-0 bg-transparent px-2 py-0.5 text-[12px] font-semibold text-inherit hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+              className="v2-focus v2-hit inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border-0 bg-transparent px-2 py-0.5 text-[12px] font-semibold text-inherit hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
             >
               {isStopping ? (
                 <Loader2 className="v2-spin size-3" />
@@ -709,7 +709,11 @@ export function TopicComposer({
           </span>
         </div>
         <div className="shrink-0 font-mono text-[11px] text-ink-3">
-          {hasRunning ? 'Enter 补充 · ⌘Enter 排队' : 'Enter 发送 · Shift+Enter 换行'}
+          {hasRunning
+            ? isStopping
+              ? 'Enter 排队 · Shift+Enter 换行'
+              : 'Enter 补充 · ⌘Enter 排队'
+            : 'Enter 发送 · Shift+Enter 换行'}
         </div>
       </div>
     </div>

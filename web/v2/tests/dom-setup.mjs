@@ -1,8 +1,8 @@
-// 在导入 react / @testing-library/react 之前初始化 JSDOM，确保 React 输入事件与 DOM 钩子正常注册。
+// Covey 2.0 React 组件挂载测试用的轻量化 JSDOM 初始化，仅在当前测试进程生效。
 import { JSDOM } from 'jsdom';
 
 export const testDom = new JSDOM('<!doctype html><html><body></body></html>', {
-  url: 'http://localhost/',
+  url: 'http://localhost/topics/tA',
 });
 
 Object.assign(globalThis, {
@@ -18,21 +18,26 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 for (const key of [
   'Element',
   'HTMLElement',
+  'HTMLTextAreaElement',
+  'HTMLInputElement',
+  'HTMLButtonElement',
   'SVGElement',
   'Node',
   'Document',
   'DocumentFragment',
+  'MutationObserver',
+  'ResizeObserver',
+  'getComputedStyle',
+  'CustomEvent',
   'Event',
   'InputEvent',
-  'MouseEvent',
-  'KeyboardEvent',
   'FocusEvent',
-  'CustomEvent',
-  'HTMLInputElement',
-  'HTMLTextAreaElement',
-  'HTMLButtonElement',
-  'MutationObserver',
-  'getComputedStyle',
+  'KeyboardEvent',
+  'MouseEvent',
+  'PointerEvent',
+  'DOMRect',
+  'AbortController',
+  'AbortSignal',
 ]) {
   if (!(key in globalThis) && testDom.window[key]) {
     globalThis[key] = testDom.window[key];
@@ -47,17 +52,24 @@ if (!globalThis.ResizeObserver) {
   };
 }
 
-if (!testDom.window.matchMedia) {
-  testDom.window.matchMedia = () => ({
-    matches: false,
-    media: '',
-    onchange: null,
-    addListener() {},
-    removeListener() {},
-    addEventListener() {},
-    removeEventListener() {},
-    dispatchEvent() {
-      return false;
-    },
-  });
-}
+window.matchMedia = (query) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent() {
+    return false;
+  },
+});
+
+window.requestAnimationFrame = (cb) => window.setTimeout(cb, 0);
+window.cancelAnimationFrame = (id) => window.clearTimeout(id);
+window.HTMLElement.prototype.scrollIntoView = () => {};
+window.HTMLElement.prototype.setPointerCapture = () => {};
+window.HTMLElement.prototype.releasePointerCapture = () => {};
+window.HTMLElement.prototype.hasPointerCapture = () => false;
+globalThis.requestAnimationFrame = window.requestAnimationFrame;
+globalThis.cancelAnimationFrame = window.cancelAnimationFrame;

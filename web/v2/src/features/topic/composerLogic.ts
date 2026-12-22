@@ -548,7 +548,7 @@ export type StopRecallDecision =
       readonly notice: string;
     };
 
-/** 判断某个运行任务是否仍有在途的停止收件记录（accepted / running）。 */
+/** 判断某个运行任务是否仍有在途或已办成的停止收件记录（accepted / running / done）。 */
 export function hasActiveStopPageOp(
   pageOps: readonly PageOpEntity[],
   targetJobId: string,
@@ -557,7 +557,7 @@ export function hasActiveStopPageOp(
   if (!cleanId) return false;
   for (const op of pageOps) {
     if (op.kind !== 'stop') continue;
-    if (op.state !== 'accepted' && op.state !== 'running') continue;
+    if (op.state !== 'accepted' && op.state !== 'running' && op.state !== 'done') continue;
     const payloadTarget = op.payload?.target_job_id;
     if (payloadTarget !== undefined && payloadTarget !== null && String(payloadTarget).trim() === cleanId) {
       return true;
@@ -602,7 +602,7 @@ export function evaluateStopRecallOutcome(
     if (pageOp.state === 'done') {
       return {
         outcome: 'restore',
-        notice: '已停止当前任务，原话已放回输入框',
+        notice: '停止已送到，原话已放回输入框',
       };
     }
   }
