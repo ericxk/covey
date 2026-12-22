@@ -1171,6 +1171,46 @@ class PluginLifecycleRaceTests(unittest.TestCase):
         self.assertEqual(plugin_store.get_installed(self.paths, "demo-keep")["current_version"], "1.0.0")
         self.assertIsNotNone(managed)
 
+    def test_upgrade_starts_a_plugin_that_needs_a_login_when_it_still_has_one(self):
+        """``requires_login_after_install`` asks for a login after an install, not after an upgrade that kept it."""
+        for auth_state, wants in (("signed_in", ""), ("expired", "auth"), ("signed_out", "auth")):
+            with self.subTest(auth_state):
+                pid = "demo-" + auth_state.replace("_", "-")
+                version_dir = install_fake_plugin(self.paths, pid, "1.0.0", activation="on_startup")
+                manifest_file = version_dir / plugin_manifest.MANIFEST_FILENAME
+                manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+                manifest["auth"]["requires_login_after_install"] = True
+                manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+                plugin_store.upsert_connection(self.paths, f"demo_proto:{pid}", {
+                    "provider": "demo_proto", "owner_plugin_id": pid, "auth_state": auth_state,
+                })
+                mgr = self._manager()
+                mgr.supervisor.start_plugin(pid)
+                plan = mgr.preview_install(str(self._new_version_dir(pid, "1.0.0", "2.0.0")))
+                done = mgr.commit_install(plan["plan_id"], plan["plan_hash"], risk_acknowledged=True,
+                                          install_deps=False, observe_seconds=0.3)
+                snap = mgr.supervisor.get_managed(pid).snapshot()
+                self.assertEqual((done["version"], done["next_action"], done["rolled_back"]), ("2.0.0", wants, False))
+                self.assertEqual(snap["pid_alive"], not wants)
+                self.assertEqual(snap["status"] == "running", not wants)
+
+    def test_failed_health_check_rolls_back_an_upgrade_that_kept_its_login(self):
+        version_dir = install_fake_plugin(self.paths, "demo-bad", "1.0.0", activation="on_startup")
+        manifest_file = version_dir / plugin_manifest.MANIFEST_FILENAME
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        manifest["auth"]["requires_login_after_install"] = True
+        manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+        plugin_store.upsert_connection(self.paths, "demo_proto:owner", {
+            "provider": "demo_proto", "owner_plugin_id": "demo-bad", "auth_state": "signed_in",
+        })
+        mgr = self._manager()
+        mgr.supervisor.start_plugin("demo-bad")
+        plan = mgr.preview_install(str(self._new_version_dir("demo-bad", "1.0.0", "2.0.0", {"mode": "crash_after_init"})))
+        done = mgr.commit_install(plan["plan_id"], plan["plan_hash"], risk_acknowledged=True, install_deps=False,
+                                  observe_seconds=0.8)
+        self.assertEqual((done["rolled_back"], done["current_version"]), (True, "1.0.0"))
+        self.assertTrue(mgr.supervisor.get_managed("demo-bad").snapshot()["pid_alive"])
+
     def test_restart_during_the_upgrade_handshake_is_not_a_failed_upgrade(self):
         install_fake_plugin(self.paths, "demo-hs", "1.0.0", activation="on_startup")
         mgr = self._manager()

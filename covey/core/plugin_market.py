@@ -1872,6 +1872,10 @@ def commit_install(
             pruned_config = [*(existing.get("pruned_config") or ()), *pruned_now]
 
     needs_login = bool(manifest.auth and manifest.auth.requires_login_after_install)
+    if needs_login and existing is not None:  # An upgrade keeps the login it finds, unless that has expired.
+        owned, shared = plugin_store.connections_for_plugin(paths, plugin_id)
+        needs_login = not any(conn.get("provider") == manifest.auth.connection_provider and conn.get("auth_state") == "signed_in"
+                              for conn in (*owned, *shared))
     record = {
         "id": plugin_id,
         "name": manifest.name,
