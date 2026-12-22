@@ -2,6 +2,7 @@
 the page has with only that changed, not with the topic built whole; and over a restart of the Bridge, first thing."""
 from __future__ import annotations
 
+import threading
 import time
 import unittest
 from unittest import mock
@@ -9,6 +10,7 @@ from unittest import mock
 from support.records import write_job
 from test_web_sync import CHAT, T0, TOPIC, WebCase
 
+from covey.app.web import web_ends
 from covey.app.web.web_sync import WebSync
 from covey.core import store
 from covey.core.history_storage import append_history
@@ -133,6 +135,34 @@ class ThreadTest(EndsCase):
         self.stopped()
         self.sync.ends.close(5)
         self.assertEqual((self.turns()[-1]["status"], self.web.items("topic")[-1]["data"]["tone"]), ("stopped", "cancelled"))
+
+    def test_the_bridge_that_goes_waits_for_a_stop_under_way(self):
+        """正在停 on the page as the Bridge goes: what stops a moment later is still sent by it, not by the next one 10 s on."""
+        self.shown_running()
+        self.sync.ends.start()
+        self.write(status="cancel_requested", cancel_requested_by="web")
+        self.wait_for(lambda: self.turns() and self.turns()[-1].get("stopping"))
+        later = threading.Timer(0.5, self.stopped)
+        later.start()
+        self.addCleanup(later.join)
+        self.sync.ends.close()
+        self.assertEqual((self.turns()[-1]["status"], self.web.items("topic")[-1]["data"]["tone"]), ("stopped", "cancelled"))
+
+    def test_the_bridge_that_goes_waits_for_no_other_turn_and_not_long(self):
+        self.shown_running()
+        self.sync.ends.start()
+        with mock.patch.object(web_ends, "STOPPING_SECONDS", 60):
+            began = time.monotonic()
+            self.sync.ends.close()
+            self.assertLess(time.monotonic() - began, 10)
+        after = self.restarted()
+        after.ends.start()
+        self.write(status="cancel_requested", cancel_requested_by="web")  # It never stops.
+        self.wait_for(lambda: self.turns() and self.turns()[-1].get("stopping"))
+        with mock.patch.object(web_ends, "STOPPING_SECONDS", 0.2):
+            began = time.monotonic()
+            after.ends.close()
+            self.assertLess(time.monotonic() - began, 10)
 
     def test_the_bridge_that_comes_first_tells_what_stopped_in_between(self):
         self.shown_running()

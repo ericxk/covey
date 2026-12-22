@@ -215,11 +215,13 @@ continued、done、failed、cancelled、interrupted：终态
 
 ### 重启认领
 
-`UnifiedBridgeApp.main` 先拿状态目录的实例锁，迁移旧记录（`core/migrate.py`），在后台线程预读任务和问题记录（`warm_records`，下面第 1 步要读全部，和 `init_target` 的飞书调用同时读），再 `init_target` 核对应用身份；`lark_oapi` 和飞书 profile 凭据就绪时自动连上事件长连接（`start_intake`，见[事件长连接走 SDK](#事件长连接走-sdk默认关)）。然后：
+`UnifiedBridgeApp.main` 先拿状态目录的实例锁，迁移旧记录（`core/migrate.py`），把任务和问题的索引读进内存（`know_records`，只读索引和目录列表，不逐条读记录），起网页的快推线程（`ends.start`，先补推没有 Bridge 时停下和做完的任务，见 [web.md](web.md)），再 `init_target` 核对应用身份；`lark_oapi` 和飞书 profile 凭据就绪时自动连上事件长连接（`start_intake`，见[事件长连接走 SDK](#事件长连接走-sdk默认关)）。然后：
 
 1. `recover_question_delivery` 核对问题记录；`recover_worktree_launches` 把建 worktree 时被打断的启动卡换回表单。
 2. `adopt_runners` 按 `handoff.json` 认领存活任务进程（`runner_here`：`runner.json` 写的那个进程没了，`wake.json` 或运行锁说还有一个在跑也认领），往 inbox 写 `bridge_restarted`；再排上 `queued/` 里的任务。
 3. `recover_stale_jobs` 把其余未结束记录标 `interrupted`；`close_retired_jobs`；`release_started_launches` 排上已绑定话题里还在 `waiting_workspace` 的消息；`queue_stranded` 排上任务进程留下的补充；`end_stranded` 补做 `turn-ends/` 里任务进程在没有 Bridge 看着时退出的那几轮的收尾（`after_job`，日志 `turn end run at start job=#N`），只读这一个通常为空的目录。
+
+全部记录的预读（`warm_records`）排在这三步之后，每 500 条歇一下：以前它在最前面，第 1 步要等它读完全部记录（1.87 万条时约 24 秒）才轮到认领。第 1 步现在照索引只读还没结束和失败的任务记录；别在这三步里再加读全部任务记录的步骤。
 
 这三步做完才起后台线程和事件消费者：认领、标中断和核对问题都要在处理第一个点击或消息之前。所以这几步的耗时，就是重启后点卡片没反应（lark-cli 收事件）或先收下、稍后才处理（SDK 收事件）的时间。为让它在几秒内，这几步遵守：
 

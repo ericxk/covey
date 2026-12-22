@@ -988,8 +988,10 @@ PATTERNS = [(re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)?"), "<T>"),
             (re.compile(r"\b(inbox_ms|t0|total_ms|api_ms|calls|elapsed_ms|queued_ms)=-?\d+"), r"\1=<N>"),
             (re.compile(r"\bphases=\S*"), "phases=<P>"),
             (re.compile(r"\b\d{19}-[0-9a-f]{8}\b"), "<OP>"), (re.compile(r"\b\d\d:\d\d(?::\d\d)?\b"), "<HM>"),
-            (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b(?<!" + SID + ")"), "<UUID>")]
-TIMING_LINE = re.compile(r"(?:\[[^\]]*\] )?timing ")
+            (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b(?<!" + SID + ")"), "<UUID>"),
+            # The task log's directory is named after the run's own state directory (core/local_paths.py).
+            (re.compile(r"/covey/logs/[0-9a-f]{24}/"), "/covey/logs/<STATE>/")]
+TIMING_LINE = re.compile(r"(?:\[[^\]]*\] )?(?:timing|slow) ")  # "slow": the disk took over 2 s once (core/storage_watch.py).
 # Fields whose values are per run but whose presence matters: compared as present. last_activity is the task monitor's
 # words for the last thing the turn did: after a restart the new Bridge's bridge_restarted makes the runner write its
 # "机器人 … 重启过" note, and whether the monitor saw that or the turn's own progress note last is a race of the two (one
@@ -1046,7 +1048,7 @@ def tidy(data, scratch, trees):
                     del facts[name][field]
         # Order of lines and events of different threads is not the protocol, nor are timing lines (their
         # counts, such as journal=jobs:N, vary from run to run within one release).
-        section["log"] = sorted(line for line in section["log"] or [] if not line.startswith(("timing ", "live channel"))
+        section["log"] = sorted(line for line in section["log"] or [] if not line.startswith(("timing ", "slow ", "live channel"))
                                 and not RACED_LOG.search(line))
         if isinstance(facts.get("runner_log"), list):
             facts["runner_log"] = sorted(line for line in facts["runner_log"] if not TIMING_LINE.match(line))

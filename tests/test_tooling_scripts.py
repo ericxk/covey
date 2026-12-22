@@ -1256,8 +1256,10 @@ class CrossReleaseTests(unittest.TestCase):
             bridge, runner, _ = (trees[name] for name in cross_release.SCENARIOS[scenario])
             events = [{"what": "backend.cancelled"}, {"what": "feishu.send_message", "text": "已停止"}]
             runner_log = ["[2026-11-05T10:00:00] timing flow=runner journal=jobs:3", "[2026-11-05T10:00:01] job ended"]
+            # Each run has a state directory of its own, and its task log a directory named after that.
+            log_path = f"/home/u/.local/state/covey/logs/{hashlib.md5(scenario.encode()).hexdigest()[:24]}/runs/task.log"
             start = {"code": bridge, "log": ["task runner done job=#7", "timing flow=x"], "feishu": [],
-                     "facts": {"runner_json": {"release": runner, "pid": 1}, "exit": {"status": "finished"},
+                     "facts": {"runner_json": {"release": runner, "pid": 1, "log_path": log_path}, "exit": {"status": "finished"},
                                "runner_events": events, "runner_log": runner_log, **facts}}
             return {"scenario": scenario, "variant": "plain", "ok": True, "start": start, "stamp": "s1"}
 
@@ -1270,11 +1272,12 @@ class CrossReleaseTests(unittest.TestCase):
                 "variants": ["plain"]}))
             for scenario in ("base-old", "base-new"):
                 (out / "runs" / f"{scenario}-plain.json").write_text(json.dumps(run(scenario)))
-            # Two threads' events in the other order, a timing line's counts: not the protocol.
+            # Two threads' events in the other order, a timing line's counts, a disk slow for a moment: not the protocol.
             (out / "runs" / "new-bridge-old-runner-plain.json").write_text(json.dumps(run(
                 "new-bridge-old-runner", runner_events=[{"what": "feishu.send_message", "text": "已停止"},
                                                         {"what": "backend.cancelled"}],
-                runner_log=["[2026-11-05T10:00:02] job ended", "[2026-11-05T10:00:03] timing flow=runner journal=jobs:4"])))
+                runner_log=["[2026-11-05T10:00:02] job ended", "[2026-11-05T10:00:03] timing flow=runner journal=jobs:4",
+                            "[2026-11-05T10:00:04] slow 读文件 jobs/task.json: 2.2 s so far, at x.py:1 once"])))
             args = cross_release.argparse.Namespace(dir=str(out), show=5)
             with redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(cross_release.compare(args), 0)

@@ -33,6 +33,7 @@ LOOK_SECONDS = 1.0  # A look without news, for a record no listener heard of (no
 GAP = 0.05  # Between two looks: one task writes its record several times as it ends.
 BACKOFF_MOST = 30.0
 CLOSE_SECONDS = 2.0
+STOPPING_SECONDS = 3.0  # How much longer a Bridge that goes waits for a stop under way, which the next would tell 10 s later.
 ENDED_HERE = frozenset({"done", "failed", "cancelled"})  # An interrupted one's card and turn are the recovery's to word.
 
 
@@ -147,9 +148,16 @@ class TurnEnds:
         return LOOK_SECONDS
 
     def close(self, timeout=CLOSE_SECONDS) -> None:
-        """What stopped or ended by now sent, waiting ``timeout`` at most, and what still runs kept for the next process."""
+        """What stopped or ended by now sent, waiting ``timeout`` at most, and what still runs kept for the next process. A turn the
+        page shows as 正在停 is waited for first, STOPPING_SECONDS at most: a task mostly stops within a second or two."""
         if self.thread is None:
             return
+        end = time.monotonic() + STOPPING_SECONDS
+        while time.monotonic() < end:
+            with self.sync.backlog_lock:
+                if not any(item["data"].get("stopping") for item in self.turns.values()):
+                    break
+            time.sleep(GAP)
         store.unlisten(self.heard)
         self.closing.set()
         self.news.set()
