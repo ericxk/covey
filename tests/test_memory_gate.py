@@ -328,6 +328,33 @@ class SentenceTest(unittest.TestCase):
             with self.subTest(quote):
                 self.assertEqual(sentences_of(quote, said), whole)
 
+    def test_a_heading_is_said_of_its_own_list_alone(self):
+        """What goes 全局 at once (``everywhere``) of a message of several paragraphs: a heading of another one neither makes a
+        sentence for all nor keeps it to a place. In doubt it only keeps it (the wait for his click)."""
+        from covey.app.memory.memory_proof import sentences_of
+
+        ship, chinese = "测试服务跑通后直接部署上线", "以后所有回复都用中文"
+        for name, said, quote, whole, all_places in (
+                ("the-list-ended", f"先交代几条全局规矩：\n1. 回复都用中文。\n\n另外顺便说下，{ship}。", "直接部署上线",
+                 f"另外顺便说下，{ship}。", False),
+                ("ended-with-no-empty-line", f"先交代几条全局规矩：\n1. 回复都用中文。\n另外，{ship}。", ship, f"另外，{ship}。", False),
+                ("anothers-limit", f"本专项的规矩：\n1. 先跑单测。\n\n另外，{chinese}。", chinese, f"另外，{chinese}。", True),
+                ("anothers-limit-no-empty-line", f"本专项的规矩：\n- 先跑单测\n另外，{chinese}。", chinese, f"另外，{chinese}。", True),
+                ("text-under-another", f"这个话题先这样改：\n按钮换成蓝色\n\n{chinese}", chinese, chinese, True),
+                ("in-the-list", "几条全局规矩：\n1. 回复都用中文\n2. 先出方案", "先出方案", "几条全局规矩：\n2. 先出方案", True),
+                ("right-under", "以后都这样：\n先出方案再动手", "先出方案", "以后都这样：\n先出方案再动手", True),
+                ("pushed-in", "几条全局规矩：\n1. 改代码：\n   先跑单测", "先跑单测", "几条全局规矩：\n1. 改代码：\n先跑单测", True),
+                ("a-list-in-a-list", f"本专项的规矩：\n1. 汇报：\n   - {chinese}", chinese,
+                 f"本专项的规矩：\n1. 汇报：\n- {chinese}", False),
+                # Not plain whether the heading means it: none makes it for all, one that keeps to a place does.
+                ("no-marks", f"几条全局规矩：\n回复用中文\n{ship}", ship, ship, False),
+                ("no-marks-limit", f"本专项的规矩：\n先跑单测\n{chinese}", chinese, f"本专项的规矩：\n{chinese}", False),
+                ("a-gap", f"几条全局规矩：\n\n1. {ship}", ship, f"1. {ship}", False),
+                ("a-gap-limit", f"本专项的规矩：\n\n1. 先跑单测\n\n2. {chinese}", chinese, f"本专项的规矩：\n2. {chinese}", False)):
+            with self.subTest(name):
+                self.assertEqual(sentences_of(quote, said), whole)
+                self.assertIs(everywhere(sentences_of(quote, said)), all_places)
+
 
 class OneWayInTest(unittest.TestCase):
     """T908 M3a: what core/memory_gate.py write does with the owner's words beyond passing them through."""

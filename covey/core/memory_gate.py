@@ -262,13 +262,23 @@ def env_row(text, *, kind="note", title="", source="collect", why="", from_code=
             "flags": list(flags)}
 
 
+def _plain(line) -> str:
+    """``line`` with the words that look like a place or a time and are none made plain (所有专项, 从今天起)."""
+    return _ANY_PLACE.sub("所有", _SINCE.sub("", str(line)))
+
+
+def kept_to(line) -> bool:
+    """Whether ``line`` keeps what it says to a place or a time, or says it is not for all."""
+    return bool(_ONLY.search(_plain(line)) or _NOT_EVERY.search(_plain(line)))
+
+
 def everywhere(said) -> bool:
     """Whether ``said``, the whole sentences of the owner's (a line each: ``Proven.said``, never the stretch a model quoted, which
     may leave the 本专项 out), plainly says the rule is for every topic: one of them says so (``_EVERY``; not as a question, nor
     of what is to be done to things now, 把失败的一律重跑) and none keeps it to a place or a time or says it is not for all."""
-    lines = [_ANY_PLACE.sub("所有", _SINCE.sub("", line)) for line in str(said or "").split("\n")]
-    if any(_ONLY.search(line) or _NOT_EVERY.search(line) for line in lines):
+    if any(map(kept_to, str(said or "").split("\n"))):
         return False
+    lines = [_plain(line) for line in str(said or "").split("\n")]
     return any(not re.search(r"[把将][^，,]*$", line[:found.start()])
                for line in lines if not _ASKS.search(line) for found in _EVERY.finditer(line))
 

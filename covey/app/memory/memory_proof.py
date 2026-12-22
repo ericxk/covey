@@ -18,10 +18,12 @@ import re
 from covey.core import spoken, turn_source
 from covey.core.attachments import message_words
 from covey.core.jobs import job_field, job_path, read_job_record
-from covey.core.memory_gate import Proof, Proven
+from covey.core.memory_gate import Proof, Proven, kept_to
 from covey.core.message_ref import EDIT_HEAD
 
 _SENTENCE = re.compile(r"[^。！？!?；;\n]*(?:[。！？!?；;]+|\n|$)")
+# A line of a list: its mark (1. - （2） 一、 ①), or pushed in under the one above.
+_LISTED = re.compile(r"\s+\S|[-*+]\s|[•·①-⑳]|[（(]?\d{1,2}[.、)）](?!\d)|[一二三四五六七八九十]+、")
 # What a text with other people's words in it says of them: a merged forward's whole (feishu/forward.py; the short form
 # 「[合并转发 3 条]」 has none), and a group's messages taken as one (app/app.py).
 _OTHERS_TOO = re.compile(r"合并转发消息，共 \d+ 条记录|收到一条合并转发消息|同话题串连续消息（合并判定）")
@@ -48,22 +50,42 @@ def said_in(quote, said) -> bool:
     return bool(quote) and quote in _squash(said)
 
 
+def _headed(lines, head):
+    """The lines of ``lines`` that the one at ``head``, which ends in a colon, may be said of too, each with whether it plainly
+    is: the line right under it, or those of the list right under it, each one marked. An ordinary line after the list ends
+    it. Not plain: past an empty line, or in a list with no marks."""
+    count, first, listed, unbroken = 0, False, True, True
+    for number in range(head + 1, len(lines)):
+        if not lines[number].strip():
+            unbroken = False
+            continue
+        marked, count = bool(_LISTED.match(lines[number])), count + 1
+        first, listed = marked if count == 1 else first, listed and marked
+        if not (listed or count == 1) and (first or not unbroken):
+            return
+        yield number, unbroken and (listed or count == 1)
+
+
 def sentences_of(quote, text) -> str:
     """The whole sentences of ``text`` the ``quote`` is in, everywhere it is, a line each; '' when it is in none. A line that
-    heads a list ("本专项的规矩：") comes with the lines under it: what it says of them is said of each."""
+    heads a list ("本专项的规矩：") comes with the lines of it (``_headed``): what it says of them is said of each. Where it is not
+    plain that it means them, it comes only when it keeps them to a place: in doubt a rule is not 全局, and waits for his click."""
     wanted, whole = _squash(quote), _squash(text)
     if not wanted:
         return ""
-    spans, at = [], 0  # Of each sentence: where it is in ``whole``.
-    for piece in filter(str.strip, _SENTENCE.findall(str(text))):
-        spans.append((at, at + len(_squash(piece)), piece.strip()))
-        at = spans[-1][1]
+    lines, spans, at = str(text).split("\n"), [], 0  # Of each sentence: where it is in ``whole``, its line, its words.
+    for number, line in enumerate(lines):
+        for piece in filter(str.strip, _SENTENCE.findall(line)):
+            spans.append((at, at + len(_squash(piece)), number, piece.strip()))
+            at = spans[-1][1]
     taken, start = set(), whole.find(wanted)
     while start >= 0:
-        taken |= {index for index, (first, last, _) in enumerate(spans) if first < start + len(wanted) and start < last}
+        taken |= {index for index, (first, last, *_) in enumerate(spans) if first < start + len(wanted) and start < last}
         start = whole.find(wanted, start + 1)
-    heads = {max(above) for index in taken if (above := [i for i in range(index) if spans[i][2].endswith(("：", ":"))])}
-    return "\n".join(spans[index][2] for index in sorted(taken | heads))
+    under = {spans[index][2] for index in taken}
+    heads = {index for index, (_, _, number, piece) in enumerate(spans) if piece.endswith(("：", ":"))
+             and any(line in under and (plain or kept_to(piece)) for line, plain in _headed(lines, number))}
+    return "\n".join(spans[index][3] for index in sorted(taken | heads))
 
 
 def old_words(job, state_dir=None) -> str:
