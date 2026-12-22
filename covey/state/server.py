@@ -522,6 +522,12 @@ class Service:
         next_epoch = int(current.get("mode_epoch", 0)) + (1 if next_mode != current.get("mode") else 0)
         if "flip_hold" in args:
             raw_hold = args["flip_hold"]
+            # It stays in mode.json: a hold whose end place.flip_hold_active cannot compare would never end, or fail each
+            # request that looks at it.
+            ends = raw_hold.get("expires_at") if isinstance(raw_hold, dict) else None
+            if not (raw_hold is None or isinstance(raw_hold, (bool, dict))) or not (
+                    ends is None or (type(ends) in (int, float) and -ops.INT64 <= ends < ops.INT64)):
+                raise RpcError("bad_request", "mode.flip flip_hold is true, false or an object whose expires_at is a time")
             next_hold = False if (raw_hold is False or raw_hold is None) else raw_hold
         else:
             next_hold = False if target_mode is not None else current.get("flip_hold", False)
@@ -550,6 +556,25 @@ class Service:
             raise RpcError("bad_request", f"invalid sequence field: {field!r}")
         return self.database.reserve_card_seq(channel_id, card_id, field)
 
+    def _backup_dest(self, args: dict) -> Path:
+        """``backup.create``'s ``dest``: the absolute path of a file that is not one of the service's own. A relative path
+        would be taken from the service's working directory, which no client knows; and a backup moved over the running
+        database leaves the service writing to a file no longer there, its later writes gone at the next start."""
+        raw = args.get("dest")
+        try:
+            usable = isinstance(raw, str) and raw != "" and b"\0" not in os.fsencode(raw)
+        except UnicodeEncodeError:
+            usable = False
+        if not usable:
+            raise RpcError("bad_request", "backup.create requires dest path")
+        dest = Path(raw)  # os.path below, not Path.is_dir: that raises for a name too long or a folder not to be read.
+        if not dest.is_absolute() or dest.name in ("", "..") or (os.path.isdir(dest) and not os.path.islink(dest)):
+            raise RpcError("bad_request", f"backup.create dest must be the absolute path of a file: {raw}")
+        folder = Path(os.path.realpath(dest.parent))
+        if any(folder.is_relative_to(os.path.realpath(own)) for own in (self.folder, self.local_dir)):
+            raise RpcError("bad_request", f"backup.create dest is among the service's own files: {raw}")
+        return dest
+
     def _backup_failed(self, dest: Path, exc: BaseException) -> RpcError:
         self.log(f"backup.create to {dest} failed: {exc}")
         return RpcError("busy" if db.kind_of(exc) == "full" else "internal", f"backup.create failed: {exc}")
@@ -569,25 +594,21 @@ class Service:
 
     def op_backup_create(self, args: dict) -> dict:
         """backup.create in one go on the calling thread; a client's request goes through ``backup_create``."""
-        dest = args.get("dest")
-        if not isinstance(dest, str) or not dest:
-            raise RpcError("bad_request", "backup.create requires dest path")
-        tmp = db.backup_temp(Path(dest))
-        return self._backup_seal(self._backup_copy(tmp, Path(dest)), tmp, Path(dest))
+        dest = self._backup_dest(args)
+        tmp = db.backup_temp(dest)
+        return self._backup_seal(self._backup_copy(tmp, dest), tmp, dest)
 
     def backup_create(self, args: dict) -> tuple[dict | None, tuple | None]:
         """backup.create from a client: only the copy waits on the database thread. Checking, hashing and moving the
         copy into place take seconds for a big database: they run on this connection's thread, so the requests of the
         other clients are not queued behind them."""
-        dest = args.get("dest")
-        if not isinstance(dest, str) or not dest:
-            return None, ("bad_request", "backup.create requires dest path")
-        tmp = db.backup_temp(Path(dest))
-        copied, error = self.on_database("backup.create", lambda: self._backup_copy(tmp, Path(dest)))
-        if error is not None:
-            return None, error
         try:
-            return self._backup_seal(copied, tmp, Path(dest)), None
+            dest = self._backup_dest(args)
+            tmp = db.backup_temp(dest)
+            copied, error = self.on_database("backup.create", lambda: self._backup_copy(tmp, dest))
+            if error is not None:
+                return None, error
+            return self._backup_seal(copied, tmp, dest), None
         except RpcError as exc:
             return None, (exc.code, exc.message)
 

@@ -30,7 +30,7 @@ from support import REPO
 from support.processes import leftover_check
 from support.state_service import end_group, local_home, local_temp_root
 
-from covey.state import cli, client, db, lease, place, recover, schema, server, version, wal_ship, wire
+from covey.state import cli, client, db, lease, ops, place, recover, schema, server, version, wal_ship, wire
 
 setUpModule, tearDownModule = leftover_check(timeout=5)
 
@@ -2277,6 +2277,142 @@ class TieredChaosTest(unittest.TestCase):
         self.assertFalse((lease.epoch_dir(place.epochs_dir(state_b), ep_b) / "manifest.json").exists())
 
 
+class BadArgumentsTest(unittest.TestCase):
+    """An argument the service cannot take is answered bad_request, on a connection that goes on; nothing of it is kept to
+    fail the requests after it."""
+
+    def setUp(self):
+        self.folder, self.service, _ = ChangesWatchAndDetailTest._start_local_service(self)
+        self.sock = client.connect(self.service.socket, 5.0)
+        self.addCleanup(self.sock.close)
+        client.introduce(self.sock, "bridge", "", 5.0)
+        self.asked = 0
+
+    def answer(self, op: str, args: dict) -> client.Answer:
+        self.asked += 1
+        return client.exchange(self.sock, self.asked, op, args, 5.0)
+
+    def ask(self, op: str, args: dict) -> dict:
+        answer = self.answer(op, args)
+        self.assertTrue(answer.ok, f"{op}: {answer.code} {answer.message}")
+        return answer.result
+
+    def refused(self, op: str, args: dict, what: str = "") -> None:
+        """``op`` is a bad request, and the same connection's next one is served."""
+        with self.subTest(op=op, what=what or place.clip(repr(args), 80)):
+            try:
+                answer = self.answer(op, args)
+            except client.Unreachable as exc:
+                self.sock = client.connect(self.service.socket, 5.0)  # For the cases after this one.
+                self.addCleanup(self.sock.close)
+                client.introduce(self.sock, "bridge", "", 5.0)
+                self.fail(f"the connection ended: {exc}")
+            self.assertFalse(answer.ok, f"taken: {place.clip(str(answer.result), 200)}")
+            self.assertEqual(answer.code, "bad_request", answer.message)
+            self.assertEqual(self.ask("meta.get", {"keys": ["schema_version"]}),
+                             {"entries": {"schema_version": str(version.SCHEMA_VERSION)}})
+
+    def test_a_batch_step_whose_op_is_no_name(self):
+        for op in (["upsert"], {"op": "upsert"}, None, 1):
+            self.refused("tx.batch", {"ops": [{"op": op, "args": {}}]})
+        self.assertEqual(self.ask("tx.batch", {"ops": [{"op": "meta_put", "args": {"entries": {"a": "1"}}}]})["seq"], 0)
+
+    def test_next_seq_of_a_key_that_is_no_name(self):
+        for key in (["next_job_id"], {"next_job_id": 1}, None):
+            self.refused("meta.next_seq", {"key": key})
+        self.assertEqual(self.ask("meta.next_seq", {"key": "next_job_id"})["value"], 1, "no number was handed out")
+
+    def test_raise_seq_of_a_key_that_is_no_name(self):
+        for key in (["next_job_id"], {"next_job_id": 1}, None):
+            self.refused("meta.raise_seq", {"key": key, "at_least": 9})
+        self.assertEqual(self.ask("meta.raise_seq", {"key": "next_job_id", "at_least": 9})["next"], 9)
+
+    def test_a_ledger_row_whose_scope_is_no_name(self):
+        for scope in (["web_op"], {"web_op": 1}, None):
+            self.refused("client_op.put", {"scope": scope, "op_id": "o", "result_json": "{}"})
+        self.assertEqual(self.ask("client_op.put", {"scope": "web_op", "op_id": "o", "result_json": "{}"}),
+                         {"scope": "web_op", "op_id": "o"})
+
+    def test_a_revision_the_writes_after_it_would_run_past(self):
+        def row(key: str, **more) -> dict:
+            return {"table": "kv_settings",
+                    "row": {"namespace": "n", "key": key, "value_json": "{}", "schema_version": 1, **more}}
+
+        # INT64 - 1 is storable: it was kept, and every later write of the row failed on its revision.
+        for revision in (ops.INT64 - 1, ops.INT64 - 2, ops.SEQ_LIMIT, float(ops.SEQ_LIMIT)):
+            self.refused("table.upsert", row("k", revision=revision))
+        self.assertEqual(self.ask("kv.put", {"namespace": "n", "key": "k", "value": 1})["revision"], 1)
+        self.assertEqual(self.ask("table.upsert", row("high", revision=ops.SEQ_LIMIT - 1))["revision"], ops.SEQ_LIMIT - 1)
+        self.assertEqual(self.ask("table.upsert", row("high"))["revision"], ops.SEQ_LIMIT, "a row at the top still takes writes")
+
+    def test_more_values_than_one_statement_binds(self):
+        many = ["x"] * (ops.PARAMS_MAX + 1)
+        where = {"job_key": {"in": many}}
+        self.refused("table.count", {"table": "turns", "where": where}, "in")
+        self.refused("table.list", {"table": "turns", "where": where}, "in")
+        self.refused("table.delete", {"table": "turns", "where": where}, "in")
+        half = many[:len(many) // 2 + 1]
+        self.refused("table.count", {"table": "turns", "where": {"job_key": {"in": half}, "topic_id": {"in": half}}}, "two in")
+        self.refused("meta.get", {"keys": many}, "keys")
+        self.refused("client_op.delete", {"scope": "s", "op_ids": many}, "op_ids")
+        most = self.ask("table.list", {"table": "turns", "where": {"job_key": {"in": many[1:]}}})
+        self.assertEqual(most, {"rows": [], "more": False, "next_offset": 0})
+
+    def test_a_row_without_its_key(self):
+        # SQLite keeps a NULL in a TEXT PRIMARY KEY, and another beside it.
+        self.refused("table.upsert", {"table": "memory_codes", "row": {"short_code": None, "ref": "a"}})
+        self.refused("table.upsert", {"table": "memory_aliases", "row": {"old_ref": None, "ref": "a"}})
+        self.refused("tx.batch", {"ops": [{"op": "upsert", "args": {"table": "memory_codes",
+                                                                   "row": {"short_code": None, "ref": "a"}}}]})
+        self.assertEqual(self.ask("table.count", {"table": "memory_codes"})["count"], 0)
+        self.assertEqual(self.ask("table.upsert", {"table": "memory_codes", "row": {"short_code": "c", "ref": "a"}})["table"],
+                         "memory_codes")
+
+    def test_a_backup_to_no_file_of_its_own(self):
+        root = self.folder.parent
+        elsewhere = root / "link"
+        elsewhere.symlink_to(self.folder)
+        live = self.service.database.path
+        before = os.stat(live).st_ino
+        for dest in ("/", ".", "..", str(root / ".."), "a\0b", str(root / "a\0b"), "backup.sqlite", str(root), None, 1, [str(root / "b")],
+                     str(live), f"{live}-wal", str(self.folder / place.MODE), str(elsewhere / live.name),
+                     str(place.epochs_dir(root) / "b.sqlite")):
+            self.refused("backup.create", {"dest": dest})
+        self.assertEqual(os.stat(live).st_ino, before, "the service still writes to the file at its path")
+        dest = root / "backups" / "state.sqlite"
+        self.assertEqual(self.ask("backup.create", {"dest": str(dest)})["path"], str(dest))
+        self.assertTrue(wal_ship.verify_sqlite_integrity(dest))
+
+    def test_a_backup_dest_no_disk_can_name(self):
+        """A lone surrogate, which only an escaped frame carries (this client's own frames cannot)."""
+        self.asked += 1
+        body = json.dumps({"id": self.asked, "op": "backup.create", "args": {"dest": "/x/\ud800"}}).encode()
+        self.sock.sendall(wire.HEADER.pack(len(body)) + body)
+        self.assertEqual(wire.receive(self.sock)["error"]["code"], "bad_request")
+        # A name too long is the disk's to refuse; the connection goes on.
+        self.assertEqual(self.answer("backup.create", {"dest": "/" + "d" * 300}).code, "internal")
+        self.assertEqual(self.ask("meta.get", {"keys": []}), {"entries": {}})
+
+    def test_a_flip_hold_that_would_never_end(self):
+        for hold in ({"expires_at": 10**400}, {"expires_at": float("nan")}, {"expires_at": float("inf")},
+                     {"expires_at": "soon"}, {"expires_at": True}, "yes", 5, [1]):
+            self.refused("mode.flip", {"to": "file", "flip_hold": hold})
+        self.assertFalse(place.flip_hold_active(place.load(self.folder / place.MODE)))
+        for hold in (True, {"by": "test"}, {"expires_at": None}, {"expires_at": time.time() + 60}):
+            self.assertEqual(self.ask("mode.flip", {"to": "file", "flip_hold": hold})["mode_doc"]["flip_hold"], hold)
+            self.assertTrue(place.flip_hold_active(place.load(self.folder / place.MODE)))
+        self.assertFalse(self.ask("mode.flip", {"to": "file", "flip_hold": None})["mode_doc"]["flip_hold"])
+
+    def test_a_card_sequence_the_next_number_would_run_past(self):
+        card = {"channel_id": "feishu", "card_id": "c"}
+        for field in ("seq", "config_seq"):
+            self.refused("table.upsert", {"table": "card_sequences", "row": {**card, field: ops.INT64 - 1}})
+        self.assertEqual(self.ask("channel.reserve_card_seq", card)["seq"], 1)
+        now = int(time.time())  # Where a card's numbers start (core/card_sequence.py).
+        self.ask("table.upsert", {"table": "card_sequences", "row": {**card, "seq": now, "config_seq": now}})
+        self.assertEqual(self.ask("channel.reserve_card_seq", card)["seq"], now + 1)
+
+
 class ChangesWatchAndDetailTest(unittest.TestCase):
     """Protocol v3 handshake, structured error.detail, changes.watch dispatch, WATCHERS_MAX=16 and shutdown wakeups."""
 
@@ -2314,7 +2450,7 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
         return folder, svc, thread
 
     def test_protocol_versions_and_v3_handshake_compatibility(self):
-        self.assertEqual(version.SERVICE_VERSION, 5)
+        self.assertEqual(version.SERVICE_VERSION, 6)
         self.assertEqual(version.PROTO_MIN, 1)
         self.assertEqual(version.PROTO_MAX, 3)
         self.assertEqual(version.SCHEMA_VERSION, 3)
@@ -2324,7 +2460,7 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
 
         _, svc, _ = self._start_local_service()
         info = client.ping(svc.socket)
-        self.assertEqual((info["service_version"], info["proto_min"], info["proto_max"]), (5, 1, 3))
+        self.assertEqual((info["service_version"], info["proto_min"], info["proto_max"]), (6, 1, 3))
 
         with client.connect(svc.socket, 5.0) as sock:
             default_hello = client.introduce(sock, "bridge", "", 5.0)

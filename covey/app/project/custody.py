@@ -25,7 +25,7 @@ from covey.core import (board_read, desk_state, memory_words, projects, state_ad
 from covey.core.checkpoint import read_checkpoint
 from covey.core.file_lock import file_lock, runtime_locks_enabled
 from covey.core.jobs import find_job_record, topic_job_records
-from covey.core.locks import resource_lock
+from covey.core.locks import make_lock_folder, resource_lock
 from covey.core.store import directory_store, update_question
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ def switch_lock(state_dir, topic_id: str):
             if state_adapter.is_db_mode(state_dir):  # The topic is rows, its folder not made: the host's lock folder.
                 name = hashlib.sha256(key.encode()).hexdigest()[:16]
                 lock = state_adapter.host_lock_dir(state_dir) / f"custody-{name}.lock"
-            lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            make_lock_folder(lock.parent)
         with file_lock(lock):
             held.add(key)
             try:

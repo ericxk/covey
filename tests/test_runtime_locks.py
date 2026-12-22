@@ -1,4 +1,5 @@
 """Local runtime locks protect cloud records without locking their filesystem."""
+import contextlib
 import errno
 import fcntl
 import hashlib
@@ -6,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -15,7 +18,9 @@ import unittest
 from unittest import mock
 
 from support import REPO
+from covey.app.project import custody
 from covey.core import locks, logs, session_state
+from covey.state import place
 
 
 # How long a fresh interpreter may take to import from the checkout and finish. Only a wait until: on NFS an
@@ -36,6 +41,58 @@ try:
 except BlockingIOError:
     print("busy", flush=True)
 """
+
+
+class LockFolderTest(unittest.TestCase):
+    """The folders of lock files without COVEY_LOCK_ROOT, under the usual umask."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.state = Path(temporary.name).resolve() / "state"
+        self.state.mkdir()
+        for patch in (mock.patch.object(place, "PRIVATE", temporary.name + "/covey-state-{uid}"),
+                      mock.patch.dict(os.environ)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        for name in ("COVEY_LOCK_ROOT", "LARK_BRIDGE_LOCK_ROOT"):
+            os.environ.pop(name, None)
+        self.addCleanup(os.umask, os.umask(0o022))
+        self.host = place.lock_dir(None)
+
+    def mode(self, path):
+        return stat.S_IMODE(path.stat().st_mode)
+
+    def test_the_service_starts_in_a_lock_directory_a_lock_made_first(self):
+        found = mock.patch.object(locks.state_router, "find_db_state_root", return_value=(self.state, "jobs/task-1.json"))
+        db_mode = mock.patch.object(custody.state_adapter, "is_db_mode", return_value=True)
+        cases = {
+            "host_lock": (contextlib.nullcontext(), lambda: locks.host_lock(self.state, "repos.json")),
+            "record": (found, lambda: locks.resource_lock("record", self.state / "jobs" / "task-1.json")),
+            "custody": (db_mode, lambda: custody.switch_lock(self.state, "f6" * 16)),
+        }
+        for name, (patch, lock) in cases.items():
+            with self.subTest(name), patch:
+                with lock():
+                    self.assertTrue(list(self.host.rglob("*.lock")), "the lock file is in the lock directory")
+                    self.assertEqual(place.private(self.host), self.host)  # What the service asks as it starts.
+                    self.assertEqual({self.mode(each) for each in self.host.rglob("*") if each.is_dir()}, {0o700})
+            shutil.rmtree(self.host)
+
+    def test_a_lock_directory_already_there_keeps_its_mode(self):
+        self.host.mkdir()
+        with locks.host_lock(self.state, "repos.json"):
+            pass
+        self.assertEqual(self.mode(self.host), 0o755)
+        with self.assertRaisesRegex(ValueError, "mode 0700"):
+            place.private(self.host)
+
+    def test_a_files_lock_folder_is_made_as_before(self):
+        record = self.state / "questions" / "q.json"
+        with locks.shared_file_lock(record):
+            pass
+        self.assertEqual((self.mode(record.parent), self.mode(record.parent / ".locks")), (0o755, 0o700))
+        self.assertFalse(self.host.exists())
 
 
 class RuntimeLockTests(unittest.TestCase):

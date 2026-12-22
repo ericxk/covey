@@ -26,8 +26,13 @@ LEDGER_SCOPES = frozenset({"web_op"})
 RESULT_BUDGET = wire.MAX_FRAME - 64 * 1024
 # SQLite keeps signed 64-bit integers: a larger one fails while binding, as an internal error instead of a bad request.
 INT64 = 2**63
-# The counters stay where a JSON reader keeps them exact (the web page's numbers are doubles).
+# The counters stay where a JSON reader keeps them exact (the web page's numbers are doubles). A row's revision and a
+# card's sequence start under it too: each later write adds one, and one that started near INT64 would run past it, so
+# that every write of that row failed from then on.
 SEQ_LIMIT = 2**53
+# Values one statement binds. SQLite takes 32766 as it comes and some builds more: under both, a list too long is refused
+# alike on every host.
+PARAMS_MAX = 32_000
 
 
 class OpError(Exception):
@@ -267,6 +272,11 @@ def _storable(value) -> bool:
             or (isinstance(value, float) and math.isfinite(value)))
 
 
+def _check_param_count(params: list, what: str) -> None:
+    if len(params) > PARAMS_MAX:
+        raise OpError("bad_request", f"{what} takes at most {PARAMS_MAX} values at once (got {len(params)})")
+
+
 def _build_where(spec: TableSpec, where: dict | None) -> tuple[str, list]:
     if not where:
         return "", []
@@ -311,6 +321,7 @@ def _build_where(spec: TableSpec, where: dict | None) -> tuple[str, list]:
         params.append(cond)
     if not all(_storable(value) for value in params):
         raise OpError("bad_request", f"filter values on {spec.name} take text or a number the database keeps")
+    _check_param_count(params, f"a filter on {spec.name}")
     return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
 
@@ -427,6 +438,8 @@ def _raise_card_seq_in_tx(conn: sqlite3.Connection, card_seq: dict, now: float) 
         return
     seq = _int_arg(card_seq, "seq")
     cfg = _int_arg(card_seq, "config_seq")
+    if max(seq, cfg) >= SEQ_LIMIT:
+        raise OpError("bad_request", f"a card's seq and config_seq must be under {SEQ_LIMIT}")
     if seq <= 0 and cfg <= 0:
         return
     conn.execute(
@@ -456,7 +469,8 @@ def _upsert_row_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     unknown = [col for col in row if col not in allowed]
     if unknown:
         raise OpError("bad_request", f"unknown columns on {spec.name}: {unknown}")
-    missing_pk = [col for col in spec.pk if col not in row]
+    # NULL is no key: SQLite takes it in a TEXT PRIMARY KEY, any number of times, and no key finds those rows again.
+    missing_pk = [col for col in spec.pk if row.get(col) is None]
     if missing_pk:
         raise OpError("bad_request", f"table.upsert on {spec.name} missing pk columns: {missing_pk}")
     if spec.name == "meta" and str(row["k"]) in SYSTEM_META_KEYS | SEQ_META_KEYS:
@@ -520,6 +534,8 @@ def _upsert_row_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     if spec.has_revision:
         if existing_rev is None:
             next_rev = max(1, int(row.get("revision") or 1))
+            if next_rev >= SEQ_LIMIT:
+                raise OpError("bad_request", f"a new row's revision on {spec.name} must be under {SEQ_LIMIT}")
         elif preserve_revision:
             next_rev = existing_rev
         else:
@@ -724,7 +740,7 @@ def _channel_upsert_in_tx(database: db.Database, args: dict) -> tuple[dict, int]
 
 def _meta_next_seq_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     key = args.get("key")
-    if key not in SEQ_META_KEYS:
+    if not isinstance(key, str) or key not in SEQ_META_KEYS:
         raise OpError("bad_request", f"meta.next_seq only supports {sorted(SEQ_META_KEYS)}, got {key!r}")
     raw_min = args.get("min_next", 1)
     if not isinstance(raw_min, int) or isinstance(raw_min, bool) or not 1 <= raw_min < SEQ_LIMIT:
@@ -744,7 +760,7 @@ def _meta_next_seq_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
 def _meta_raise_seq_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     """Lift a counter's next value to at least ``at_least``; never lowers it (a restored or imported counter file)."""
     key = args.get("key")
-    if key not in SEQ_META_KEYS:
+    if not isinstance(key, str) or key not in SEQ_META_KEYS:
         raise OpError("bad_request", f"meta.raise_seq only supports {sorted(SEQ_META_KEYS)}, got {key!r}")
     at_least = args.get("at_least")
     if not isinstance(at_least, int) or isinstance(at_least, bool) or not 1 <= at_least < SEQ_LIMIT:
@@ -916,7 +932,7 @@ def _client_op_put_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     """Write one ledger row (``LEDGER_SCOPES``: the web inbox), which has no claim lifecycle to keep."""
     scope = args.get("scope")
     op_id = args.get("op_id")
-    if scope not in LEDGER_SCOPES:
+    if not isinstance(scope, str) or scope not in LEDGER_SCOPES:
         raise OpError("bad_request", f"client_op.put only writes ledger scopes {sorted(LEDGER_SCOPES)}, got {scope!r}")
     if not isinstance(op_id, str) or not op_id:
         raise OpError("bad_request", "client_op.put requires non-empty op_id")
@@ -948,6 +964,7 @@ def _client_op_delete_in_tx(database: db.Database, args: dict) -> tuple[dict, in
     if op_ids is not None:
         if not isinstance(op_ids, list) or not op_ids or not all(isinstance(each, str) and each for each in op_ids):
             raise OpError("bad_request", "client_op.delete op_ids must be a non-empty list of names")
+        _check_param_count(op_ids, "client_op.delete op_ids")
         cur = conn.execute(
             f"DELETE FROM client_ops WHERE scope = ? AND op_id IN ({','.join('?' for _ in op_ids)})", [scope, *op_ids]
         )
@@ -1068,6 +1085,7 @@ def meta_get(database: db.Database, args: dict) -> dict:
         raise OpError("bad_request", "meta.get keys must be a list of strings")
     if not keys:
         return {"entries": {}}
+    _check_param_count(keys, "meta.get keys")
     placeholders = ",".join("?" for _ in keys)
     rows = database.conn.execute(f"SELECT k, v FROM meta WHERE k IN ({placeholders})", keys).fetchall()
     return {"entries": {str(k): str(v) for k, v in rows}}
@@ -1174,7 +1192,7 @@ def tx_batch(database: db.Database, args: dict) -> tuple[dict, int]:
             if not isinstance(item, dict):
                 raise OpError("bad_request", f"tx.batch op[{idx}] must be an object")
             kind = item.get("op")
-            handler = _TX_HANDLERS.get(kind)
+            handler = _TX_HANDLERS.get(kind) if isinstance(kind, str) else None
             if handler is None:
                 raise OpError("bad_request", f"unsupported tx.batch op[{idx}]: {kind!r}")
             step_args = item.get("args")

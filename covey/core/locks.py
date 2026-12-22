@@ -10,6 +10,7 @@ from pathlib import Path
 
 from covey.core import state_adapter, state_codecs, state_router, storage_watch
 from covey.core.file_lock import open_lock, runtime_locks_enabled
+from covey.state import place
 
 _LOG = logging.getLogger(__name__)
 _guard = threading.Lock()
@@ -59,6 +60,18 @@ def holding_shared_file_lock() -> bool:
     return getattr(_shared_tls, "depth", 0) > 0
 
 
+def make_lock_folder(folder):
+    """Make the folder of a lock file without COVEY_LOCK_ROOT, when it is not there; what is there keeps its mode.
+
+    One in the state service's lock directory (``state_adapter.host_lock_dir``) is made level by level, each 0700:
+    ``mkdir(parents=True)`` gives the levels above the last the umask's mode, and the service refuses to start in a lock
+    directory others can read (``place.private``), whoever made it first."""
+    if place.lock_dir(None) in folder.parents:
+        for level in reversed(folder.parents):
+            level.mkdir(mode=0o700, exist_ok=True)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+
 class SharedFileLock:
     """A reentrant thread lock that also holds a lock file, so other processes wait as well.
 
@@ -97,7 +110,7 @@ class SharedFileLock:
             except BaseException:
                 os.close(fd)
                 raise
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        make_lock_folder(self.path.parent)
         while True:
             fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:
