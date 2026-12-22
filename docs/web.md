@@ -644,7 +644,9 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 - 网页先把文件分段传进自己的库：`POST /api/uploads`（`{name, mime, size}`，回 `{id}`）、`POST /api/uploads/:id/parts`（`{n, data}`，每段原始字节不超过 512 KiB；v44 的服务端在 `POST /api/uploads` 的响应里回 `part_bytes`，默认 8mb 时 4 MiB，网页照它切，最后一段可以短，没有 `part_bytes` 或段数对不上照 512 KiB 切，`web/client/src/cv/uploadParts.ts`）、`POST /api/uploads/:id/done`。单个不超过 20 MB，一句最多 9 个，7 天后过期。
 - Covey 执行 `say` 时经开放接口取回：`GET /sync/upload?id=<id>`（`{id, name, mime, size, parts, done}`，没有、过期、没传完是 404）、`GET /sync/upload/part?id=<id>&n=<n>`（`{n, data}`）。存进话题的 `incoming_media/`（文件名 `web-<id 前 16 位>-<净化过的原名>`），按飞书附件的格式列在话说完之后（`app/web/web_files.py`）：图片是“图片 N”并作为图片交给模型，其余是“文件 N（原名）”。
-- 有一个取不到（过期、没传完、比说的大、超过 20 MB）整条 `say` 回 failed，写明哪个、为什么，不发半截。
+- 几个附件一起取：同时最多 3 个请求（`FETCH_WORKERS`），声明大小合计不超过单个上限（20 MB）的相邻附件算一批，小截图因此并排取，大文件一个接一个；一个附件的最后一段到了就存盘、放掉内存。有一段取不到，还没发出的请求全部作罢，已存的删掉。
+- 有一个取不到（过期、没传完、比说的大、超过 20 MB）整条 `say` 回 failed，写明哪个、为什么，不发半截；这时话题仍归负责人管，扣着的问题卡、交回回执都不动：附件取好、去向定下之后才转给用户、才给专项记回执。
+- 取附件要几秒，取完再看一次话送给谁：网页点名的那一轮这期间结束了，就照“上一轮已结束”另开一轮，不并进后来的轮；另开也过不了提交前校验就回 failed。
 - 这一轮推回网页时，图片照 v19 的 `images` 显示，正文里的附件块是“附件：图片 N 张”。开新话题（`launch`）也能带，见下（v25）。
 
 **`switch`**（v21）：`topic_key`，`payload` 同 `launch` 去掉 `text`（`model`、`effort`、`work_mode`、`workspace`、`run_mode`）。

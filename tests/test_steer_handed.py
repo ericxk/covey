@@ -59,7 +59,9 @@ class HandedRuleTest(unittest.TestCase):
         self.assertNotIn("source", next_turn(text="t", prompt="p", title="", source=None))
 
 
-class HandedSteerTest(TopicFixture, unittest.TestCase):
+class HandedCase(TopicFixture):
+    """A topic's running turn that takes supplements, and words handed to it."""
+
     def setUp(self):
         super().setUp()
         self.backend.declare(steering=True, steer_reads=True)
@@ -99,6 +101,8 @@ class HandedSteerTest(TopicFixture, unittest.TestCase):
     def lines(self):
         return [str(call.args[2]) for call in self.app.messenger.reply.call_args_list]
 
+
+class HandedSteerTest(HandedCase, unittest.TestCase):
     def test_handed_words_its_turn_never_read_become_its_next_turn_with_their_source(self):
         self.assertEqual(self.hand()["status"], "sent")
         self.ended()

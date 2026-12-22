@@ -25,6 +25,7 @@ from covey.app.project import custody, project_lead, project_loop, project_tools
 from covey.app.project import triage as triage_flow
 from covey.core import butler_requests, desk_state, projects, run_dir, topic_gist, triage, turn_source
 from covey.app.questions.native_questions import NativeQuestions
+from covey.app.runtime import job_stage
 from covey.core.jobs import find_job_record, saved_job
 from covey.core.state import write_json
 from covey.core.store import update_question
@@ -800,6 +801,54 @@ class CustodyAndAutoTriageTest(WebCase):
         nq.show(ctx, job, None, self.state / "q-nl.json", {**esc_rec, "triage": {}}, False, False)
         self.assertFalse(held_calls)
         self.assertTrue(pub_calls)
+
+    def test_a_say_whose_file_cannot_be_had_leaves_the_topic_with_its_lead(self):
+        """用户在负责人管着的话题里发一张取不到的图：这句话没发出去，话题、扣着的问题卡、交回回执都照旧，不能话没说成却被永久接管。"""
+        gone = [{"id": "d" * 32, "name": "过期.png", "mime": "image/png", "size": 3}]
+        custody.handback_to_lead(self.state, T_OWN, CHAT, note="接着改", env=self.env, now=T0)
+        self.assertEqual(len(self._handback_wakes()), 1)
+        held = self._write_held_question("tokgone1", T_DEL)
+        before = held.read_text(encoding="utf-8")
+        with mock.patch.object(triage_flow, "owner_took", return_value=[]) as took, mock.patch.object(triage_flow, "owner_spoke"):
+            self.web.op("say", 1, "op-gone-held", T_DEL, text="看这张", files=gone)
+            self.web.op("say", 2, "op-gone-back", T_OWN, text="看这张", files=gone)
+            self.sync.inbox_once()
+        self.assertEqual({(ack["state"], ack["message"]) for ack in self.web.acks}, {("failed", "附件 过期.png 取不到：已过期或没传完")})
+        took.assert_not_called()
+        for topic in (T_DEL, T_OWN):
+            self.assertEqual(desk_state.effective_custody(self.state, topic), desk_state.CUSTODY_DELEGATED)
+        self.assertEqual(held.read_text(encoding="utf-8"), before)
+        self.assertEqual(len(self._handback_wakes()), 1)
+        self.assertEqual([it for it in project_lead.inbox_items(self.state, PID) if it.get("kind") == custody.RECEIPT_TAKEN_OVER], [])
+
+    def test_a_turn_that_ends_while_the_file_comes_is_taken_over_only_with_a_turn_of_the_owners(self):
+        """取附件时目标那一轮结束了：话能另开一轮才转给用户；另开也被拒（模型用不了），就什么都不改、照实说没发出。"""
+        picture = [{"id": "c" * 32, "name": "图.png", "mime": "image/png", "size": 3}]
+        self.web.uploads["c" * 32] = ({"name": "图.png", "mime": "image/png", "size": 3, "done": True}, [b"png"])
+        fetch, refusal = self.sync.ops.fetch, ["这个模型现在不能用"]
+        job = running_job("k-run", 12)
+        job.execution_started = True
+
+        def ends(method, path, body=None):
+            job.answer_finalized = True
+            self.jobs[T_DEL] = []
+            return fetch(method, path, body)
+        self.sync.ops.fetch = ends
+        self.app.steering.steer_stage = job_stage
+        self.app.submission.precheck = lambda *args, **kwargs: refusal[0]
+        for op_id, state, message, whose in (
+                ("op-refused", "failed", "这个模型现在不能用", desk_state.CUSTODY_DELEGATED),
+                ("op-new-turn", "done", "上一轮已结束，已为你开启新一轮", desk_state.CUSTODY_OWNER)):
+            with self.subTest(op_id), mock.patch.object(triage_flow, "owner_spoke"):
+                job.answer_finalized = False
+                self.jobs[T_DEL] = [job]
+                self.web.op("say", len(self.web.outbox) + 1, op_id, T_DEL, text="看图", files=picture, target_job_id="12")
+                self.sync.inbox_once()
+                self.assertEqual((self.web.acks[-1]["state"], self.web.acks[-1]["message"]), (state, message))
+                self.assertEqual(desk_state.effective_custody(self.state, T_DEL), whose)
+            refusal[0] = ""
+        self.assertEqual(self.app.steered, [])
+        self.assertEqual([each[1] for each in self.app.queued], ["web-op-new-turn"])
 
     def test_web_say_with_hidden_held_question_holds_note_instead_of_blind_answering(self):
         tok = "q-held-blind-reg"

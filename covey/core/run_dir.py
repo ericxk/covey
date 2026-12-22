@@ -6,7 +6,8 @@ process identity; a runner writes it itself only when it does not name it) and i
 forwards); the runner writes wake.json (where to signal an inbox write), acks/ (its answers to the
 inbox), requests/ (continuations it asks for), done.json (its job has ended, uploads may remain) and
 exit.json, and the Bridge answers its requests in replies/. Each message is one JSON file named by its
-op id, ``<time_ns>-<hex8>``, read once, oldest first. A job waiting for its turn is kept in
+op id, ``<time_ns>-<hex8>``, read once, oldest first: its reader renames it to ``<op id>.taking`` before it reads it
+(``take``), so of two readers, or a reader and the sender taking it back (``withdraw``), one has it. A job waiting for its turn is kept in
 ``<state>/queued/<job>.json``.
 """
 from __future__ import annotations
@@ -38,6 +39,8 @@ INBOX = "inbox"
 ACKS = "acks"
 REQUESTS = "requests"
 REPLIES = "replies"
+TAKING = ".taking"  # The suffix of a message its reader has claimed (``take``).
+WITHDRAWN = ".withdrawn"  # And of one its sender took back (``withdraw``).
 REPOS = "repos.json"  # A task's ``covey repo use`` requests (core/topic_repos.py); a Bridge that does not know it leaves it.
 # The device channel (core/device_access.py): what the turn's start wrote for ``covey device`` (its limit and its chat's
 # space), and one line per call of it. A Bridge or runner that does not know them leaves them.
@@ -133,6 +136,14 @@ def runner_here(directory: Path, *, patient: bool = True) -> bool:
     info = runner_info(directory) if patient else _read_once(Path(directory) / RUNNER)
     return (names_alive(directory, info) or names_alive(directory, _read_once(Path(directory) / WAKE))
             or run_lock_held(directory))
+
+
+def runner_gone(directory: Path) -> bool:
+    """The task runner ``directory`` names has ended: runner.json, else wake.json, names one, and runner_here says none
+    holds the directory now. False when neither names one: nothing says there was a runner to end, and a wrong yes refuses
+    words a runner would have taken."""
+    info = runner_info(directory) or _read_once(Path(directory) / WAKE)
+    return bool(info) and not (names_alive(directory, info) or runner_here(directory))
 
 
 def hold_run_lock(directory: Path, wait: float | None = None):
@@ -309,14 +320,36 @@ def await_reply(path: Path, deadline: float) -> dict | None:
 
 
 def take(folder: Path):
-    """Each message once, oldest first; a torn or vanished file is skipped."""
+    """Each message once, oldest first. A message is claimed by a rename before it is read: two readers at once (the runner's
+    inbox thread and its last look, or the Bridge reading what an ended runner left) never both have it, nor does a reader
+    have one its sender took back (``withdraw``). A torn one is put back for the next look."""
     for path in sorted(Path(folder).glob("*.json")):
+        claimed = path.with_suffix(TAKING)
         try:
-            payload = read_json(path)
+            os.replace(path, claimed)
+        except FileNotFoundError:
+            continue  # Another reader or its sender had it first.
+        try:
+            payload = read_json(claimed)
         except (OSError, ValueError):
+            os.replace(claimed, path)
             continue
-        path.unlink(missing_ok=True)
+        claimed.unlink(missing_ok=True)
         yield payload
+
+
+def withdraw(directory: Path, op: str) -> bool:
+    """Take inbox message ``op`` back: True when no reader had claimed it and none can now, so it certainly was not taken.
+    Only once the runner has ended or written exit.json: one of a release before ``take`` claimed messages reads a message
+    before it removes it. False when it was claimed, or cannot be renamed: what became of it is not known here. It stays
+    there under another name, so asked again (the Bridge stopped before it noted the answer) the answer is the same."""
+    path = Path(directory) / INBOX / (op + ".json")
+    back = path.with_suffix(WITHDRAWN)
+    try:
+        os.replace(path, back)
+    except OSError:
+        return back.exists()
+    return True
 
 
 def mark_done(directory: Path, status: str) -> None:

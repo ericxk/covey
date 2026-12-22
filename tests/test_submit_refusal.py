@@ -65,7 +65,7 @@ class WebSayRefusedTest(WebCase):
 
     def test_words_a_running_task_takes_are_not_checked(self):
         self.topic()
-        self.jobs[TOPIC] = [SimpleNamespace(job_id=3)]
+        self.jobs[TOPIC] = [SimpleNamespace(job_id=3, message_id="om_run")]
         self.web.op("say", 1, "op-r3", TOPIC, text="补一句")
         self.sync.inbox_once()
         self.assertEqual(self.app.steered, [(3, "web-op-r3", "补一句")])  # A supplement starts no job of its own.

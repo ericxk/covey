@@ -18,17 +18,17 @@ import threading
 import time
 
 from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, REQUEUE_KIND, WITHDRAW_KIND
-from covey.core.deliveries import (QUEUED_STEER, REQUEUE, delivery_path, delivery_token, end_unread, handed, in_topic,
-                                   internal, lost, marked, offers, on_arrival, read_delivery, reconcile, save_delivery,
-                                   shown_preview, update_delivery)
+from covey.core.deliveries import (QUEUED_STEER, REQUEUE, bound, delivery_path, delivery_token, end_unread, handed, in_topic,
+                                   internal, job_has_active_delivery, lost, marked, offers, on_arrival, read_delivery,
+                                   reconcile, save_delivery, shown_preview, shown_text, update_delivery)
 from covey.cards.steer_form import closed_card, latest_request
-from covey.core.jobs import upsert_job_record, find_job_record
-from covey.core import agent_command, background, desk_state, timing
+from covey.core.jobs import find_job_record, stamp_source_op, upsert_job_record
+from covey.core import agent_command, background, desk_state, projects, state_adapter, timing, web_sync
 from covey.core.butler import traits_of
 from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.locks import resource_lock
-from covey.core.history_storage import append_history, maybe_save_full_text
+from covey.core.history_storage import append_history, maybe_save_full_text, user_line_known
 from covey.core.message_ref import feishu_message_id, is_feishu_message_id, normalize_reply_target
 from covey.core.spoken import latest as last_said, of as spoken_of, said
 from covey.core.text import literal
@@ -47,6 +47,7 @@ from covey.app.steer.steer_interrupt import SteerInterrupt
 
 
 STEER_WATCH_SECONDS = 120
+UNSETTLED = ("submitting", "uncertain")  # Whether the supplement arrived is not known yet.
 STEER_KINDS = frozenset({"bridge_steer", CHECK_KIND, REQUEUE_KIND, WITHDRAW_KIND, INTERRUPT_KIND})
 
 
@@ -309,23 +310,83 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         return True
 
     def watch_steer(self, ctx, path, seconds=STEER_WATCH_SECONDS):
-        """Keep reading a task runner's late acknowledgement and repaint the receipt once it settles."""
+        """Keep reading a task runner's late acknowledgement and do what follows from it once the supplement settles
+        (``_settled_late``), whoever settled it: a runner marks one read itself before the Bridge sees it was sent."""
         def watch():
             deadline = time.monotonic() + seconds
             while time.monotonic() < deadline and not self.runtime.shutdown.wait(2):
                 with resource_lock("question", path):
                     record = read_delivery(path)
-                    if record is None or record.get("status") not in {"submitting", "uncertain"}:
+                    if record is None:
                         return
-                    record = reconcile(path, record)
-                if record.get("status") not in {"submitting", "uncertain"}:
-                    self.show_steer_receipt(ctx, record)
-                    top = butler_reactions.steered_top(record)
-                    if top and record.get("status") in ("sent", "read"):
-                        # Confirmed late: a message quoted from outside the topic's thread says it went in.
-                        butler_reactions.put(self.messenger, ctx.profile, top, DONE, "top confirmed", self.runtime.log)
+                    settled_here = record.get("status") in UNSETTLED
+                    if settled_here:
+                        record = reconcile(path, record)
+                if record.get("status") not in UNSETTLED:
+                    self._settled_late(ctx, path, record, paint=settled_here)
                     return
         background.start(background.CARD_UPDATES, watch)
+
+    def _settled_late(self, ctx, path, record, *, paint):
+        """What the sender of an unconfirmed supplement could not do as it was sent, once it is known to have arrived or
+        not. ``paint``: its receipt was not painted by whoever settled it.
+
+        Arrived: words from the web page get the history line and the operation id the page finds its bubble by. Not: the
+        owner was not in that turn after all (``_owner_not_in``), and a topic's words (``in_topic``) become a turn of their own
+        as those a turn never read do, but not after a stop, nor words the page bound to that one turn (``bound``): those are
+        said to be lost."""
+        arrived, found = record.get("status") in ("sent", "read"), []
+        refused = record.get("status") == "refused" and not internal(record)
+        if refused:
+            target = find_job_record(ctx.state_dir, str(record.get("job_key") or "")) or {}
+            self._owner_not_in(ctx, record, target)
+            if in_topic(record) and not bound(record) and target.get("status") not in ("cancel_requested", "cancelled"):
+                current = update_delivery(path, requeue_next=True)  # Before its receipt is painted, which says so.
+                if current and REQUEUE in offers(current):
+                    record, found = current, [(path, current)]
+        if paint:
+            self.show_steer_receipt(ctx, record)
+            top = butler_reactions.steered_top(record)
+            if top and arrived:
+                # Confirmed late: a message quoted from outside the topic's thread says it went in.
+                butler_reactions.put(self.messenger, ctx.profile, top, DONE, "top confirmed", self.runtime.log)
+        if arrived:
+            self._web_words_in(ctx, record)
+        elif found and not self.runtime.in_runner:  # A task runner marks it; its Bridge queues it once the runner is done.
+            self._queue_marked(ctx, found, str(record.get("chat_id") or ""), f"#{record.get('job_id')}")
+        elif refused and handed(record) and not (marked(record) or record.get("requeue_state")):
+            self.tell_lost(ctx, record)  # Not one that is a turn of its own already: another watcher of it was first.
+
+    def _owner_not_in(self, ctx, record, target):
+        """Take back the owner's presence in the turn ``target`` (a job record), noted before ``record`` was sent and kept while
+        it was unconfirmed, unless other words of someone's went or may have gone into it."""
+        key = str(record.get("job_key") or "")
+        if target.get(projects.OWNER_PRESENT) is not True or job_has_active_delivery(
+                ctx.state_dir, key, exclude_token=str(record.get("token") or ""), since=self._begun(target.get("timings"))):
+            return
+        job = self.runtime.jobs.find(int(target.get("job_id") or 0), key)
+        self._owner_out(ctx, job if job is not None and job.message_id == key else target)
+
+    def _web_words_in(self, ctx, record):
+        """The web page's words of ``record``, found to have gone into their turn only after ``deliver_steer`` gave up waiting:
+        the history line and the operation id it did not write then. Nothing for any other supplement."""
+        mid = str(record.get("mid") or "")
+        if not web_sync.is_web_message(mid):
+            return
+        again, op_id = record.get("requeue") or {}, mid.removeprefix(web_sync.PREFIX)
+        try:
+            stamp_source_op(ctx.state_dir, str(record.get("job_key") or ""), op_id, supplement=True)
+            if not user_line_known(ctx.history_path, {mid}):
+                append_history(ctx.history_path, "user", shown_text(record), {
+                    "message_id": mid, "chat_id": record.get("chat_id"), "sender_id": again.get("sender_id"),
+                    "source_op": op_id, "panel_origin": again.get("panel_origin")})
+        except (OSError, *state_adapter.UNAVAILABLE) as exc:
+            self.runtime.log(f"late web supplement not in the history message={mid[-10:]}: {type(exc).__name__}")
+
+    @staticmethod
+    def _begun(timings) -> float:
+        """When the turn with these ``timings`` began (its first mark), 0 when it has none: no supplement of it is older."""
+        return min((value for value in (timings or {}).values() if isinstance(value, (int, float)) and value > 0), default=0)
 
     def mark_steer_read(self, ctx, job, event_id):
         if not event_id:
@@ -440,8 +501,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             saved = read_delivery(path)
             if saved is not None:
                 saved = reconcile(path, saved)
-                if saved.get("status") in {"sent", "read", "held"} or saved.get("requeue_auto"):
-                    return saved  # requeue_auto: a turn of its own already (requeue_lost), the same message again.
+                if saved.get("status") in {"sent", "read", "held"} or marked(saved) or saved.get("requeue_state"):
+                    return saved  # The same message again: it went in, or is (to be) a turn of its own (requeue_lost).
                 if saved.get("status") in {"submitting", "uncertain"}:
                     raise SteerUncertain("这条补充之前已提交，送达还没确认；不会重复发送，可点“查送达状态”核对")
             saved = {"status": "submitting", "text": text, "topic_id": job.topic_id, "chat_id": job.chat_id,
@@ -668,9 +729,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         queued again, after a restart neither. Returns the jobs queued."""
         if self.runtime.in_runner:
             return []
-        since = min((value for value in (getattr(job, "timings", None) or {}).values()
-                     if isinstance(value, (int, float)) and value > 0), default=0)
-        return self._queue_marked(ctx, lost(ctx.state_dir, job.message_id, since), job.chat_id, f"#{job.job_id}")
+        found = lost(ctx.state_dir, job.message_id, self._begun(getattr(job, "timings", None)))
+        return self._queue_marked(ctx, found, job.chat_id, f"#{job.job_id}")
 
     def queue_stranded(self, ctx, running, *, found=None, butler=True):
         """At the Bridge's start (app/turns/detached.py queue_stranded): the marked supplements whose turn ended while no

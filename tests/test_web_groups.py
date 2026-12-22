@@ -400,7 +400,7 @@ class OpsTest(GroupCase):
         self.group_topic(status="running")
         self.group_app()
         captured = []
-        self.jobs[GTOPIC] = [SimpleNamespace(job_id=7)]
+        self.jobs[GTOPIC] = [SimpleNamespace(job_id=7, message_id="om_run")]
         self.app.steering.deliver_steer = (
             lambda where, live, text, mid, **kw: captured.append((text, kw)) or {}
         )

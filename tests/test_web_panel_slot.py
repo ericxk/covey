@@ -497,7 +497,7 @@ class PanelSayTest(WebCase):
         delivered = []
         self.app.steering = SimpleNamespace(steer_stage=lambda job: "running",
                                             deliver_steer=lambda ctx, job, text, mid, **fields: delivered.append((text, fields)) or {})
-        with mock.patch("covey.app.web.web_ops._stamp_job_source_op"):
+        with mock.patch("covey.app.web.web_ops.stamp_source_op"):
             self.web.op("say", 1, "op-p3", TOPIC, text="顺手改第 2 条", panel_origin=ORIGIN)
             self.sync.inbox_once()
         self.assertEqual(self.web.acks[0]["state"], "done", self.web.acks)

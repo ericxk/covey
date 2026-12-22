@@ -23,8 +23,8 @@ from covey.core.state import read_json, write_json
 from covey.app.card_actions import BOT_ONLY, CardNotice, click_kind
 from covey.core.jobs import JOB_STOP_ACTION_KIND, context_for_job
 from covey.core.process import process_identity
-from covey.core.run_dir import (ACKS, INBOX, REPLIES, REQUESTS, WAKE, ack, await_reply, op_time, post, run_dir,
-                                         runner_alive as alive, runner_here as here, take)
+from covey.core.run_dir import (ACKS, DONE, EXIT, INBOX, REPLIES, REQUESTS, WAKE, ack, await_reply, op_time, post, run_dir,
+                                runner_alive as alive, runner_gone, runner_here as here, take, withdraw)
 from covey.core.spoken import of as spoken_of
 from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
 from covey.cards.dispatch_card import STOP_KIND as DISPATCH_STOP_KIND
@@ -36,6 +36,7 @@ from covey.core.trace import RESTART_NOTE
 from covey.core.topics import load_topic
 
 ACK_TIMEOUT = 8.0
+LAST_LOOK = 0.05  # After ACK_TIMEOUT, one more read of the acknowledgement: it may have come as the wait ended.
 ANSWER_TIMEOUT = 45.0  # Covers a continuation the runner asks the bridge to enqueue.
 ENQUEUE_TIMEOUT = 30.0
 SHOW_QUESTION = "show_question"  # Inbox: show a held live question the lead handed on (app/project/triage.py show_here).
@@ -137,10 +138,21 @@ class RemoteControl:
         self.directory, self.supports_steer = Path(directory), supports_steer
 
     def steer(self, text, event_id):
+        # The Bridge sees a turn end at its next look (0.5 s): until then the job is still registered here, and words written
+        # for a runner that is done or dead waited ACK_TIMEOUT to become "may have arrived".
+        if (self.directory / DONE).exists() or (self.directory / EXIT).exists() or runner_gone(self.directory):
+            raise SteerRefused("当前任务已结束，补充没有发出")
         op = write_inbox(self.directory, {"kind": "steer", "text": text, "event_id": event_id})
         timing.mark("forward")
-        result = await_reply(self.directory / ACKS / (op + ".json"), time.monotonic() + ACK_TIMEOUT)
+        answer = self.directory / ACKS / (op + ".json")
+        result = await_reply(answer, time.monotonic() + ACK_TIMEOUT)
         timing.mark("acked")
+        if result is None:
+            # Only a runner that is gone leaves an unread message surely unread (``withdraw``): one that wrote exit.json may
+            # still have its inbox thread at work.
+            if runner_gone(self.directory) and withdraw(self.directory, op):
+                raise SteerRefused("任务已结束，补充没有发出")
+            result = await_reply(answer, time.monotonic() + LAST_LOOK)
         if result is None:
             # The runner may still take it: its acknowledgement stays in acks/ for a later check.
             raise SteerUncertain("补充已转交任务进程，暂未确认送达；不会重复发送", op=op, run_dir=self.directory)

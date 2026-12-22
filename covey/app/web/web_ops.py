@@ -137,8 +137,10 @@ from covey.core.attachments import message_words, parse_attachment_block, reword
 from covey.app.target_resolver import FAMILY, resolve
 from covey.core.butler import (COORDINATORS, ROLE_BUTLER, ROLE_LEAD, ROLE_TOPIC, ROLE_TRACK, butler_topic_id,
                                is_butler_root, is_butler_root_or_track, kept_role, traits_at)
+from covey.core.deliveries import delivery_path
 from covey.core.history_storage import append_history, update_history_message
-from covey.core.jobs import JOB_STOP_ACTION_KIND, as_shown, find_job_record, topic_job_records, upsert_job_record
+from covey.core.jobs import (JOB_STOP_ACTION_KIND, as_shown, find_job_record, stamp_source_op, topic_job_records,
+                             upsert_job_record)
 from covey.core.locks import resource_lock
 from covey.core.scheduler import is_answer_continuation, topic_waiting_for_question
 from covey.core.spoken import said as said_by
@@ -174,29 +176,30 @@ def stop_note(state_dir, chat, private) -> str:
     return f"{GROUP_STOP_NOTE}：{by_line.text(by_line.person(state_dir, chat), time.time())}"
 
 
-def _stamp_job_source_op(state: Path, job_key: str, op_id: str, *, supplement: bool = False) -> None:
-    """Record the originating web ``op_id`` on an existing job record for exact echo reconciliation."""
-    clean_key, clean_op = str(job_key or "").strip(), str(op_id or "").strip()
-    if not clean_key or not clean_op:
-        return
-    existing = find_job_record(state, clean_key)
-    if existing is None:
-        return
-    if supplement:
-        raw_ops = existing.get("source_ops")
-        ops = [item for item in raw_ops if isinstance(item, str) and item] if isinstance(raw_ops, list) else []
-        if clean_op not in ops:
-            ops = (ops + [clean_op])[-32:]
-        upsert_job_record(state, clean_key, source_ops=ops, last_source_op=clean_op)
-        return
-    upsert_job_record(state, clean_key, source_op=clean_op)
-
-
 def _butler_family(topic, chat) -> tuple:
     """The topics a page op on ``topic`` looks for its task in: the butler's page names the butler's own topic for every track
     (app/web/web_collect.py folds them into it, core/butler_tracks.py family_ids), so a task on a parallel track is found
     there too; any other topic is itself alone."""
     return butler_tracks.family_ids(chat) if is_butler_root(topic, chat) else (topic,)
+
+
+def _bound_turn(jobs, stage, job_id) -> tuple:
+    """(the turn #``job_id`` of a topic's ``jobs`` that the page bound the owner's words to, "") while it takes them, else (None,
+    why not: ``ended`` or ``paused``). ``stage``: Steering's steer_stage."""
+    job = next((each for each in jobs if int(each.job_id) == job_id), None)
+    now = stage(job) if job is not None and not getattr(job, "cancelled_before_start", False) else "ended"
+    return (None, now) if now in ("ended", "paused") else (job, "")
+
+
+def _taker(jobs, stage, target, delivery, web_reply) -> tuple:
+    """(the turn of a topic's ``jobs`` the owner's words meet, whether they go into it, whether they stay out only because its
+    reply goes elsewhere than theirs). ``target``: the turn the page bound them to, else the one a supplement goes to."""
+    live = target if target is not None else supplement_target_of(jobs, stage)
+    steers = delivery != "queue" and live is not None and stage(live) != "paused"
+    # Words whose reply goes elsewhere than the running task's (kept on the page, or sent back to that chat) are a turn of
+    # their own after it: merged in, the owner's words would go out with an answer they kept on the page, or their answer stay on it.
+    apart = steers and bool(web_reply) and (agent_command.web_reply(live) == agent_command.PAGE) != (web_reply == agent_command.PAGE)
+    return live, steers and not apart, apart
 
 
 def _target_job_id(payload) -> int | None:
@@ -655,26 +658,14 @@ class Ops(GroupOps):
             raise ValueError("这条支线已经舍弃归档，不能继续发消息")
         lead = projects.lead_record(state, topic, chat)
         app = self.lead_app(state, lead) if lead else self.topic(state, chat, topic)[0]
-        target_live = None
-        stale_target = False
-        stale_paused = False
+        steering = app.steering
+        target_live, stale = None, ""  # ``stale``: the turn the page bound the words to takes them no more (``_bound_turn``).
         if delivery != "queue" and target_job_id is not None:
-            steering = app.steering
-            topic_jobs = self.runtime.jobs.topic_jobs(topic, chat)
-            target = next((each for each in topic_jobs if int(each.job_id) == target_job_id), None)
-            stage = steering.steer_stage(target) if target is not None else "ended"
-            if target is None or getattr(target, "cancelled_before_start", False) or stage == "ended":
-                # The turn shown on the page ended before this ordinary say arrived: keep the text and attachments,
-                # never merge into a newer turn or blind-answer a newly opened question, and route it as its own turn.
-                stale_target = True
+            target_live, stale = _bound_turn(self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage, target_job_id)
+            if stale:
+                # It ended, or paused for a question, before this ordinary say arrived: keep the text and attachments, never merge
+                # into a newer turn or blind-answer a newly opened question, and route it as its own turn, behind the question.
                 delivery = "queue"
-            elif stage == "paused":
-                # The bound turn paused for a question: queue safely behind it instead of dropping the message.
-                stale_target = True
-                stale_paused = True
-                delivery = "queue"
-            else:
-                target_live = target
         op_id = str(row.get("op_id") or "").strip()
         # Snapshot pending questions BEFORE engaging custody so releasing a hidden HELD card never causes the owner's
         # casual message to blind-submit an answer, and an in-flight lead answer or undelivered card blocks cleanly.
@@ -722,41 +713,48 @@ class Ops(GroupOps):
         where = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
         if where.topic_id != topic:
             raise ValueError("这个话题现在不能收话")
+        attachments_block = ""
         if held_before and not lead and blocks_input and delivery != "queue":
+            # Taken before the topic is his: one that cannot be taken fails the say and leaves the topic, and its held cards, with its lead.
+            attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids)
             self._engage_member(state, chat, topic, op_id, "owner_spoke")
             after_rows = [r for _, r in directory_store(state / "questions").query(
                 topic_id=topic, chat_id=chat, status="pending") if str(r.get("token") or "") in held_before]
             if any(triage.held(r) or r.get("display_pending") for r in after_rows):
                 raise ValueError("原本交给负责人的问题卡刚转回但尚未送达，这条消息未发送；请稍后刷新查看问题卡后再处理")
             if after_rows:
-                attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
                 waiting_rows = sorted(after_rows, key=lambda r: float(r.get("created_at") or 0))
                 app.questions.hold_note(where, chat, text, message, waiting_rows, attachments=attachments_block,
                                         spoken=said_by(text, owner, message))
                 return "话题已转为由你亲自跟进，原本交给负责人的问题卡已发到对话里；你刚才说的话已暂存为补充说明，选好答案后会一起带上"
-        steering = app.steering
         # When target_job_id is given, only deliver to that running job; otherwise pick the active task for old clients.
-        live = target_live if target_live is not None else supplement_target_of(
-            self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage)
-        steers = delivery != "queue" and live is not None and steering.steer_stage(live) != "paused"
-        # Words whose reply goes elsewhere than the running task's (kept on the page, or sent back to that chat) are a turn of
-        # their own after it: merged in, the owner's words would go out with an answer they kept on the page, or their answer stay on it.
-        apart = steers and bool(web_reply) and (agent_command.web_reply(live) == agent_command.PAGE) != (web_reply == agent_command.PAGE)
-        steers = steers and not apart
+        live, steers, apart = _taker(self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage, target_live, delivery, web_reply)
         # Words that will be a turn of their own are checked before anything is done for them: a turn the topic's model
         # settings refuse fails here with why (the model, the budget, the budgets it has), and leaves no history line, no
         # project receipt and no attachment in the project's library behind. Not said in Feishu (Submission.refuse).
         refused = "" if steers else app.submission.precheck(where, chat, message)
         if refused:
             raise ValueError(refused)
+        raw_text = text
+        attachments_block = attachments_block or self.attach(state, topic, "", files, reuse_ids=reuse_ids)
+        text = "\n\n".join(part for part in (raw_text, attachments_block) if part)
+        if attachments_block and lead:
+            lead = projects.read_record(state, lead["id"]) or lead  # Its turn may have finished the project while they came.
+        if attachments_block and steers:
+            # Taking them took seconds: where the words go is asked again, as if they had arrived now.
+            topic_jobs = self.runtime.jobs.topic_jobs(topic, chat)
+            if target_live is not None:
+                target_live, stale = _bound_turn(topic_jobs, steering.steer_stage, target_job_id)
+                delivery = "queue" if stale else delivery
+            live, steers, apart = _taker(topic_jobs, steering.steer_stage, target_live, delivery, web_reply)
+            if not steers:
+                refused = app.submission.precheck(where, chat, message)
+                if refused:
+                    raise ValueError(refused)
+        # Nothing before this line changes the topic or its project: a say that failed above leaves a member with its lead, the
+        # questions it holds with it, and says nothing to the project.
         if not lead:
             self._engage_member(state, chat, topic, op_id, "owner_spoke")
-        raw_text = text
-        attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
-        text = "\n\n".join(part for part in (raw_text, attachments_block) if part)
-        if lead and attachments_block:
-            project_context.owner_files(state, topic, chat, attachments_block, state / "topics" / topic / "incoming_media",
-                                        self.runtime.log)
         if lead and lead.get("state") == projects.DONE:  # His words open a finished project again (a steer reaches no owner_turn).
             projects.update(state, lead["id"], project_loop.owner_spoke)
             avatars.reopen_lead(state, str(lead.get("chat_id") or chat), lead["id"])
@@ -768,7 +766,15 @@ class Ops(GroupOps):
         said = web_panel_slot.wrapped(panel, text) if panel is not None else text
         prompt = said if chat == self.runtime.access.owner_space() else self.owner_label(state, chat) + "\n\n" + said
         origin_meta = {"panel_origin": panel.as_history()} if panel is not None else {}
+
+        def keep_files():
+            """The lead's project keeps the owner's files once his words went to it: a say refused after all leaves none there."""
+            if lead and attachments_block:
+                project_context.owner_files(state, topic, chat, attachments_block, state / "topics" / topic / "incoming_media",
+                                            self.runtime.log)
         if steers:
+            # Only a turn he saw on the page is his choice; a lead's wake-up is the Bridge's, any turn of its topic will do.
+            only_this_turn = target_live is not None and not (lead and projects.wake_turn(target_live))
             try:
                 requeue = {
                     "text": text,
@@ -778,25 +784,28 @@ class Ops(GroupOps):
                     **({"address": projects.LEAD_ALIAS_PREFIX + str(lead["id"])} if lead else {}),
                     **({agent_command.WEB_REPLY: web_reply} if web_reply else {}),
                     **({"panel_origin": panel.as_history()} if panel is not None else {}),
+                    **({"bound": True} if only_this_turn else {}),
                 }
                 saved = steering.deliver_steer(where, live, prompt, message, shown=text, asked=message_words(text), requeue=requeue,
                                                spoken=said_by(raw_text, owner, message),
                                                **({"history_extra": origin_meta} if origin_meta else {}))
-                _stamp_job_source_op(state, str(getattr(live, "message_id", "") or ""), op_id, supplement=True)
+                keep_files()
+                stamp_source_op(state, live.message_id, op_id, supplement=True)
                 inbound_ledger.note(state, message, "supplement", topic_id=topic, job_id=live.job_id,
                                     event={"chat_id": chat, "content": text})
                 return (f"已并进排队中的任务 #{live.job_id}，它开始时一起处理" if (saved or {}).get("merged")
                         else f"已作为补充交给在做的任务 #{live.job_id}")
             except SteerUncertain:
-                return "补充可能已经送到，没有重发；请到任务里看一眼"
+                keep_files()
+                steering.watch_steer(where, delivery_path(state, topic, message))
+                return ("补充可能已经送到，没有重发；请到任务里看一眼" if only_this_turn else
+                        "补充可能已经送到，没有重发；确认没送到时会自动另排一轮")
             except SteerRefused as exc:
                 self.runtime.log(f"web say queued instead job=#{live.job_id}: {exc}")
                 if target_live is not None:
                     race_stage = steering.steer_stage(target_live)
                     if race_stage in ("ended", "paused"):
-                        stale_target = True
-                        stale_paused = race_stage == "paused"
-                        delivery = "queue"
+                        stale, delivery = race_stage, "queue"
                         if lead and lead.get("state") != projects.DONE:
                             latest_lead = projects.read_record(state, lead["id"])
                             if latest_lead and latest_lead.get("state") == projects.DONE:
@@ -816,13 +825,14 @@ class Ops(GroupOps):
         queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=prompt, sender_id=owner,
                                                  web_reply=web_reply, spoken=said_by(raw_text, owner, message))
         if queued is not None:
-            _stamp_job_source_op(state, message, op_id)
+            keep_files()
+            stamp_source_op(state, message, op_id)
         inbound_ledger.note(state, message, "job" if queued is not None else "not_queued", topic_id=topic,
                             job_id=getattr(queued, "job_id", None), event={"chat_id": chat, "content": text})
         if queued is None:
             raise ValueError("话题现在排不上这一轮，话已记进历史但没有开始")
-        if stale_target:
-            if stale_paused:
+        if stale:
+            if stale == "paused":
                 return "上一轮已暂停等待回答，消息已排到待执行队列，将在回答问题后继续执行"
             waiting_now = waiting_before or (not lead and topic_waiting_for_question(state, chat, topic))
             if waiting_now:
@@ -1066,7 +1076,7 @@ class Ops(GroupOps):
         if why:
             raise ValueError(why)
         if self.env.state_dir and op_id:
-            _stamp_job_source_op(Path(self.env.state_dir), message, op_id)
+            stamp_source_op(Path(self.env.state_dir), message, op_id)
         return "已交给管家"
 
     def web_by(self, row):

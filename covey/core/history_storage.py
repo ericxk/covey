@@ -7,11 +7,12 @@ import datetime as _dt
 import functools
 import gzip
 import hashlib
+import itertools
 import json
 import logging
 import re
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -149,6 +150,20 @@ def history_lines(path: Path, newest_first=False):
                     yield from handle
 
 
+def user_line_known(path: Path, message_ids, rows: int = 50) -> bool:
+    """Whether one of the newest ``rows`` lines of the history is a user's of one of ``message_ids``. Read from the end: the
+    archived segments (.jsonl.gz) are not unpacked while the newer lines are enough."""
+    with closing(history_lines(path, newest_first=True)) as lines:  # Closed early, it lets go of the history's lock.
+        for line in itertools.islice(lines, rows):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("role") == "user" and str(row.get("message_id") or "") in message_ids:
+                return True
+    return False
+
+
 @history_locked
 def append_history(path: Path, role: str, content: str, event: dict[str, Any] | None = None) -> None:
     record: dict[str, Any] = {
@@ -200,7 +215,6 @@ def recent_history(path: Path, limit: int = 12) -> list[dict[str, Any]]:
     rows = []
     try:
         # Explicit close releases the per-history lock even on an early break.
-        from contextlib import closing
         with closing(history_lines(path, newest_first=True)) as lines:
             for line in lines:
                 try:
@@ -223,7 +237,6 @@ def recent_rounds(path: Path, rounds: int) -> list[dict[str, Any]]:
     """The last `rounds` rounds (each ends with an assistant reply), plus any newer user rows."""
     rows, replies = [], 0
     try:
-        from contextlib import closing
         with closing(history_lines(path, newest_first=True)) as lines:
             for line in lines:
                 try:

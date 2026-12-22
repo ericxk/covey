@@ -197,6 +197,9 @@ class Client:
         self.opener = http_upstream.opener()  # http:// (a self-hosted page on loopback): a request a connection, as before.
         self.kept = http_upstream.KeepAlive()  # https://: one kept connection per thread (2026-11-25 T765: 203 -> 137 ms a request).
         self.kept_direct = http_upstream.KeepAlive(direct=True)  # https:// with the config's ``direct``: not through the proxy.
+        # What ``settings`` keeps, changed by every thread that sends: ``settings_lock`` guards the four and is never held over a
+        # read of the file. ``refusals``: how many requests the page refused, so a read begun before one does not count for it.
+        self.settings_lock, self.refusals = threading.Lock(), 0
         self.loaded, self.config, self.stamp = 0.0, None, None
         self.gate = gate or Gate()  # https:// requests only.
         self.control = Gate(CONTROL_RATE, CONTROL_BURST, reserve=0.0)  # The inbox's and the ack's own floor (take_control).
@@ -238,17 +241,22 @@ class Client:
 
     def settings(self) -> web_sync.Config:
         now = time.monotonic()
-        if self.config is None or now - self.loaded > CHECK_SECONDS:
-            stamp = config_stamp()
-            if self.config is None or stamp != self.stamp:
-                old = self.config
-                self.config, self.stamp = web_sync.load_config(), stamp
-                if old is not None and (old.base_url != self.config.base_url or old.direct != self.config.direct):
-                    with self.limits_lock:
-                        self.limits = None  # Another page: what the old one took says nothing of it.
-                        self.rate = None  # Another way to it: measured again.
-            self.loaded = now
-        return self.config
+        with self.settings_lock:
+            old, known, refusals = self.config, self.stamp, self.refusals
+            if old is not None and now - self.loaded <= CHECK_SECONDS:
+                return old
+        stamp = config_stamp()
+        config = web_sync.load_config() if old is None or stamp != known else old
+        with self.settings_lock:
+            if config is not old:
+                self.config = config
+            if self.refusals == refusals:
+                self.loaded, self.stamp = now, stamp
+        if old is not None and (old.base_url != config.base_url or old.direct != config.direct):
+            with self.limits_lock:
+                self.limits = None  # Another page: what the old one took says nothing of it.
+                self.rate = None  # Another way to it: measured again.
+        return config
 
     def batch_bytes(self) -> int:
         """The bytes of one batch of items to this page (core/web_sync.py ``batch_bytes``)."""
@@ -342,7 +350,8 @@ class Client:
                 else:
                     gate.cool()
         if status >= 300:
-            self.loaded, self.stamp = 0.0, None  # The config or its key may have been fixed meanwhile: read it again.
+            with self.settings_lock:  # The config or its key may have been fixed meanwhile: read it again.
+                self.loaded, self.stamp, self.refusals = 0.0, None, self.refusals + 1
             raise WebError(f"http {status}", status, retry_after=retry_after)
         try:
             value = json.loads(raw or b"{}")

@@ -572,6 +572,12 @@ read、refused、withdrawn：终态
 - `update_delivery` 在 `question` 锁内丢弃表外转换，所以并发的发送方之间只前进，回执卡也只前进。
 - `deliver_steer` 写 `submitting` 再发：`SteerNotReady` → `held`，`SteerRefused` → `refused`（什么都没发出），其他异常 → `uncertain`（可能已送达，从不自动重发），成功 → `sent`。
 - `held` 由持有任务控制权的进程保存，到 `running` 才发；经任务进程时 Bridge 限时等 ack，超时 `uncertain`。
+- 发给已经结束的任务进程（有 `done.json` 或 `exit.json`，或 `runner.json`、`wake.json` 点名的进程没了，`core/run_dir.py` 的 `runner_gone`）当场 `SteerRefused`，不写 `inbox/`。等 ack 超时后，只有进程确实没了、消息又从 `inbox/` 收得回来（`withdraw`）才算没送到；进程还在、或消息已被取走，仍是 `uncertain`。
+- `inbox/` 里一条消息只归一个读者：`take` 先把文件改名成 `<op>.taking` 再读，`withdraw` 改名成 `<op>.withdrawn`，两边同时动手只有一边拿到；重复收回答案一样。
+- 一轮结束只走 `Runtime.unregister_reply_job`：先记“答案已定”（`steer_stage` 从此是 `ended`）再注销，手里还拿着这一轮的线程（网页的附件正在取）不会再往里送。
+- `uncertain` 的补充由 `watch_steer` 盯 `STEER_WATCH_SECONDS`，结果出来后做发送方当时没做成的事（`_settled_late`，不管是谁先记下的结果）：
+  - 送到了：网页的话补上历史那一行和任务记录的 `source_ops`；
+  - 没送到：收回发送前记的 `owner_present`（同一轮里还有别的话可能送到时不收，`job_has_active_delivery`）；话题的话标 `requeue_next` 另排一轮，和没读到的一样只排一次。网页点名要给某一轮的（`requeue` 带 `bound: true`）、用户停掉那一轮的不另排，只说一句没赶上。
 - 排队卡上的补充发给排队时绑定的目标任务。声明 `steer_reads` 的后端（Claude、Codex、Antigravity）一轮结束时仍是 `sent` 的补充记 `target_ended`，回执写模型没有读到。
 - 话题里任务在跑时发来的消息（默认直接送进在跑的任务）：
   - `BridgeApp.handle_event` 照常写历史、`enqueue_chat_job(steer=True)`；`reserve_submission` 在 `LOCK` 内绑定目标（`steer_target_job_id`，前面最近的那个），`steers_on_arrival` 判断要不要马上送：后端声明 `steering`、不是管家一家（`Traits.lists_supplements`，管家走自己的 `Butler.supplement`）、目标已开始（在等回答、正在收尾或已经结束的也试，好在卡上说原因）。

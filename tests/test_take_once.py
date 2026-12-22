@@ -1,0 +1,204 @@
+"""任务进程目录里的一条消息只归一个人（core/run_dir.py ``take``、``withdraw``），补充发给已经结束的任务进程时当场拒收
+（app/runner_ipc.py RemoteControl.steer），超时后收得回的才算没送到。"""
+
+from __future__ import annotations
+
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from support.records import run_files
+
+from covey.app import runner_ipc
+from covey.core import run_dir as rd
+from covey.core.deliveries import reconcile, save_delivery
+from covey.core.steer import SteerRefused, SteerUncertain
+
+GONE = {"pid": 2 ** 22 + 7, "start_ticks": 1, "boot_id": "gone"}  # Past pid_max: no process has it.
+
+
+class RunDirCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = run_files(Path(tmp.name), folders=(rd.INBOX, rd.ACKS))
+        self.inbox = self.directory / rd.INBOX
+
+    def put(self, n):
+        return rd.post(self.inbox, {"kind": "steer", "text": f"第 {n} 句", "n": n})
+
+    def left(self):
+        return sorted(path.name for path in self.inbox.iterdir())
+
+
+class TakeOnceTest(RunDirCase):
+    def test_two_readers_at_once_never_both_have_a_message(self):
+        """任务进程的收件线程和它结束前的最后一眼同时读：旧写法先读后删，两边都读到同一条，同一句话进模型两次。"""
+        for n in range(60):
+            self.put(n)
+        real, together = rd.read_json, threading.Barrier(2, timeout=0.2)
+
+        def read(path):
+            payload = real(path)
+            try:
+                together.wait()  # Both have read before either removes: the window the old order left open.
+            except threading.BrokenBarrierError:
+                together.reset()
+            return payload
+        had = [[], []]
+        with mock.patch.object(rd, "read_json", read):
+            readers = [threading.Thread(target=lambda got=got: got.extend(each["n"] for each in rd.take(self.inbox))) for got in had]
+            for each in readers:
+                each.start()
+            for each in readers:
+                each.join(60)
+        self.assertEqual(sorted(had[0] + had[1]), list(range(60)))
+        self.assertEqual(self.left(), [])
+
+    def test_a_message_taken_back_is_not_taken_and_one_taken_is_not_taken_back(self):
+        both = []
+        for n in range(80):
+            op, got = self.put(n), []
+            start = threading.Barrier(2)
+
+            def reader(got=got, start=start):
+                start.wait()
+                got.extend(rd.take(self.inbox))
+            thread = threading.Thread(target=reader)
+            thread.start()
+            start.wait()
+            back = rd.withdraw(self.directory, op)
+            thread.join(10)
+            both.append((back, bool(got)))
+        self.assertTrue(all(back != taken for back, taken in both), both)  # One of the two has it, each time.
+
+    def test_taken_back_says_the_same_when_it_is_asked_again(self):
+        """收回以后、投递记录写成“没送到”之前 Bridge 停了：重启再问还是“收回来了”，不会变成永远“可能已送到”。"""
+        op = self.put(1)
+        self.assertTrue(rd.withdraw(self.directory, op))
+        self.assertTrue(rd.withdraw(self.directory, op))
+        self.assertEqual(list(rd.take(self.inbox)), [])
+        taken = self.put(2)
+        self.assertEqual([each["n"] for each in rd.take(self.inbox)], [2])
+        self.assertFalse(rd.withdraw(self.directory, taken))
+
+    def test_a_torn_message_is_put_back_and_taken_once_it_reads(self):
+        op = self.put(1)
+        path = self.inbox / (op + ".json")
+        whole = path.read_text(encoding="utf-8")
+        path.write_text(whole[:7], encoding="utf-8")
+        self.assertEqual(list(rd.take(self.inbox)), [])
+        self.assertEqual(self.left(), [op + ".json"])
+        path.write_text(whole, encoding="utf-8")
+        self.assertEqual([each["n"] for each in rd.take(self.inbox)], [1])
+
+    def test_messages_come_oldest_first(self):
+        for n in range(5):
+            self.put(n)
+        self.assertEqual([each["n"] for each in rd.take(self.inbox)], [0, 1, 2, 3, 4])
+
+
+class EndedRunnerTest(RunDirCase):
+    """补充发给已经结束的任务进程。"""
+
+    def setUp(self):
+        super().setUp()
+        self.control = runner_ipc.RemoteControl(self.directory, True)
+        timeout = mock.patch.object(runner_ipc, "ACK_TIMEOUT", 0.2)
+        timeout.start()
+        self.addCleanup(timeout.stop)
+
+    def alive(self):
+        return mock.patch.object(rd, "names_alive", return_value=True)
+
+    def test_a_runner_that_is_done_or_dead_refuses_at_once_and_nothing_is_written(self):
+        for name, files in (("done", {"done": {"status": "done"}}), ("exit", {"exit": {"code": 0}}), ("dead", {"runner": GONE}),
+                            ("dead, wake.json only", {"wake": GONE})):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                directory = run_files(Path(tmp), folders=(rd.INBOX, rd.ACKS), **files)
+                began = time.monotonic()
+                with mock.patch.object(runner_ipc, "ACK_TIMEOUT", 30.0), self.assertRaisesRegex(SteerRefused, "已结束"):
+                    runner_ipc.RemoteControl(directory, True).steer("补一句", "e1")
+                self.assertLess(time.monotonic() - began, 5)
+                self.assertEqual(list((directory / rd.INBOX).iterdir()), [])
+
+    def dies_once_written(self, took=False):
+        """The runner ends right after the words are written, unread or (``took``) read with no answer."""
+        write = runner_ipc.write_inbox
+
+        def written(directory, payload):
+            op = write(directory, payload)
+            if took:
+                self.assertEqual(len(list(rd.take(self.inbox))), 1)
+            run_files(self.directory, runner=GONE)
+            return op
+        return mock.patch.object(runner_ipc, "write_inbox", written)
+
+    def test_a_runner_that_died_with_the_words_unread_never_had_them(self):
+        """发的时候还活着，没读就没了：收得回来，算没送到（可以另排一轮），不再是“可能已送到”。"""
+        with self.dies_once_written(), self.assertRaisesRegex(SteerRefused, "任务已结束，补充没有发出"):
+            self.control.steer("补一句", "e1")
+        self.assertEqual(list(rd.take(self.inbox)), [])
+
+    def test_a_runner_that_died_after_it_took_the_words_may_have_used_them(self):
+        with self.dies_once_written(took=True), self.assertRaises(SteerUncertain):
+            self.control.steer("补一句", "e1")
+
+    def test_a_slow_runner_still_there_keeps_the_words_and_they_stay_unconfirmed(self):
+        """任务进程只是慢：消息留在收件里它还会读，不能收回，也不能当没送到再发一遍（规则 6）。"""
+        run_files(self.directory, runner=GONE)
+        with self.alive(), self.assertRaises(SteerUncertain) as caught:
+            self.control.steer("补一句", "e1")
+        self.assertEqual(self.left(), [caught.exception.op + ".json"])
+
+    def test_a_runner_past_its_exit_note_but_not_gone_stays_unconfirmed_here(self):
+        """等的时候它写了 exit.json，进程还在：它的收件线程可能正在读，这里不下结论，留给后面核对。"""
+        run_files(self.directory, runner=GONE)
+        waited = runner_ipc.await_reply
+
+        def ends_meanwhile(path, deadline):
+            run_files(self.directory, exit={"code": 0})
+            return waited(path, deadline)
+        with self.alive(), mock.patch.object(runner_ipc, "await_reply", ends_meanwhile), self.assertRaises(SteerUncertain):
+            self.control.steer("补一句", "e1")
+        self.assertEqual(len(self.left()), 1)
+
+    def test_an_answer_that_comes_as_the_wait_ends_counts(self):
+        with mock.patch.object(runner_ipc, "await_reply", side_effect=[None, {"ok": True, "held": True}]):
+            self.assertEqual(self.control.steer("补一句", "e1"), "held")
+
+    def test_a_directory_that_names_no_runner_is_not_taken_for_a_dead_one(self):
+        self.assertFalse(rd.runner_gone(self.directory))
+        run_files(self.directory, runner=GONE)
+        self.assertTrue(rd.runner_gone(self.directory))
+        with self.alive():
+            self.assertFalse(rd.runner_gone(self.directory))
+
+
+class LateLookTest(RunDirCase):
+    """没确认的补充，任务进程结束后再核对（core/deliveries.py reconcile）。"""
+
+    def unconfirmed(self, op):
+        path = self.directory / "delivery.json"
+        save_delivery(path, {"status": "uncertain", "op": op, "run_dir": str(self.directory), "text": "x", "job_id": 7})
+        return path, {"status": "uncertain", "op": op, "run_dir": str(self.directory), "text": "x", "job_id": 7}
+
+    def test_words_left_in_an_ended_runners_inbox_are_taken_back(self):
+        """判成没送到的同时把消息收回：以前只看了一眼它还在，任务进程的收件线程随后照样读走，用户的话既进了这轮又另开一轮。"""
+        path, record = self.unconfirmed(self.put(1))
+        run_files(self.directory, exit={"code": 0})
+        self.assertEqual(reconcile(path, record)["status"], "refused")
+        self.assertEqual(list(rd.take(self.inbox)), [])
+
+    def test_words_it_took_without_an_answer_stay_unconfirmed(self):
+        path, record = self.unconfirmed(self.put(1))
+        self.assertEqual(len(list(rd.take(self.inbox))), 1)
+        run_files(self.directory, exit={"code": 0})
+        self.assertEqual(reconcile(path, record)["status"], "uncertain")
+
+
+if __name__ == "__main__":
+    unittest.main()

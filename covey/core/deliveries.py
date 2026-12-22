@@ -29,7 +29,7 @@ from pathlib import Path
 
 from covey.core import state_adapter, state_codecs, state_router
 from covey.core.locks import resource_lock
-from covey.core.run_dir import ACKS, EXIT, INBOX, OP
+from covey.core.run_dir import ACKS, EXIT, OP, withdraw
 from covey.core.state import keyed_json_path, read_each, read_json, write_json
 
 # A queued message's delivery id: this prefix and its message id (app/steer/steering.py steer_queued_job; app/butler/relay_targets.py
@@ -154,6 +154,25 @@ def unread_of(state_dir, job_key, since=0.0):
     return found
 
 
+# The statuses of a supplement that went, or may still go or have gone, into its task.
+ACTIVE = ("submitting", "held", "sent", "read", "uncertain")
+
+
+def job_has_active_delivery(state_dir, job_key, *, exclude_token="", since=0.0) -> bool:
+    """Whether a supplement of someone's words, other than ``exclude_token``'s, went or may have gone into the task ``job_key``
+    (``ACTIVE``; the Bridge's own, ``internal``, are nobody's). Records last written before ``since`` (less CLOCK_SLACK) are
+    not read, as in ``end_unread``."""
+    since = float(since or 0) - CLOCK_SLACK
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.list_all(state_dir, "interactions", where={
+            "kind": "delivery", "job_key": str(job_key), "status": {"in": list(ACTIVE)}, "updated_at": {"gte": since}})
+        records = [state_codecs.decode_interaction_row(row) for row in rows if row["token"] != exclude_token]
+    else:
+        records = [read_delivery(path) for path in written_since(state_dir, since) if path.stem != exclude_token]
+    return any(isinstance(record, dict) and record.get("job_key") == job_key and record.get("status") in ACTIVE
+               and not internal(record) for record in records)
+
+
 def marked(record) -> bool:
     """Whether ``record`` waits to be queued as a turn of its own: a butler supplement's ``requeue_auto``, or a topic's
     message's that went in as it arrived, ``requeue_next`` (``on_arrival``; its own name, so a release before it, which
@@ -205,8 +224,8 @@ def _late_ack(record):
         return read_json(Path(run_dir) / ACKS / (op + ".json"))
     except (OSError, ValueError):
         pass
-    directory = Path(run_dir)
-    if (directory / EXIT).exists() and (directory / INBOX / (op + ".json")).exists():
+    # Taken back, not only seen there: a runner past exit.json whose inbox thread is still at work cannot take it after this.
+    if (Path(run_dir) / EXIT).exists() and withdraw(run_dir, op):
         return {"ok": False, "refused": True, "error": "任务已结束，补充没有发出"}
     return None
 
@@ -252,6 +271,14 @@ def in_topic(record) -> bool:
     message id of its own, the topic's context): a topic's message that went in as it arrived (``on_arrival``), or words
     handed to the topic (``handed``). Else it is the butler's, queued as the owner's message itself."""
     return on_arrival(record) or handed(record)
+
+
+def bound(record) -> bool:
+    """Whether the page bound ``record``'s words to the one turn it showed (``target_job_id``, app/web/web_ops.py say; a lead's
+    wake-up is not such a turn). Its page was told they may have arrived and may have sent them again since: found refused
+    only later, they are said to be lost, never queued as a turn of their own."""
+    again = record.get("requeue") if isinstance(record, dict) else None
+    return isinstance(again, dict) and again.get("bound") is True
 
 
 def internal(record) -> bool:

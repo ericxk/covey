@@ -2864,6 +2864,19 @@ class TopicStopTest(unittest.TestCase):
                              f"停止一个话题走 app/project/topic_stop.py 的 stop 或 clear，别在入口里单独调 {name}")
 
 
+class JobEndTest(unittest.TestCase):
+    """一轮结束只有一个出口：app/runtime.py ``unregister_reply_job`` 先记“答案已定”再注销。绕过它直接注销，手里还拿着这一轮的线程（网页
+    发来的图正在取）会以为它还在跑，把话送进一轮已经结束的任务里。"""
+
+    def test_only_the_runtime_takes_a_job_out_of_the_registry(self):
+        found = {(path.relative_to(PACKAGE).as_posix(), ast.unparse(node.func))
+                 for path in sorted((PACKAGE / "app").rglob("*.py")) if ".unregister(" in read(path)
+                 for node in walk(parse(read(path)))
+                 if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "unregister"}
+        self.assertEqual(found, {("app/runtime.py", "self.jobs.unregister"), ("app/unified.py", "self.channels.unregister")},
+                         "任务结束走 Runtime.unregister_reply_job，别直接调 jobs.unregister")
+
+
 class CodeTasteGuardTest(unittest.TestCase):
     """Shrink-only structural guards backed by tests/golden/code_taste_allowlist.json:
     no new internal dev IDs in production comments/docstrings, no new single-call <=3-line top-level private helpers,
