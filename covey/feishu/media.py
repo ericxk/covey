@@ -34,6 +34,15 @@ class EnrichedIncomingMessage:
     # What `text` adds to what the user wrote (attachment paths, a forward's bodies, the quoted message), for
     # an answer or a held note that keeps the user's wording on its cards; the name is older than the quotes.
     attachments: str = ""
+    # What its sender wrote himself, nothing the Bridge or Feishu put with it (core/spoken.py): '' for a merged forward, a card,
+    # or files alone, whose words are not his.
+    said: str = ""
+
+
+# An event's key for what its sender wrote when its content says more: the page's words with their attachments' lines, an
+# external channel's with what they quote, a text the Bridge worded for a click ('').
+OWN_WORDS = "own_words"
+WRITTEN_TYPES = ("text", "post")  # The message types a person writes; any other's text is somebody else's or a placeholder.
 
 
 def _saved_root_path(media_dir: Path, message_id: str) -> Path:
@@ -283,6 +292,7 @@ def enrich_incoming_event(
         primary_text = CARD_NO_TEXT if message_type == "interactive" else raw_content
     if primary_text:
         lines.append(primary_text)
+    said = str(event[OWN_WORDS]) if OWN_WORDS in event else primary_text if message_type in WRITTEN_TYPES else ""
 
     attachment_lines = _attachment_lines(media, successful, failed, file_names)
     lines.extend(attachment_lines)
@@ -307,4 +317,4 @@ def enrich_incoming_event(
     else:
         display_text = primary_text or "[消息]"
     return EnrichedIncomingMessage("\n\n".join(line for line in lines if line).strip(), enriched_event, display_text,
-                                   attachments)
+                                   attachments, said.strip())

@@ -196,6 +196,9 @@ class BridgeReplyJob:
     # the butler's and the Bridge's own as before (LEGACY). Saved, and in a record, only when set: a job of a source this
     # release does not run is never run as the owner's message (app/turns/job_dispatch.py, app/turns/worker.py).
     turn_source: dict = _state(factory=dict)
+    # What people said themselves in the message that started it, apart from every text made of it (core/spoken.py): written
+    # where the message came in, carried by every copy of the job. None: a job of a release before the field.
+    spoken: list | None = _state(None)
     # Structured handoff metadata written on butler/lead/handover/talk dispatches (write-only; existing readers stay as-is).
     handoff: dict = _state(factory=dict)
     # Persistent room-routing handoff reference ({kind, from_room, to_room, from_job_key?, source_message_id?}) synced to turns.data.
@@ -707,6 +710,8 @@ def record_bridge_job_state(
         payload["policy_retry"] = dict(job.policy_retry)  # Never retried again (app/turns/policy_retry.py eligible).
     if getattr(job, "turn_source", None):
         payload["turn_source"] = job.turn_source  # So does a record's reader (core/turn_source.py of).
+    if getattr(job, "spoken", None) is not None:
+        payload["spoken"] = list(job.spoken)  # [] too: nobody said anything, which a record without it does not say.
     if getattr(job, "handoff", None):
         payload["handoff"] = dict(job.handoff)
     if getattr(job, "handoff_ref", None):

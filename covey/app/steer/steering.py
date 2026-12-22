@@ -30,6 +30,7 @@ from covey.core.harness import backend_capabilities
 from covey.core.locks import resource_lock
 from covey.core.history_storage import append_history, maybe_save_full_text
 from covey.core.message_ref import feishu_message_id, is_feishu_message_id, normalize_reply_target
+from covey.core.spoken import of as spoken_of, said
 from covey.core.text import literal
 from covey.core.topics import load_topic, message_topic, remember_topic_message
 from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
@@ -205,10 +206,10 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         self.runtime.log(f"supplement reaction not added job=#{queued.job_id} emoji={DONE}")
         return False
 
-    def steer_queued_job(self, ctx, chat, queued, mid, *, text=None, form="", raw=None, auto=False):
+    def steer_queued_job(self, ctx, chat, queued, mid, *, text=None, form="", raw=None, auto=False, by=""):
         """Supplement the preceding task bound to this card, whether queued or already running, with the queued
         message, or ``text`` written for it in its 补充 form (``form``, the form's message: the receipt goes
-        there, and a refusal). ``auto``: as it arrived, no click (``steer_on_arrival``). Whether it went in (or may
+        there, and a refusal) by ``by`` (his open_id). ``auto``: as it arrived, no click (``steer_on_arrival``). Whether it went in (or may
         have: it never runs then)."""
         target = self.merge_target(ctx, chat, queued, mid, form, arrival=auto)
         if target is None:
@@ -216,6 +217,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         # The message as written keeps its attachments' lines (prompt_text); changed, what the form says.
         sent = (queued.prompt_text or queued.user_text) if text is None or text == queued.user_text.strip() else text
         shown = queued.user_text if text is None else text
+        spoken = said(text, by) if text is not None and text != queued.user_text.strip() else queued.spoken
         delivery_id = QUEUED_STEER + queued.message_id
         # Holding the lock keeps the worker from starting this message while it is
         # delivered. If nothing is sent, the message stays queued and runs in order.
@@ -228,7 +230,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             # (``requeue_lost``): queued as its sender's, as the message would have run.
             # A message quoted from outside the topic's thread (``top``) keeps its reactions on a turn of its own too.
             again = {"text": shown, "prompt": sent,
-                     **({"sender_id": queued.sender_id} if auto and getattr(queued, "sender_id", "") else {}),
+                     **({"sender_id": queued.sender_id} if getattr(queued, "sender_id", "") else {}),
                      **({"top": queued.top_message} if getattr(queued, "top_message", "") else {}),
                      # Its 轮次来源, should it run as a turn of its own again (WAVE12 C1; the requeue reads it from W2-B).
                      **({"source": dict(queued.turn_source)} if getattr(queued, "turn_source", None) else {}),
@@ -240,7 +242,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                     receipt=({"kind": "browse", "source": form, "text": shown} if form else
                              {"kind": "job", "key": queued.message_id, "job_id": queued.job_id, "text": shown,
                               **({"auto": True} if auto else {})}),
-                    requeue=again)
+                    requeue=again, spoken=spoken)
             except SteerRefused as exc:
                 refused = str(exc)
             except SteerUncertain:
@@ -365,7 +367,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             self.runtime.log(f"unsent supplement not shown on its task job=#{queued.job_id}: {type(exc).__name__}")
 
     def deliver_steer(self, ctx, job, text, mid, *, record_history=True, receipt=None, requeue=None, later=None,
-                      shown="", asked="", internal=False, owner_steer=True, history_extra=None):
+                      shown="", asked="", internal=False, owner_steer=True, history_extra=None, spoken=None):
         """Send a supplement once. Returns its delivery record, "held" while the task is still starting
         (sent by itself once it can take it); SteerRefused means nothing was sent, SteerUncertain that it
         may have arrived (it is never sent again automatically). A list ``later`` gets the task card's
@@ -382,6 +384,9 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         it, its reply held back) and taken back when it surely did not go (refused, not ready, or not taken: rule 6).
         ``history_extra``: more of what the topic's history line of it keeps (core/history_storage.py append_history's keys),
         e.g. the panel the owner confirmed the words in (``panel_origin``, app/web/web_ops.py say).
+        ``spoken``: what people said themselves in it (core/spoken.py), from where it came in: kept on its record, for the
+        turn that takes it and for the turn of its own it becomes when none does. None: nobody's words (an agent's, the
+        Bridge's), so a quote of them proves nothing.
         ``internal``: the Bridge's own words to the model (app/clicks/interaction.py's tool reminder, W2-A), never the owner's:
         its record says ``internal``, it goes only into a running task (never held, merged or queued), the turn is not
         taken to have him in it (no mark), the task card does not name it, and it never becomes a turn of its own, a
@@ -391,7 +396,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         try:
             saved = self._deliver_steer(ctx, job, text, mid, record_history=record_history, receipt=receipt,
                                         requeue=requeue, later=later, shown=shown, asked=asked,
-                                        internal=internal, owner_steer=owner_steer, history_extra=history_extra)
+                                        internal=internal, owner_steer=owner_steer, history_extra=history_extra,
+                                        spoken=spoken)
         except SteerUncertain:
             raise  # It may have gone: the mark stays.
         except (SteerRefused, SteerNotReady):
@@ -417,7 +423,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         project_loop.owner_unsteered(ctx.state_dir, job, self.runtime.log)
 
     def _deliver_steer(self, ctx, job, text, mid, *, record_history=True, receipt=None, requeue=None, later=None,
-                       shown="", asked="", internal=False, owner_steer=True, history_extra=None):
+                       shown="", asked="", internal=False, owner_steer=True, history_extra=None, spoken=None):
         stage = self.steer_stage(job)
         if stage == "ended":
             raise SteerRefused("任务已结束或已取消")
@@ -443,7 +449,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                      "mid": mid, "saved_at": time.time(), **({"receipt": receipt} if receipt else {}),
                      **({"requeue": requeue} if requeue else {}), **({"reads": True} if self.reports_reads(ctx) else {}),
                      **({"stops": True} if self.stops_commands(ctx) else {}),
-                     **({"shown": shown} if shown else {}), **({"internal": True} if internal else {})}
+                     **({"shown": shown} if shown else {}), **({"internal": True} if internal else {}),
+                     "spoken": list(spoken or ())}
             save_delivery(path, saved)
         merged = None if internal else self.merge_before_start(ctx, job, text, mid, path, asked=asked, owner_steer=owner_steer)
         steer_ref = ((requeue.get("handoff") or {}).get("handoff_ref")
@@ -729,7 +736,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         from covey.core.attachments import attachment_block, listed_attachments
 
         carried = "\n".join(attachment_block(listed_attachments(str(again.get("prompt") or ""))))
-        if not self.hold(target, again.get("text") or "", chat, mid, again.get("source"), carried):
+        if not self.hold(target, again.get("text") or "", chat, mid, again.get("source"), carried, spoken_of(record)):
             return False
         update_delivery(path, requeue_state="held", requeue_next=False)
         return True

@@ -48,7 +48,7 @@ class RacesCase(TracksCase):
 
         def reading(raw, *args, **kwargs):
             during()
-            return SimpleNamespace(text=content, display_text=content, event=raw)
+            return SimpleNamespace(text=content, display_text=content, event=raw, said=content)
         with mock.patch("covey.app.app.enrich_incoming_event", side_effect=reading):
             self.app.handle_event(event, self.ctx)
 
@@ -179,10 +179,10 @@ class AttachmentRaceTest(RacesCase):
             if mid == "om_v1":
                 first_enriching.set()
                 release_first.wait(5)
-                return SimpleNamespace(text="第一段语音转写", display_text="第一段语音转写", event=raw)
+                return SimpleNamespace(text="第一段语音转写", display_text="第一段语音转写", event=raw, said="第一段语音转写")
             second_enriching.set()
             release_second.wait(5)
-            return SimpleNamespace(text="第二段语音转写", display_text="第二段语音转写", event=raw)
+            return SimpleNamespace(text="第二段语音转写", display_text="第二段语音转写", event=raw, said="第二段语音转写")
 
         ev1 = {"chat_id": CHAT, "chat_type": "p2p", "sender_id": "owner", "message_id": "om_v1",
                "root_id": "", "message_type": "audio", "content": '{"file_key": "k1"}'}

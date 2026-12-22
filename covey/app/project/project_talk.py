@@ -23,6 +23,7 @@ from covey.core.deliveries import delivery_path, read_delivery
 from covey.core.history_storage import append_history
 from covey.core.jobs import find_job_record
 from covey.core.locks import resource_lock
+from covey.core.spoken import said
 from covey.core.state import read_for_write, read_json, write_json
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.text import cut
@@ -56,11 +57,12 @@ class Handed:
     again: bool = False
 
 
-def hand_to_lead(topics, state_dir, record, text, mid, *, source_message, kind="talk", prompt=None) -> Handed:
+def hand_to_lead(topics, state_dir, record, text, mid, *, source_message, kind="talk", prompt=None, spoken=None) -> Handed:
     """Deliver ``text`` to ``record``'s lead as the owner's words (turn source OWNER via a card, ``source_message`` the
     card's message): a supplement to its running turn (requeued as its next turn should that turn end unread), else its
     next turn. Idempotent by ``mid``: a second call finds the first one's supplement or job and does nothing more.
-    ``prompt``: what the model reads when it differs from ``text``, which the history and the cards show."""
+    ``prompt``: what the model reads when it differs from ``text``, which the history and the cards show. ``spoken``: what he
+    wrote himself (core/spoken.py), none for a text the Bridge worded for his click."""
     from covey.app.butler import butler_handoff, butler_projects, butler_topics
     from covey.app.project import project_loop
 
@@ -89,7 +91,7 @@ def hand_to_lead(topics, state_dir, record, text, mid, *, source_message, kind="
         again = butler_topics.next_turn(text=text, prompt=prompt or text, title=name, source=origin,
                                         address=projects.LEAD_ALIAS_PREFIX + pid, handoff=handoff)
         try:
-            app.steering.deliver_steer(lead_ctx, job, prompt or text, mid, shown=text, requeue=again)
+            app.steering.deliver_steer(lead_ctx, job, prompt or text, mid, shown=text, requeue=again, spoken=spoken)
         except SteerRefused as exc:
             return Handed(REFUSED, str(exc))
         except SteerUncertain:
@@ -105,7 +107,7 @@ def hand_to_lead(topics, state_dir, record, text, mid, *, source_message, kind="
     if refused:
         return Handed(PRECHECK, refused)
     append_history(lead_ctx.history_path, "user", text, {"message_id": mid})
-    if app.submission.enqueue_chat_job(lead_ctx, text, chat, mid, title=name, source=origin, handoff=handoff,
+    if app.submission.enqueue_chat_job(lead_ctx, text, chat, mid, title=name, source=origin, handoff=handoff, spoken=spoken,
                                        **({"prompt_content": prompt} if prompt else {})) is None:
         return Handed(NO_CONFIG)
     return Handed(QUEUED)
@@ -280,17 +282,18 @@ class ProjectTalk:
                               ctx, chat, source,
                               project_talk_form(name, submit_raw, running=running, card_url=url, text=text, notice=notice),
                               fallback_text=notice, event_id=event_id),
-                          event_id=event_id)
+                          event_id=event_id, by=str(event.get("operator_id") or ""))
 
-    def deliver_text(self, ctx, chat, record, source, text, *, on_retry, event_id="") -> None:
+    def deliver_text(self, ctx, chat, record, source, text, *, on_retry, event_id="", by="") -> None:
         """Deliver ``text`` from card ``source`` directly to ``record``'s lead (``hand_to_lead``: steers running, starts new
-        turn, idempotent by ``source``), calling ``on_retry(notice, running)`` on recoverable refusal or repainting to
+        turn, idempotent by ``source``) as the words of ``by`` (who wrote them, an open_id; '' when
+        the card does not say, so nobody's), calling ``on_retry(notice, running)`` on recoverable refusal or repainting to
         ``project_talk_sent`` on success/terminal state."""
         state = Path(ctx.state_dir)
         name = cut(record.get("name"), 30) or "专项"
         url = card_url_of(state, record, getattr(ctx, "profile", None))
         handed = hand_to_lead(self.env.topics, state, record, text, "talk-" + self.voice.safe_key(source),
-                              source_message=source)
+                              source_message=source, spoken=said(text, by, source) if by else None)
         if handed.how in RETRY_WORDS:
             on_retry(RETRY_WORDS[handed.how].format(why=handed.why), handed.how in (PAUSED, REFUSED))
             return

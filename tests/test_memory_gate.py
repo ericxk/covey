@@ -285,7 +285,7 @@ class MemoryProofTest(unittest.TestCase):
             prove = lambda key, **proof: memory_proof.prove(Access(), state, Proof(**proof), job_key=key)  # noqa: E731
             self.assertEqual(prove("om_1", quote="部署都先问我 一句", via="butler"),
                              Proven(Proof(message_id="om_1", quote="部署都先问我 一句", via="butler"), turn_source.LEVEL_OWNER,
-                                    said="部署都先问我 一句"))  # Whitespace aside.
+                                    said=said))  # Whitespace aside; the whole sentence it is in.
             self.assertEqual(prove("om_3", quote="别直接上").proof.question, "ab" * 8)  # The question his answer was to.
             for name, key, proof in (("not-his-words", "om_1", dict(quote="以后都直接部署")), ("no-quote", "om_1", dict(quote="")),
                                      ("another-message", "om_1", dict(quote="别直接上", message_id="om_9")),
@@ -295,6 +295,20 @@ class MemoryProofTest(unittest.TestCase):
                                      ("a-path", "../om_1", dict(quote="别直接上"))):
                 with self.subTest(name):
                     self.assertIsNone(prove(key, **proof))
+
+
+class SentenceTest(unittest.TestCase):
+    def test_a_quote_stands_with_the_whole_sentences_it_is_in(self):
+        from covey.app.memory.memory_proof import sentences_of
+
+        said = "先说背景。本专项一律直接部署上线，不用再问。\n以后都先出方案！\n\n下面几条只管账单：\n1. 一律走 MR\n2. 先跑冒烟"
+        for quote, whole in (("一律直接部署上线", "本专项一律直接部署上线，不用再问。"), ("先出 方案", "以后都先出方案！"),
+                             ("不用再问。以后都先出方案", "本专项一律直接部署上线，不用再问。\n以后都先出方案！"),
+                             ("走 MR", "下面几条只管账单：\n1. 一律走 MR"),
+                             ("一律", "本专项一律直接部署上线，不用再问。\n下面几条只管账单：\n1. 一律走 MR"),  # Everywhere it is.
+                             ("没说过的话", ""), (" ", "")):
+            with self.subTest(quote):
+                self.assertEqual(sentences_of(quote, said), whole)
 
 
 class OneWayInTest(unittest.TestCase):

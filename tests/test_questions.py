@@ -28,7 +28,7 @@ from support.cards import form_button, remember_browse_card, text_of, walk_dicts
 from support.fake_lark import FakeCardKit
 from support.world import QuestionFixture, TopicFixture
 
-from covey.app.answers import AnswerBy
+from covey.app.answers import SPOKEN, AnswerBy
 from covey.app.questions.questions import QuestionFolded, fold_older_questions, recover_question_delivery
 from covey.app.artifact_policy import artifact_key
 from covey.core.checkpoint import REPLY_ASK_CONTEXT, artifact_paths
@@ -315,7 +315,8 @@ class QuestionTest(QuestionFixture, unittest.TestCase):
         self.backend.declare(questions=True, steering=True)
         with mock.patch.object(self.app.questions, "submit_answer") as submit:
             self.receive("om_owner_answer", "全部", root="om_question")
-        self.assertEqual(submit.call_args.args[2:4], (self.token, {"answer_0": "全部"}))
+        self.assertEqual(submit.call_args.args[2:4], (self.token, {
+            "answer_0": "全部", SPOKEN: [{"text": "全部", "by": "ou_user", "mid": "om_owner_answer"}]}))
         # app/questions/questions.py owner_submitted: his decision; who and how (WAVE12 C2 AnswerBy), the message he wrote it in.
         self.assertEqual(submit.call_args.kwargs["by"], AnswerBy(party="owner", channel="message", open_id="ou_user",
                                                                  message_id="om_owner_answer"))
@@ -2022,7 +2023,7 @@ class FoldOlderQuestionTest(TopicFixture, unittest.TestCase):
         with mock.patch.object(self.app.questions, 'submit_answer') as submit, \
                 mock.patch.object(self.app.questions, 'hold_note') as hold:
             self.assertTrue(self.app.interaction._interactive_command(self.ctx, '全部', 'oc_chat', 'om_reply'))
-        self.assertEqual(submit.call_args.args[:4], (self.ctx, 'oc_chat', self.new_token, {'answer_0': '全部'}))
+        self.assertEqual(submit.call_args.args[:4], (self.ctx, 'oc_chat', self.new_token, {'answer_0': '全部', SPOKEN: []}))
         hold.assert_not_called()
         self.assertEqual(self.now(self.old_token)['status'], 'superseded')
 

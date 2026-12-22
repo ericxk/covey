@@ -245,6 +245,21 @@ def _taken(delivery) -> bool:
                                 and not unread(delivery))
 
 
+def _began(record) -> float:
+    """When the job of ``record`` came in, in epoch seconds: its supplements' delivery records are no older."""
+    timings = timings_of(record)
+    return epoch_seconds(record.get("created_at")) or next(
+        (timings[stage] for stage in ("received", "queued") if isinstance(timings.get(stage), (int, float))), 0)
+
+
+def took(state_dir, record) -> list:
+    """The delivery records of the supplements the model of job ``record`` took in: those merged into its request before it
+    started, then those that reached it as it ran (``_taken``), each in the order they came."""
+    key, at = str(record.get("key") or ""), _began(record)
+    return [*_supplements(state_dir, record, key, at, merged=True),
+            *filter(_taken, _supplements(state_dir, record, key, at))] if key else []
+
+
 def _sender(delivery) -> str:
     """Who sent the supplement of the delivery record ``delivery``: its ``requeue``'s ``sender_id`` (app/steer/steering.py:
     the web page's and a message that went in as it arrived keep it), '' when it kept none."""
@@ -272,9 +287,7 @@ def asked(state_dir, job_key) -> Asked:
     prompt = str(record.get("prompt_text") or record.get("user_text") or "")
     first, *merged = prompt.split(MERGED)
     words = [_display_words(record.get("user_text"), first)] + [_supplement_display(part) for part in merged]
-    timings = timings_of(record)
-    at = epoch_seconds(record.get("created_at")) or next(
-        (timings[stage] for stage in ("received", "queued") if isinstance(timings.get(stage), (int, float))), 0)
+    at = _began(record)
     said, texts = [("\n".join(word for word in words if word), at)], [prompt]
     full = ["\n\n".join(part for part in map(model_words, (first, *merged)) if part)]
     ids = [str(record.get("message_id") or job_key)]
@@ -794,7 +807,6 @@ def build_handoff(
     owner: Asked | None = None,
     items=(),
     origin_text: str = "",
-    owner_words: str | None = None,
     meta: dict | None = None,
 ) -> dict:
     """Build a JSON-safe structured ``handoff`` record embedded into ``jobs/<key>.json`` (write-only).
@@ -804,7 +816,7 @@ def build_handoff(
     Never records approval credentials, secrets, or unvalidated file paths.
 
     ``origin_text`` is the owner's message as the model reads it, with what came with it (forwarded and quoted messages);
-    ``owner_words`` only what he said himself, for a reader that proves a quote (a topic's hand-on to the butler).
+    what he said himself goes with the job apart (core/spoken.py).
     """
     info = meta if isinstance(meta, dict) else {}
     raw_origin = str(origin_text or (owner.words if owner is not None else "") or "")
@@ -828,8 +840,6 @@ def build_handoff(
         "task_text": clean_task,
         "attachments": _handoff_attachments(items, owner, at),
     }
-    if owner_words is not None:
-        record["owner_words"] = redact_inline_attachments(str(owner_words)).strip()
     if source_mid:
         record["source_message_id"] = source_mid
     elif origin_id:

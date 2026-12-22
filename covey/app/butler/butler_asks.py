@@ -48,6 +48,7 @@ from covey.app import answers
 from covey.app.artifacts import write_result_file
 from covey.app.questions import provenance
 from covey.app.butler.butler_handoff import Asked, asked, build_handoff, carry, make_handoff_ref, model_words, summary
+from covey.app.memory import memory_proof
 from covey.core import butler, butler_opened, deliveries, limits, projects, schedules, state_router, triage, turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.attachments import attachment_block, dedup_attachments, listed_attachments, message_words
@@ -484,22 +485,6 @@ def owner_words(state_dir, topic_id, message_id, key, *, steered: Asked = Asked(
     return asked(state_dir, key).words
 
 
-def spoken_words(state_dir, record, access, *, steered: Asked = Asked()) -> str:
-    """Only what the owner himself said in the topic's turn ``record``, whole: the words its own turn would prove a quote by
-    (app/memory/memory_turn.py ``owner_words``) and what he sent into it as it ran (``owner_steer``), or what he wrote into
-    a lead's wake-up (``steered``). Never what the Bridge read for them (a merged forward, a quoted message, a document
-    note), a question's own words, nor what the butler or a lead sent in. The hand-on keeps it as data (``handoff``
-    ``owner_words``): the asking model writes no part of it, so nothing it writes elsewhere passes for the owner's."""
-    if steered.said:
-        return steered.words
-    from covey.app.memory import memory_turn
-
-    chat = str(record.get("chat_id") or "")
-    supplements = [part.words for part in asked(state_dir, str(record.get("key") or "")).parts[1:]
-                   if part.taken and owner_steer(part, chat, access)]
-    return "\n".join(words for words in (memory_turn.owner_words(record, state_dir), *supplements) if words)
-
-
 def summarize_words(words, limit=WORDS_CHARS) -> str:
     """Short one-line preview of the owner's words for display: when a question-card answer skipped questions
     (``answers.SKIPPED``), prioritize actual answers and owner supplements ahead of the skipped-question boilerplate so
@@ -709,7 +694,6 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
         )
         handoff = build_handoff(
             "handover", by="lead" if from_lead else "topic", task_text=ask["ask"], origin_text=full_owner, items=items,
-            owner_words=spoken_words(state, record, access, steered=steered),
             meta={"from_job_key": key, "source_topic_id": topic,
                   "source_message_id": str(record.get("message_id") or ""), "at": now,
                   **({"project_id": pid} if from_lead and pid else {}),
@@ -752,8 +736,9 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
                     current = read_for_write(path) if state_router.exists(path) else {}
                     write_json(path, {**mine, **current, "message_id": message, "sent_at": mine["sent_at"],
                                       "state": "sent"}, ensure_ascii=False, indent=2)
+                # The turn's words are the topic's and its model's; what he said himself goes with it apart.
                 queued = queue_turn(gateway, base, app, chat, message, text, owner,
-                                    (topic, str(record.get("message_id") or "")),
+                                    (topic, str(record.get("message_id") or ""), memory_proof.owner_rows(access, state, record)),
                                     prompt=prompt, handoff=handoff)
                 outcome = "" if queued is not None else "not_queued"
     except Exception as exc:  # noqa: BLE001 - said in the topic as what became of it
@@ -779,8 +764,9 @@ def queue_turn(gateway, base, app, chat, message, text, owner, origin, *, prompt
     """The butler's turn on ``message`` (the bot's message at the top level), queued behind whatever of the butler's runs:
     its topic.json as the settings say (app/butler/butler.py keep_topic), the message the butler's, its history line, and the job
     with the turn source ``handover``; its model reads ``prompt`` (``butler_prompt``: the owner's words whole), its card and
-    history ``text``. The job's message id, None when it was not queued."""
-    topic, said = origin
+    history ``text``. ``origin``: the topic, its turn's message id and what he said in it himself (core/spoken.py). The job's
+    message id, None when it was not queued."""
+    topic, said, spoken = origin
     app = gateway.topics.apps.get(gateway.butler.keep_topic(base, app, chat)) or app
     topic_id = butler.butler_topic_id(chat)
     remember_topic_message(base.state_dir, topic_id, chat, message)
@@ -798,7 +784,7 @@ def queue_turn(gateway, base, app, chat, message, text, owner, origin, *, prompt
                     **({"sender_id": owner} if owner else {}),
                     **({"full_text_path": full_path} if full_path else {})})
     job = app.submission.enqueue_chat_job(target, text, chat, message, prompt_content=prompt or text,
-                                          sender_id=owner, source=source, handoff=handoff)
+                                          sender_id=owner, source=source, handoff=handoff, spoken=spoken)
     return None if job is None else str(getattr(job, "message_id", "") or message)
 
 

@@ -384,8 +384,8 @@ def handover_words(text) -> str:
 
     Read by place, never by searching: only the first line, the owner's line right after it and the whole text right after
     the topic's one-line note are the Bridge's. Everything lower (the background, the notes) and the note itself are a
-    model's, which may write lines that look the same. What proves a quote does not read this text at all but the
-    hand-on's ``owner_words`` field (app/memory/memory_turn.py ``owner_words``)."""
+    model's, which may write lines that look the same. What proves a quote does not read this text at all but the turn's
+    ``spoken`` (core/spoken.py)."""
     lines = str(text or "").split("\n")
     first = _HANDOVER_FIRST.fullmatch(lines[0].rstrip())
     if first is None:

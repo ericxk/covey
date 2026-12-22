@@ -17,11 +17,12 @@ from pathlib import Path
 
 from covey.app.answers import ANSWER_START, FEEDBACK_START, SKIPPED, answer_parts
 from covey.app.butler import butler_handoff
-from covey.app.steer.source_watch import EDIT_HEAD, RECALL_HEAD
+from covey.app.steer.source_watch import RECALL_HEAD
 from covey.app.web import web_images
 from covey.core import butler, butler_opened, night_auto_advance, projects, triage, turn_source
 from covey.core.attachments import ATTACHMENTS_HEADER, FAILED_HEADER, redact_inline_attachments
 from covey.core.jobs import find_job_record
+from covey.core.message_ref import EDIT_HEAD
 from covey.core.text import cut
 
 BY = ("owner", "butler", "lead", "auto")

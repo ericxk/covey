@@ -159,6 +159,7 @@ class FastPushAndLightPatchTest(WebCase):
             message_id="web-q7",
             user_text="旧排队内容",
             prompt_text="旧排队内容",
+            spoken=[],
             history_snapshot=[{"role": "user", "message_id": "web-q7", "content": "旧排队内容"}],
             history_path=self.state / "topics" / TOPIC / "history.jsonl",
             execution_lock=threading.Lock(),

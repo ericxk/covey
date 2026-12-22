@@ -36,6 +36,7 @@ from covey.core.state import read_for_write, write_json
 from covey.core.topics import (mark_home, message_topic, read_topic, set_answer_only, start_marks, topic_file,
                                topic_title)
 from covey.core.track_route import STOP_MAX, STOP_WORDS, squash
+from covey.feishu.media import OWN_WORDS
 from covey.feishu.message_parts import collect_message_parts, text_message_texts
 
 USAGE = ("在 /agent 后面写上要做的事，例如：/agent 总结一下这个仓库最近一周的改动。"
@@ -183,6 +184,7 @@ class AgentCommand:
             "chat_type": event.chat_type,
             "message_type": "text",
             "content": json.dumps({"text": enriched_text}, ensure_ascii=False),
+            OWN_WORDS: str(request_text or ""),
         }
         thread_id = str(getattr(event, "thread_id", "") or "").strip()
         reply_to_mid = str(getattr(event, "reply_to_message_id", "") or "").strip()

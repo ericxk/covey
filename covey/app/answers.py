@@ -23,6 +23,7 @@ from covey.cards.question_cards import (DELEGATE, DELEGATE_LABEL, GENERIC_HEADER
 from covey.cards.review import compact_text
 from covey.core import ask_kinds, look, night_auto_advance, triage, turn_source
 from covey.core.attachments import attachment_summary, parse_attachment_block
+from covey.core.spoken import said as said_by
 
 
 class AnswerIncomplete(ValueError):
@@ -122,6 +123,9 @@ DELEGATE_ANSWER = "交给你定：请按你的专业判断（优先推荐方案�
 # questions do not fit, as 问题不合适 / 修改要求 did in older releases.
 UNANSWERED_NOTE = "补充说明（没有回答上面的问题，不表示同意或授权；可能是对问题的反馈、疑问或新的要求，请据此重新评估：是疑问就先解释，还要他定的再问）："
 ATTACHMENTS = "_attachments"  # What a topic reply adds to its wording (paths, forwards, quotes): for the model, never shown.
+# A field of an answer not given by filling in its card: the rows (core/spoken.py) of what its giver wrote himself. A message
+# of the topic (its text may be "附件：图片 1 张", a forward's placeholder), a held note, the owner's words the butler answers by.
+SPOKEN = "_spoken"
 TITLE_CHARS = 30  # After the card's "T12 · #34 · ".
 LABEL_CHARS = 12  # A question's short label in the title, when it has no header of its own.
 SUPPLEMENT_JOIN = "；补充："  # Before the 补充说明 in a title after some answers,
@@ -329,6 +333,22 @@ def submitted_answer(record, fields):
     if attachments:
         response["attachments"] = attachments
     return answers, response
+
+
+def answer_spoken(record, by="") -> list:
+    """What ``by`` (an open_id) said himself in answering question ``record`` on its card or page (core/spoken.py): a row an
+    answer he wrote or picked, and his 补充说明; a feedback alone. Never the question's words, nor a line that stands in for an
+    answer he did not write (SKIPPED, DELEGATE_ANSWER, his attachments'). [] of an answer nobody gave in person (the butler's,
+    a lead's, 夜间自动推进's)."""
+    if (record.get("answer_by") or {}).get("party") not in (None, "", turn_source.PARTY_OWNER):
+        return []
+    if record.get("response_kind") == "feedback":
+        return said_by(record.get("feedback"), by)
+    not_his = (SKIPPED, DELEGATE_ANSWER, attachment_words(record.get("attachments")))
+    given = [part for part in (record.get("answers") or {}).values() if isinstance(part, dict)]
+    texts = ["；".join(str(one) for one in part.get("answers") or () if one not in not_his) for part in given]
+    texts.append(record.get("supplement") if record.get("supplement") not in not_his else "")
+    return [row for text in texts for row in said_by(text, by)]
 
 
 # A question record's field (T993, plan 2.4: how often the owner picks other than what was recommended): {question id: whether

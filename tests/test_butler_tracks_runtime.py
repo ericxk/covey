@@ -92,7 +92,7 @@ class TracksCase(UnifiedCase):
         event = {"chat_id": CHAT, "chat_type": "p2p", "sender_id": "owner", "message_id": mid, "root_id": "",
                  "content": content, **fields}
         with mock.patch("covey.app.app.enrich_incoming_event") as enrich:
-            enrich.return_value = SimpleNamespace(text=content, display_text=content, event=event)
+            enrich.return_value = SimpleNamespace(text=content, display_text=content, event=event, said=content)
             self.app.handle_event(event, self.ctx)
 
     def job_of(self, mid):

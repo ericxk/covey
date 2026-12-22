@@ -917,9 +917,10 @@ class SpeakerTest(TidyCase):
     Bridge wrote are handed words, sent apart (their quotes of him with them); of an answer's turn only his answer and his
     note are his, not the question."""
 
-    def said(self, topic, words, source=None):
+    def said(self, topic, words, source=None, mid=""):
         number = next(self.jobs)
-        upsert_job_record(self.state, f"om_{number}", message_id=f"om_{number}", job_id=number, chat_id=CHAT, topic_id=topic,
+        mid = mid or f"om_{number}"
+        upsert_job_record(self.state, mid, message_id=mid, job_id=number, chat_id=CHAT, topic_id=topic,
                           status="done", user_text=words, final_text=f"结论：第 {number} 轮", **({"turn_source": source} if source else {}))
 
     def test_the_owners_words_and_the_handed_ones_are_sent_apart(self):
@@ -927,7 +928,10 @@ class SpeakerTest(TidyCase):
         self.said(topic, "[Bridge 说明] 负责人把这件事交给你。\n用户原话（14:59）：\n> 铺满就行", {"kind": "lead"})
         self.said(topic, "[Bridge 叫醒] 到点回来看部署", {"kind": "bridge_wake"})
         self.said(topic, "[Bridge 叫醒] 旧版本记下的叫醒")  # An old job without a source.
-        self.said(topic, "用户补充回答：\n按钮改成什么颜色？\n蓝色\n\n用户补充说明：\n顺便把图标也换了")
+        token = "ab" * 8  # The question's record says which of an older release's answer are its words.
+        write_json(self.state / "questions" / f"{token}.json", {"token": token, "topic_id": topic, "chat_id": CHAT, "status": "answered",
+                                                               "questions": [{"id": "0", "question": "按钮改成什么颜色？"}]})
+        self.said(topic, "用户补充回答：\n按钮改成什么颜色？\n蓝色\n\n用户补充说明：\n顺便把图标也换了", mid=f"answer-{token}")
         item = sorter.material(self.state, CHAT, topic, time.time())
         self.assertEqual(item.owner, ["把桌面主区改成贴边铺满", "蓝色 顺便把图标也换了"])
         self.assertEqual(len(item.handed), 3)

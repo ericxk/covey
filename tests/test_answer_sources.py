@@ -278,7 +278,9 @@ class HeldNoteSourceTest(unittest.TestCase):
 
         shown, _, _ = answer_message(self.RECORD, {"q": {"answers": ["全部"]}}, "",
                                      [{"text": "以后都直接部署", "by": "butler"}, {"text": "顺便看日志"}])
-        words = owner_words({"user_text": shown})
+        # A record of before ``spoken``: read by its question record. A new one never holds the butler's words at all.
+        with mock.patch("covey.app.turns.answer_cards.asked_questions", return_value=[self.RECORD["questions"][0]["question"]]):
+            words = owner_words({"user_text": shown, "message_id": "answer-q1"}, Path("/nowhere"))
         self.assertIn("顺便看日志", words)
         self.assertNotIn("以后都直接部署", words)
 

@@ -155,7 +155,7 @@ class FrozenTest(DeskCase):
                  "root_id": "om_card1", "parent_id": "om_card1", "content": "接着查"}
         claude = self.app.topics.apps[HARNESS]
         thread = Butler(self.app.topics)
-        enriched = SimpleNamespace(text="接着查", display_text="接着查", event=event)
+        enriched = SimpleNamespace(text="接着查", display_text="接着查", event=event, said="接着查")
         with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT), \
                 mock.patch.object(self.app.runtime.access, "allows", return_value=True), \
                 mock.patch("covey.app.app.enrich_incoming_event", return_value=enriched), \

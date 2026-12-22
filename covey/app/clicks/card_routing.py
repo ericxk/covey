@@ -38,10 +38,12 @@ from covey.core.harness import BridgeContext
 from covey.core.jobs import JOB_STOP_ACTION_KIND, harness_of
 from covey.core.locks import LOCK
 from covey.core.roster import RETIRED
+from covey.core.spoken import said
 from covey.core.state import read_json, read_object, write_durable_json
 from covey.core.store import directory_store, one_scan
 from covey.core.topics import find_topic_by_number, has_topic_message, message_topic, read_topic, topic_file
 from covey.feishu.events import with_parent
+from covey.feishu.media import OWN_WORDS
 from covey.feishu.message_parts import collect_message_parts, text_message_texts
 
 STOP_KINDS = (JOB_STOP_ACTION_KIND, dispatch_cards.STOP_KIND)  # The clicks that stop a task (job_route's live_route).
@@ -578,6 +580,7 @@ class CardRouting:
                     f'用户拒绝了高危操作：{decision.text}',
                     event.message_id,
                     by=decision.answer_by,
+                    spoken=said(decision.text, event.actor_id, event.message_id),
                 )
         except Exception as exc:  # noqa: BLE001 - report refusal failure cleanly
             self._send_plain_reply(event, f'拒绝操作记录失败：{exc}', 'reject-error')
@@ -672,6 +675,7 @@ class CardRouting:
             'chat_type': event.chat_type,
             'message_type': 'text',
             'content': json.dumps({'text': enriched}, ensure_ascii=False),
+            OWN_WORDS: str(decision.text or ''),
         }
         app.handle_event(synthetic, target_ctx, fetch_message_details=False, routed=True)
 
@@ -691,6 +695,7 @@ class CardRouting:
             'chat_type': event.chat_type,
             'message_type': 'text',
             'content': json.dumps({'text': enriched}, ensure_ascii=False),
+            OWN_WORDS: str(decision.text or ''),
         }
         if self.butler.handle_event(ch_ctx, synthetic, True):
             return

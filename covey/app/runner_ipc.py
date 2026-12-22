@@ -25,6 +25,7 @@ from covey.core.jobs import context_for_job
 from covey.core.process import process_identity
 from covey.core.run_dir import (ACKS, INBOX, REPLIES, REQUESTS, WAKE, ack, await_reply, op_time, post, run_dir,
                                          runner_alive as alive, runner_here as here, take)
+from covey.core.spoken import of as spoken_of
 from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.app.turns.policy_guard import requested
@@ -369,6 +370,7 @@ def serve_requests(gateway, app, job, ctx, directory: Path) -> None:
                                                              # Who sent the answered task's message; a runner from
                                                              # before it sends none (app/access.py owner_turn).
                                                              sender_id=str(payload.get("sender_id") or ""),
+                                                             spoken=spoken_of(payload),
                                                              **({"source": source} if source else {}),
                                                              **({"handoff": handoff} if handoff else {}),
                                                              web_reply=agent_command.web_reply(payload))
@@ -393,7 +395,7 @@ class RunnerLink:
         self.directory = Path(directory)
 
     def enqueue(self, harness, ctx, text, chat, message_id, recovery_context, title="", display="", policy_retry=None,
-                sender_id="", source=None, handoff=None, web_reply=""):
+                sender_id="", source=None, handoff=None, web_reply="", spoken=None):
         deadline = time.time() + ENQUEUE_TIMEOUT
         op = post(self.directory / REQUESTS, {
             "kind": "enqueue_answer", "harness": harness, "chat_id": chat, "topic_id": ctx.topic_id,
@@ -406,6 +408,7 @@ class RunnerLink:
             # Whose answer it carries on (app/answers.py continuation_source); a Bridge from before W1-B ignores it.
             **({"turn_source": dict(source)} if source else {}),
             **({"handoff": dict(handoff)} if isinstance(handoff, dict) and handoff else {}),
+            **({"spoken": list(spoken)} if spoken else {}),  # What people said themselves in it (core/spoken.py).
             # Where a page's turn on a 直答话题 opened outside sends its reply (core/agent_command.py WEB_REPLY); a Bridge from
             # before it ignores it (it never started such a turn).
             **({"web_reply": web_reply} if web_reply else {}),

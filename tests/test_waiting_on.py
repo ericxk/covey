@@ -19,6 +19,7 @@ except ModuleNotFoundError:
     except ImportError:
         raise
 
+from covey.app.answers import SPOKEN
 from covey.app.collab import collab_checks
 from covey.app.panels import owner_ledger, schedules
 from covey.app.project import dispatch_cards, project_lead, project_loop, tidy_facts
@@ -700,11 +701,11 @@ class ReceiptWakeCleanupTest(unittest.TestCase):
             questions=SimpleNamespace(submit_answer=lambda ctx, cid, tok, fields, mid, **kw: submitted.append((tok, fields))),
         )
         ops = Ops.__new__(Ops)
-        ops.env = SimpleNamespace(state_dir=state)
+        ops.env = SimpleNamespace(state_dir=state, runtime=SimpleNamespace(access=SimpleNamespace(owner_id=lambda: "ou_owner")))
         ops.topic = lambda s, c, t: (fake_app, SimpleNamespace(topic_id=t))
         ops.web_by = lambda row: None
         ops.answer_with_words(state, chat, topic, {"op_id": "op1"}, "选 A")
-        self.assertEqual(submitted, [(shown_tok, {"answer_0": "选 A"})])
+        self.assertEqual(submitted, [(shown_tok, {"answer_0": "选 A", SPOKEN: [{"text": "选 A", "by": "ou_owner", "mid": "web-op1"}]})])
 
     def test_topic_lock_for_unifies_lock_key_by_topic_id(self):
         state = Path(_support_state_dir(self))

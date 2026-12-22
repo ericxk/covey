@@ -17,6 +17,7 @@ from unittest import mock
 from support.fake_backends import codex_context
 from support.records import state_dir, write_job, write_topic
 
+from covey.app.answers import SPOKEN
 from covey.app.clicks.task_controls import TaskControls
 from covey.app.runtime import JobRegistry, job_stage
 from covey.app.turns import detached
@@ -517,7 +518,8 @@ class WebQueueQuestionConsistencyTest(WebCase):
         # Default delivery="steer" still answers a single pending question directly.
         self.web.op("say", 2, "op-ans-word", TOPIC, text="确认落盘")
         self.assertEqual(self.sync.inbox_once(), 1)
-        self.assertEqual(self.answered_calls, [("1212121212121212", {"answer_0": "确认落盘"})])
+        said = [{"text": "确认落盘", "by": "ou_owner", "mid": "web-op-ans-word"}]
+        self.assertEqual(self.answered_calls, [("1212121212121212", {"answer_0": "确认落盘", SPOKEN: said})])
 
     def test_stop_with_job_id_refuses_withdrawing_answer_continuation(self):
         self.topic(status="running")

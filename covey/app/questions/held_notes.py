@@ -27,6 +27,7 @@ from covey.core.locks import resource_lock
 from covey.core import state_router
 from covey.core.state import keyed_json_path, read_json, write_private_text
 from covey.core.history_storage import append_history
+from covey.core.spoken import of as spoken_of
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.store import directory_store
 from covey.feishu.messenger import CardAbout
@@ -88,12 +89,12 @@ class HeldNotes:
         rows = directory_store(ctx.state_dir / "held-notes").query(topic_id=ctx.topic_id, chat_id=chat)
         return sorted((r for _, r in rows if r.get("status") in statuses), key=lambda r: r.get("created_at", 0))
 
-    def hold_note(self, ctx, chat, text, mid, pending, attachments="", *, top="", by=""):
+    def hold_note(self, ctx, chat, text, mid, pending, attachments="", *, top="", by="", spoken=None):
         """Keep ``text`` (message ``mid``) for the next submitted answer and show its card in the topic. ``top``: ``mid``
         was typed outside the topic's thread (app/butler_reactions.py top_message): 排队中 on it while it is held. ``by``:
         whose words they are when not the owner's ("butler", "lead": app/clicks/interaction.py note_by), kept on the record so the
         answer it goes with tells the model so (app/answers.py answer_message, P1-6); '' the owner's (or a group member's in
-        a topic of his own), as before."""
+        a topic of his own), as before. ``spoken``: what its sender wrote himself (core/spoken.py), for the turn it goes with."""
         token = hashlib.sha256(f"{ctx.topic_id}-{mid}".encode()).hexdigest()[:32]
         path = self.note_path(ctx, token)
         with resource_lock("question", path):
@@ -102,6 +103,7 @@ class HeldNotes:
             record = {"schema_version": 1, "token": token, "topic_id": ctx.topic_id, "chat_id": chat, "text": text,
                       "message_id": mid, "status": "held", "created_at": time.time(),
                       "question_tokens": [q["token"] for q in pending], "waiting": waiting_for(pending),
+                      "spoken": list(spoken or ()),
                       **({"attachments": attachments} if attachments else {}),
                       **({"top": True} if top and top == mid else {}), **({"by": by} if by in RELAYED_BY else {})}
             write_private_text(path, json.dumps(record, ensure_ascii=False))
@@ -219,7 +221,7 @@ class HeldNotes:
                 said, paths = note_parts(record)
                 top = self.top_of(record)
                 self.questions.submit_question_feedback(ctx, chat, pending[0]["token"], said, mid, attachments=paths,
-                                                        **({"top": top} if top else {}), by=by)
+                                                        **({"top": top} if top else {}), by=by, spoken=spoken_of(record))
         else:
             raise ValueError("未知操作")
         if changed is None:
@@ -278,6 +280,7 @@ class HeldNotes:
             try:
                 top = self.top_of(note)
                 job = self.questions.enqueue_continuation(ctx, text, chat, "note-" + note["token"], None, display=said,
+                                                          spoken=spoken_of(note),
                                                           **({"top": top} if top else {}))
             except Exception:
                 self.repaint_note(ctx, note)  # It may have been queued: never sent again by itself.

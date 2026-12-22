@@ -72,6 +72,7 @@ from covey.core.run_dir import run_dir
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import context_for_job, find_job_record, job_key, record_bridge_job_state, recover_stale_jobs
 from covey.core import timing
+from covey.core.spoken import said
 from covey.core.metrics import mark
 from covey.core.model_settings import ModelSettings
 from covey.core.history_storage import append_history
@@ -127,8 +128,8 @@ class BridgeApp:
         self.steering = Steering(harness, runtime=runtime, messenger=messenger, cards=self.cards,
                                  record_job_state=record_job_state, enqueue_chat_job=enqueue_chat_job,
                                  event_context=lambda ctx, event: self.submission.event_context(ctx, event),
-                                 hold=lambda ctx, content, chat, mid, source, attachments="": self.workspace_command(
-                                     ctx, content, chat, mid, attachments, note_only=True, source=source))
+                                 hold=lambda ctx, content, chat, mid, source, attachments="", spoken=None: self.workspace_command(
+                                     ctx, content, chat, mid, attachments, note_only=True, source=source, spoken=spoken))
         self.controls = TaskControls(harness, runtime=runtime, messenger=messenger, cards=self.cards,
                                      questions=self.questions, artifacts=self.artifacts, models=self.models,
                                      steering=self.steering, record_job_state=record_job_state, topics=topics)
@@ -267,10 +268,10 @@ class BridgeApp:
         goes into the topic's running task instead when that task takes supplements (app/submission.py
         steers_on_arrival, COVEY_TOPIC_STEER; without ``supplement`` only, the butler's being its own).
         In a group each prompt starts with who sent it (app/access.py). ``fetch_message_details``
-        False skips looking up quoted messages (tests). ``supplement(ctx, prompt, message_id, content=, sender=)``:
+        False skips looking up quoted messages (tests). ``supplement(ctx, prompt, message_id, content=, sender=, spoken=)``:
         True when it took the message into a running task instead (the butler's, app/butler/butler.py); it
-        writes the history line then. ``content`` and ``sender`` are what a new task of the message would be queued
-        with, should the turn never take it (app/steer/steering.py requeue_lost). ``supplement`` may instead answer the context of another topic: the message is queued there (多路并行). ``hold``: seconds the new task waits before it starts (the butler's, for the
+        writes the history line then. ``content``, ``sender`` and ``spoken`` (what the sender wrote himself, core/spoken.py) are
+        what a new task of the message would be queued with, should the turn never take it (app/steer/steering.py requeue_lost). ``supplement`` may instead answer the context of another topic: the message is queued there (多路并行). ``hold``: seconds the new task waits before it starts (the butler's, for the
         owner's words after a forward). ``routed``: ``ctx`` is the message's topic already, not looked up again from the
         event (the butler's, for a message whose reply chain starts in a frozen front-desk topic, app/butler/butler.py).
         A question that only asks how the topic stands may be answered by a read-only look instead (忙时快问,
@@ -314,6 +315,7 @@ class BridgeApp:
         timing.mark("context")
         content = display_text
         attachments = getattr(enriched, "attachments", "")
+        spoken = said(enriched.said, sender, message_id)  # Taken here, once: every text after this line has more in it.
         group_defer = bool(event.get("_group_defer_card"))
         group_listen = bool(event.get("_group_listen"))
         group_uncertain = group_defer or group_listen or pure_at
@@ -324,7 +326,7 @@ class BridgeApp:
         quoted = str(event.get("parent_id") or event.get("reply_to") or "")
         if not again and not group_uncertain and self.workspace_command(
                 ctx, content, chat_id, message_id, attachments, **({"top": top} if top else {}),
-                by=sender, **({"quoted": quoted} if quoted else {})):
+                by=sender, spoken=spoken, **({"quoted": quoted} if quoted else {})):
             timing.outcome("answer")  # An answer, a held note or why neither (app/clicks/interaction.py).
             return
         timing.mark("command")
@@ -342,7 +344,7 @@ class BridgeApp:
                 body_text = "同话题串连续消息（合并判定）：\n" + "\n".join(flat_lines) + "\n\n" + enriched_text
         prompt = (access.sender_label(event) + "\n\n" + body_text) if group else enriched_text
         if supplement is not None:  # The butler's (app/butler/butler.py): a task of its family running may take the words.
-            taken = supplement(ctx, prompt, message_id, content=content, sender=sender)
+            taken = supplement(ctx, prompt, message_id, content=content, sender=sender, spoken=spoken)
             if isinstance(taken, type(ctx)):
                 ctx = taken  # A supplement the task refused: a track of its own, queued in its topic (app/butler/butler_tracks.py).
             elif taken:
@@ -372,7 +374,7 @@ class BridgeApp:
         apply_hold = hold if (hold and not self.runtime.jobs.topic_jobs(ctx.topic_id, chat_id)) else 0
         listen_thread = str(event.get("thread_id") or "") if group_listen else ""
         listen_token = str(event.get("_group_listen_token") or "") if group_listen else ""
-        submit = dict(prompt_content=sent, received_at=received_at, sender_id=sender,
+        submit = dict(prompt_content=sent, received_at=received_at, sender_id=sender, spoken=spoken,
                       steer=(supplement is None and not group_uncertain),
                       **({"hold": apply_hold} if apply_hold else {}), **({"top": top} if top else {}),
                       **({"group_card_hold": True} if group_defer else {}),
@@ -526,11 +528,12 @@ class BridgeApp:
             self.reply(ctx, chat_id, "旧卡片功能已移除，请在话题里直接描述需求。", self.key("retired-card", event_id))
 
     def workspace_command(self, ctx, content, chat_id, message_id, attachments="", *, top="", by=None, note_only=False,
-                          source=None, quoted=""):
+                          source=None, quoted="", spoken=None):
         """Whether the message was an answer or a held note (app/clicks/interaction.py interactive_command), or why neither;
         False: a turn of its own. ``by``: who sent it (an open_id), for the answer it may be (app/questions/questions.py owner_submitted).
         ``source``: the 轮次来源 of words an agent sent (the butler's, a lead's, app/butler/butler_topics.py topic_send), never an
-        answer; ``note_only`` the same for a caller of before it. ``quoted``: the message it quotes."""
+        answer; ``note_only`` the same for a caller of before it. ``quoted``: the message it quotes. ``spoken``: what its
+        sender wrote himself (core/spoken.py), none of it for an agent's words."""
         return self.interaction.interactive_command(ctx, content, chat_id, message_id, attachments,
                                                     **({"top": top} if top else {}), by=by, note_only=note_only,
-                                                    source=source, quoted=quoted)
+                                                    source=source, quoted=quoted, spoken=spoken)

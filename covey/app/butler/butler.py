@@ -549,11 +549,11 @@ class Butler:
                 write_json(path, data, ensure_ascii=False, indent=2)
             return str(data.get("harness_id") or app.spec.name)
 
-    def supplement(self, app, chat, ctx, prompt, message, *, bare=False, content="", sender="", target=None, fresh=None,
-                   quoted="", late=None, submit_holder=None):
+    def supplement(self, app, chat, ctx, prompt, message, *, bare=False, content="", sender="", spoken=None, target=None,
+                   fresh=None, quoted="", late=None, submit_holder=None):
         """True when this turn took ``prompt`` (or may have: rule 6, it is not sent again); False to queue it behind.
         One the turn then certainly never takes (refused, or ended unread) becomes a turn of its own as it would have
-        been queued now (``content``, ``sender``; app/steer/steering.py requeue_lost): its ``requeue`` in the record.
+        been queued now (``content``, ``sender``, ``spoken``; app/steer/steering.py requeue_lost): its ``requeue`` in the record.
         A turn held for the owner's words (``hold_for``) that took it into its request starts now, or, ``bare``
         (still no words), waits HOLD_SECONDS again. Its "你问" block notes the words he wrote (core/attachments.py
         message_words: not the attachments block, the quoted message or a local path), none of a ``bare`` one.
@@ -612,7 +612,7 @@ class Butler:
         requeue = {"text": content or prompt, "prompt": prompt, **({"sender_id": sender} if sender else {})}
         try:
             saved = steering.deliver_steer(ctx, job, prompt, message, asked="" if bare else message_words(prompt),
-                                           requeue=requeue)
+                                           requeue=requeue, spoken=spoken)
         except SteerUncertain:
             self.runtime.log(f"main thread supplement uncertain job=#{job.job_id} message={message[-10:]}")
             inbound_ledger.note(ctx.state_dir, message, "supplement", topic_id=job.topic_id, job_id=job.job_id)

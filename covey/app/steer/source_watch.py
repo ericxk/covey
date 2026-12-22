@@ -46,8 +46,9 @@ from pathlib import Path
 
 from covey.core import state_router, turn_source
 from covey.core.loops import every
-from covey.core.message_ref import is_feishu_message_id
+from covey.core.message_ref import EDIT_HEAD, is_feishu_message_id
 from covey.core.source_book import GRACE_SECONDS, MAX_AGE_SECONDS, Watched
+from covey.core.spoken import said
 from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.feishu.transport import CardErrorCode
 
@@ -63,9 +64,8 @@ def preview(text) -> str:
     return flat[:PREVIEW] + ("…" if len(flat) > PREVIEW else "")
 
 
-EDIT_HEAD = "【用户编辑了刚才的消息】修改后的全文如下，以它为准；按原文已经做了的部分，需要时调整："
 ANSWERED_LINE = "你撤回了这条消息，但它已经作为回答提交（或随回答交给了模型），撤回不影响它。"
-RECALL_HEAD = "【用户撤回了刚才那条补充】"  # The web page reads both off a topic's line (app/web/web_said.py).
+RECALL_HEAD = "【用户撤回了刚才那条补充】"  # The web page reads it and EDIT_HEAD off a topic's line (app/web/web_said.py).
 
 
 def edited_text(text) -> str:
@@ -471,7 +471,8 @@ class SourceWatch:
             return
         base = self.base_of(app, ctx)
         job = self.task_of(item)
-        took = job is not None and self.supplement(app, base, job, edited_text(words), f"edit-{item.message_id}-{item.stamp}")
+        took = job is not None and self.supplement(app, base, job, edited_text(words), f"edit-{item.message_id}-{item.stamp}",
+                                                   spoken=self.reworded(item, words))
         item.text = str(words)[:4000]
         if not took:
             self.tell_edited(base, item, words)
@@ -493,7 +494,7 @@ class SourceWatch:
             target = self.app_of_job(job, app)
             took = (job is not None and job.topic_id == topic and not self.ended(job)
                     and self.supplement(target, self.base_of(target, ctx), job, edited_text(words),
-                                        f"edit-{item.message_id}-{item.stamp}"))
+                                        f"edit-{item.message_id}-{item.stamp}", spoken=self.reworded(item, words)))
             if not took:
                 text = (f"你改了那条消息：「{preview(words)}」。交到这个话题的那一轮是按改之前的内容做的，没有重做；"
                         "要按新内容做，直接再说一句。")
@@ -530,17 +531,24 @@ class SourceWatch:
         self.messenger.send_message(base.profile, chat_id, text, self.voice.safe_key(self.voice.key(name, suffix)),
                                     reply_to_message_id=root, voice=self.voice)
 
-    def supplement(self, app, base, job, text, mid) -> bool:
-        """``text`` into ``job`` as a supplement of its own (``mid``); whether it went or may have (rule 6: never again)."""
+    def reworded(self, item, words) -> list:
+        """The owner's words of the message ``item`` as he edited it (core/spoken.py; only his are watched, ``note``), said of
+        the message itself: a reader of the turn's words has them in place of what it said before."""
+        return said(words, self.runtime.access.owner_id(), item.message_id)
+
+    def supplement(self, app, base, job, text, mid, *, spoken=None) -> bool:
+        """``text`` into ``job`` as a supplement of its own (``mid``); whether it went or may have (rule 6: never again).
+        ``spoken``: the owner's own words in it (``reworded``), none in a recall's."""
         from covey.core.jobs import context_for_job
         from covey.core.steer import SteerRefused, SteerUncertain
 
         target = context_for_job(dataclasses.replace(base, topic_id=job.topic_id), job)
         source = turn_source.of(job)  # Should the turn never read it, it is queued as the turn would have been (steering requeue).
-        requeue = {"text": text, "prompt": text, **({"source": dict(source)} if isinstance(source, dict) and source else {}),
+        by = next((row["by"] for row in spoken or () if row["by"]), "")  # His in a group too, should it run on its own.
+        requeue = {"text": text, "prompt": text, **({"sender_id": by} if by else {}), **({"source": dict(source)} if isinstance(source, dict) and source else {}),
                    **handed_to(base.state_dir, job)}
         try:
-            app.steering.deliver_steer(target, job, text, mid, requeue=requeue)
+            app.steering.deliver_steer(target, job, text, mid, requeue=requeue, spoken=spoken)
             return True
         except SteerUncertain:
             self.runtime.log(f"source supplement uncertain job=#{job.job_id}")

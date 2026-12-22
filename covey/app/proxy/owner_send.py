@@ -62,6 +62,7 @@ from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import context_for_job, find_job_record
 from covey.core.locks import resource_lock
 from covey.core.message_ref import is_feishu_message_id
+from covey.core.spoken import said
 from covey.core.text import cut
 from covey.core.topics import proxy_topic, remember_topic_message, topic_label
 from covey.feishu.messenger import CardWriteOp, deliver_card
@@ -1160,7 +1161,7 @@ class OwnerSend:
         drafted = find_job_record(ctx.state_dir, str(record.get("job_key") or "")) or {}
         prior = read_checkpoint(Path(drafted["checkpoint_path"])) if drafted.get("checkpoint_path") else None
         job = app.questions.queue_ask(target, chat, words, ask_message(record, words), ask_id(record["id"], event_id),
-                                      title=ask_title(words), prior=prior, sender=sender,
+                                      title=ask_title(words), prior=prior, sender=sender, spoken=said(words, sender),
                                       web_reply=agent_command.web_reply(record))
         self.proxy.runtime.log(f"owner send asked draft={record['id'][:8]} job=#{getattr(job, 'job_id', None)}")
         return job

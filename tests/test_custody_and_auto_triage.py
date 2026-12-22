@@ -811,7 +811,7 @@ class CustodyAndAutoTriageTest(WebCase):
             "triage": {"state": triage.HELD, "at": T0 - 10, "deadline": T0 + 110, "project": PID, "receipt": False},
         })
         held_notes, blind_calls = [], []
-        self.app.questions.hold_note = lambda where, chat, text, mid, rows, attachments="": held_notes.append(text)
+        self.app.questions.hold_note = lambda where, chat, text, mid, rows, attachments="", spoken=(): held_notes.append(text)
 
         def fake_show(env, rec):
             cur = json.loads(qpath.read_text(encoding="utf-8"))

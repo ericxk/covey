@@ -37,6 +37,7 @@ def make_live_job(job_id: int, message_id: str, *, topic_id: str = TOPIC, starte
         chat_id=CHAT,
         user_text=user_text,
         prompt_text=prompt_text or user_text,
+        spoken=None,
         history_path=history_path,
         history_snapshot=history_snapshot,
         progress=progress,
@@ -212,6 +213,8 @@ class WebQueueSendOpsTest(QueueOpsCase):
         running = make_live_job(4, "om_run", started=True)
         queued = make_live_job(5, "web-qa", started=False, steer_target=4, user_text=orig_user,
                                prompt_text=orig_prompt, history_path=hpath)
+        merged = {"text": "请顺便看下日志", "by": "ou_owner", "mid": "web-qb"}
+        queued.spoken = [{"text": "原说明", "by": "ou_owner", "mid": "web-qa"}, merged]
         self.jobs[TOPIC] = [running, queued]
 
         self.web.op("queue_edit", 1, "op-e2", TOPIC, job_id="5", text="改成新说明")
@@ -219,6 +222,7 @@ class WebQueueSendOpsTest(QueueOpsCase):
         self.assertEqual(self.web.acks[0]["state"], "done")
         self.assertEqual(queued.user_text, f"改成新说明\n\n{att_block}")
         self.assertEqual(queued.prompt_text, f"改成新说明\n\n{att_block}\n\n用户在任务开始前补充：\n请顺便看下日志")
+        self.assertEqual(queued.spoken, [{"text": "改成新说明", "by": "ou_owner", "mid": "web-qa"}, merged])
 
         # Clearing user words while attachments remain is allowed and preserves the attachment block.
         self.web.op("queue_edit", 2, "op-e3", TOPIC, job_id="5", text="   ")
@@ -226,6 +230,8 @@ class WebQueueSendOpsTest(QueueOpsCase):
         self.assertEqual(self.web.acks[1]["state"], "done")
         self.assertEqual(queued.user_text, att_block)
         self.assertEqual(queued.prompt_text, f"{att_block}\n\n用户在任务开始前补充：\n请顺便看下日志")
+        self.assertEqual(queued.spoken, [merged])  # What he took back is no longer what he said.
+        self.assertEqual(read_job_record(self.state / "jobs" / "web-qa.json")["spoken"], [merged])
 
     def test_queue_edit_of_a_feishu_message_keeps_its_local_paths_quote_and_mentions(self):
         """A Feishu message keeps its words and an attachment summary in ``user_text``; the attachments' local paths, the quoted

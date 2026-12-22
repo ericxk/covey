@@ -14,6 +14,7 @@ from covey.core import agent_command, butler_opened
 from covey.core.deliveries import QUEUED_STEER, REQUEUE, offers, on_arrival, read_delivery, reconcile, update_delivery
 from covey.core.history_storage import append_history, history_lines
 from covey.core.jobs import find_job_record, upsert_job_record
+from covey.core.spoken import of as spoken_of
 from covey.core.statuses import RUNNING
 from covey.core.locks import resource_lock
 from covey.app import butler_reactions
@@ -180,7 +181,7 @@ class SteerReceiptFlow:
         handoff = again.get("handoff") if isinstance(again.get("handoff"), dict) and again.get("handoff") else None
         try:
             job = self.enqueue_chat_job(ctx, again["text"], chat, message_id or "requeue-" + token[:24],
-                                        prompt_content=again.get("prompt") or again["text"],
+                                        prompt_content=again.get("prompt") or again["text"], spoken=spoken_of(record),
                                         **({"sender_id": again["sender_id"]} if again.get("sender_id") else {}),
                                         **({"top": top} if top else {}), **({"source": source} if source else {}),
                                         **({"handoff": handoff} if handoff else {}),

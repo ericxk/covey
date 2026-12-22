@@ -1387,7 +1387,8 @@ class InboxTest(WebCase):
         self.sync.inbox_once()
         self.assertEqual(self.web.acks[0]["state"], "done")
         self.assertIn("回答", self.web.acks[0]["message"])
-        self.assertEqual(self.app.answers, [(TOPIC, TOKEN, {"answer_0": "都不合适，用标准库"}, "web-op-3")])
+        said = [{"text": "都不合适，用标准库", "by": "ou_owner", "mid": "web-op-3"}]
+        self.assertEqual(self.app.answers, [(TOPIC, TOKEN, {"answer_0": "都不合适，用标准库", answer_words.SPOKEN: said}, "web-op-3")])
         self.assertEqual(self.app.queued, [])
         self.assertEqual(self.app.steered, [])
 

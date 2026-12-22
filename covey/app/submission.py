@@ -25,6 +25,7 @@ from covey.cards.streaming import steer_label
 from covey.core.scheduler import (ANSWER_PREFIX, is_answer_continuation, keeps_slot, room_for, topic_limit,
                                   topic_waiting_for_question, worker_limit)
 from covey.core.butler import HOLD_STATUS, is_butler_root_or_track, traits_of
+from covey.core.spoken import of as spoken_of
 from covey.core.state import read_object, write_json
 from covey.core.turn_words import BOARD
 from covey.core.history_storage import recent_history
@@ -767,6 +768,7 @@ class Submission:
         )
         carry_device(job, ctx)
         job.turn_source = r.get(turn_source.FIELD) or {}  # A source it was made with goes on with it (app/turns/job_dispatch.py).
+        job.spoken = spoken_of(r)
         job.handoff = dict(r["handoff"]) if isinstance(r.get("handoff"), dict) else {}
         job.web_reply = agent_command.web_reply(r)  # A page's turn on a 直答话题 opened outside: where its reply goes (v106).
         job.top_message = str(r.get("top_message") or "")  # Its reactions too, once it is queued (publish_submission).
@@ -911,7 +913,7 @@ class Submission:
         sender_id: str = "", hold: float = 0, policy_retry: dict | None = None, steer: bool = False,
         source: dict | None = None, top: str = "", handoff: dict | None = None, handoff_ref: dict | None = None,
         web_reply: str = "", group_card_hold: bool = False, group_listen: bool = False,
-        group_listen_thread_id: str = "", group_listen_token: str = "",
+        group_listen_thread_id: str = "", group_listen_token: str = "", spoken: list | None = None,
     ) -> BridgeReplyJob | None:
         """Submit one message of ctx's topic as a new job of this Harness; ``sender_id`` is who sent it.
         ``hold``: seconds it waits before it starts (the butler's, app/butler/butler.py). ``policy_retry``: an
@@ -924,6 +926,8 @@ class Submission:
         say how the job stands, because its card is not under it (app/butler_reactions.py top_message: a message
         quoted from outside the topic's thread, or the answer, held note or supplement of one). ``web_reply``: where the
         reply of a turn the web page started in an outside 直答话题 goes (core/agent_command.py WEB_REPLY), '' for any other.
+        ``spoken``: what people said themselves in it (core/spoken.py), from where the message came in; none says that nobody did
+        (``content`` is then the Bridge's or an agent's wording, and no quote is proved by it).
         In a task runner it raises RuntimeError before anything is written or sent (Runtime.refuse_new_job): a runner never
         starts a job."""
         self.runtime.refuse_new_job()
@@ -991,6 +995,7 @@ class Submission:
             job.policy_retry = dict(policy_retry)
         if source:
             job.turn_source = dict(source)
+        job.spoken = list(spoken or ())
         if handoff:
             job.handoff = dict(handoff)
         ref = handoff_ref if isinstance(handoff_ref, dict) and handoff_ref else (

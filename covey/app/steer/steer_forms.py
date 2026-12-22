@@ -16,6 +16,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.project import custody
 from covey.core.jobs import upsert_job_record
 from covey.core.butler import traits, worded
+from covey.core.spoken import said
 from covey.core.state import read_json
 from covey.core.steer import SteerRefused
 from covey.app.turns.detached import update_queued
@@ -152,7 +153,8 @@ class SteerForms:
             return
         if not str(event.get("operator_id") or "") or self.runtime.access.is_owner(str(event.get("operator_id") or "")):
             custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat, "owner_spoke")
-        self.steer_queued_job(ctx, chat, queued, mid, text=text, form=source, raw=raw)
+        self.steer_queued_job(ctx, chat, queued, mid, text=text, form=source, raw=raw,
+                              by=str(event.get("operator_id") or ""))
 
     def submit_steer_form(self, ctx, chat, event, raw, fields, mid):
         source = event.get("message_id", "")
@@ -182,7 +184,7 @@ class SteerForms:
                 if not str(event.get("operator_id") or "") or self.runtime.access.is_owner(str(event.get("operator_id") or "")):
                     custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat, "owner_spoke")
                 saved = self.deliver_steer(ctx, job, text, delivery_id, receipt={"kind": "browse", "source": source},
-                                           later=later)
+                                           later=later, spoken=said(text, str(event.get("operator_id") or "")))
             except SteerRefused as exc:
                 # Nothing was sent: the same form takes the text again.
                 if not self.cards.repaint_browse_card(ctx, chat, mid, source, self.steer_form_card(

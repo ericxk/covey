@@ -84,7 +84,7 @@ class ButlerUnifiedCase(UnifiedCase):
         with mock.patch('covey.app.app.enrich_incoming_event') as enrich:
             # The event it was given, as enrich_incoming_event's (routing has named the quote parent_id by then).
             enrich.side_effect = lambda given, *args, **kwargs: SimpleNamespace(
-                text=content if model_text is None else model_text, display_text=content, event=given)
+                text=content if model_text is None else model_text, display_text=content, event=given, said=content)
             self.app.handle_event(event, self.ctx)
 
     def butler_jobs(self):
@@ -178,7 +178,7 @@ class RoutingTest(ButlerUnifiedCase):
         with mock.patch('covey.app.app.enrich_incoming_event') as enrich:
             def capture(given, *args, **kwargs):
                 seen.append(given)
-                return SimpleNamespace(text='[引用合并转发]\n处理这条转发', display_text='处理这条转发', event=given)
+                return SimpleNamespace(text='[引用合并转发]\n处理这条转发', display_text='处理这条转发', event=given, said='处理这条转发')
             enrich.side_effect = capture
             self.app.handle_event(event, self.ctx)
         self.assertEqual(self.job_of('om_2').topic_id, BUTLER)
@@ -888,7 +888,7 @@ class HoldTest(ButlerUnifiedCase):
         # The /p came while the forward was being read (``finish_pending_bare`` binds the job after it was claimed).
         def enrich(given, *args, **kwargs):
             self.assertIsNotNone(self.app.butler.claim_pending_bare(CHAT))
-            return SimpleNamespace(text='{}', display_text='{}', event=given)
+            return SimpleNamespace(text='{}', display_text='{}', event=given, said='{}')
 
         with mock.patch('covey.app.app.enrich_incoming_event', side_effect=enrich):
             self.app.handle_event(self.event('om_1', '{}', **self.FORWARD), self.ctx)

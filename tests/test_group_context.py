@@ -30,7 +30,7 @@ def item(mid, text, sender=MEMBER, *, at=1000, kind='text', sender_type='user', 
 
 def event(mid, content, sender='owner', **fields):
     return {'chat_id': 'group', 'chat_type': 'group', 'sender_type': 'user', 'sender_id': sender, 'message_id': mid,
-            'content': content, 'mentions': [BOT], 'create_time': '5000', **fields}
+            'message_type': 'text', 'content': content, 'mentions': [BOT], 'create_time': '5000', **fields}
 
 
 class GroupContextCase(UnifiedCase):

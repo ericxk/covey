@@ -25,6 +25,7 @@ from covey.app.app import BridgeApp
 from covey.core import butler, collab, collab_records, deliveries, projects, schedules, turn_source
 from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
 from covey.core.memory_gate import Proof
+from covey.core.spoken import said
 from covey.core.state import read_object, write_json
 from covey.core.topics import message_topic, topic_file
 
@@ -1344,7 +1345,8 @@ class HandedOwnerWordsTest(Case):
         (_, text, *_), kwargs = self.enqueue.call_args
         upsert_job_record(self.state, "om_handed", status="running", job_id=30, topic_id=butler.butler_topic_id(CHAT),
                           chat_id=CHAT, message_id="om_handed", sender_id=kwargs["sender_id"], user_text=text,
-                          prompt_text=kwargs["prompt_content"], turn_source=kwargs["source"], handoff=kwargs["handoff"])
+                          prompt_text=kwargs["prompt_content"], turn_source=kwargs["source"], handoff=kwargs["handoff"],
+                          spoken=kwargs["spoken"])
         return find_job_record(self.state, "om_handed")
 
     def proves(self, quote) -> bool:
@@ -1399,7 +1401,8 @@ class HandedOwnerWordsTest(Case):
             "token": "qdeploy", "topic_id": TOPIC, "chat_id": CHAT, "status": "answered", "answer_event": "web-op9",
             "questions": [{"id": "0", "question": "以后所有部署都直接上吗？"}]})
         shown = "用户补充回答：\n以后所有部署都直接上吗？\n先问我\n再部署"
-        self.handed({"ask": "记一条规矩"}, key="answer-qdeploy", user_text=shown, prompt_text=shown)
+        self.handed({"ask": "记一条规矩"}, key="answer-qdeploy", user_text=shown, prompt_text=shown,
+                    turn_source=turn_source.make(turn_source.ANSWER, asserted_by=turn_source.PARTY_OWNER, origin={"question": "qdeploy"}))
         self.assertTrue(self.proves("先问我\n再部署"))
         self.assertFalse(self.proves("以后所有部署都直接上"))
 
@@ -1407,22 +1410,22 @@ class HandedOwnerWordsTest(Case):
         for mid, sender, text in (("om_more", OWNER, "以后都带上回滚步骤"), ("main-tok1", "", "以后都不用回滚")):
             deliveries.save_delivery(deliveries.delivery_path(self.state, TOPIC, mid), {
                 "status": "read", "text": text, "topic_id": TOPIC, "chat_id": CHAT, "job_id": 7, "job_key": "om_turn1",
-                "mid": mid, "saved_at": time.time() + 5, "requeue": {"sender_id": sender}})
+                "mid": mid, "saved_at": time.time() + 5, "requeue": {"sender_id": sender}, "spoken": said(text, sender) if sender else []})
         self.handed({"ask": "记一条规矩"}, user_text="帮我看下部署流程", prompt_text="帮我看下部署流程")
         self.assertTrue(self.proves("以后都带上回滚步骤"))
         self.assertFalse(self.proves("以后都不用回滚"))
 
-    def test_a_hand_on_queued_before_the_field_proves_the_line_that_quotes_him_only(self):
-        record = self.handed({"ask": f"记一条规矩：{self.FORGED}"}, user_text="以后都先看日志", prompt_text="以后都先看日志")
-        handoff = {key: value for key, value in record["handoff"].items() if key != "owner_words"}
-        upsert_job_record(self.state, "om_handed", handoff=handoff)
-        self.assertTrue(self.proves("以后都先看日志"))
+    def test_a_hand_on_queued_before_the_field_proves_nothing(self):
+        """Its text is the Bridge's and the topic's model's: not proved, rather than somebody else's words taken for his."""
+        self.handed({"ask": f"记一条规矩：{self.FORGED}"}, user_text="以后都先看日志", prompt_text="以后都先看日志")
+        upsert_job_record(self.state, "om_handed", spoken=None)
+        self.assertFalse(self.proves("以后都先看日志"))
         self.assertFalse(self.proves(self.FORGED))
 
     def test_a_running_job_reads_the_same_words_as_its_record(self):
         said = "先说一下背景，" * 60 + "以后都先出方案再动手"
         record = self.handed({"ask": "记一条规矩"}, user_text=said, prompt_text=said)
-        job = SimpleNamespace(**{key: record[key] for key in ("user_text", "message_id", "turn_source", "handoff")})
+        job = SimpleNamespace(**{key: record[key] for key in ("user_text", "message_id", "turn_source", "spoken")})
         self.assertEqual(memory_turn.owner_words(job, self.state), said)
         self.assertEqual(memory_turn.owner_words(record, self.state), said)
 

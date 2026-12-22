@@ -2,17 +2,26 @@
 (tests/test_structure.py MemoryWriteTest), in the app layer, where who is served is known (app/access.py).
 
 - ``by_click``: the owner's own click (a card's, the web page's) proves itself: app/access.py ``is_owner``.
-- ``prove``: a Proof of a quote in a turn of his (T908 M3a: 记忆自己长, a checkpoint's memory, the butler's memory_save). The
-  job is his own words (core/turn_source.py ``level`` owner, of a source whose words are his, his turn by app/access.py
-  ``owner_turn``) and the quote a run of them (app/memory/memory_turn.py ``owner_words``: of an answer's turn only what he
-  answered, never the question's words), whitespace aside. Anything else (no job, a quote that is not his) proves nothing:
-  the write is then nobody's word but the writer's, never 你说的.
+- ``prove``: a Proof of a quote in a turn (T908 M3a: 记忆自己长, a checkpoint's memory, the butler's memory_save): a run of one
+  message he said to it himself, whitespace aside (``owner_rows``). What was said is read of one place, the turn's and its
+  supplements' ``spoken`` (core/spoken.py), written where each message came in; never out of a text the Bridge or a model
+  worded (a forward, a quote, a question, a hand-on, an edit's heading). Anything else (no job, a quote that is not his)
+  proves nothing: the write is then nobody's word but the writer's, never 你说的.
+
+A record of a release before the field has only its text: ``old_words`` takes his words out of one where nothing else can be
+in it, and gives none otherwise (a quote is then not proved, never somebody else's words taken for his).
 """
 from __future__ import annotations
 
-from covey.core import turn_source
-from covey.core.jobs import job_path, read_job_record
+import re
+
+from covey.core import spoken, turn_source
+from covey.core.attachments import message_words
+from covey.core.jobs import job_field, job_path, read_job_record
 from covey.core.memory_gate import Proof, Proven
+from covey.core.message_ref import EDIT_HEAD
+
+_SENTENCE = re.compile(r"[^。！？!?；;\n]*(?:[。！？!?；;]+|\n|$)")
 
 
 def by_click(access, open_id: str, via: str, *, question: str = "") -> Proven | None:
@@ -36,37 +45,89 @@ def said_in(quote, said) -> bool:
     return bool(quote) and quote in _squash(said)
 
 
-def owner_words(access, state_dir, record) -> str:
-    """The owner's own words of the turn of job ``record`` when they are his (the module's docstring); '' when they are not,
-    or cannot be told."""
-    from covey.app.memory.memory_turn import owner_words as words
+def sentences_of(quote, text) -> str:
+    """The whole sentences of ``text`` the ``quote`` is in, everywhere it is, a line each; '' when it is in none. A line that
+    heads a list ("本专项的规矩：") comes with the lines under it: what it says of them is said of each."""
+    wanted, whole = _squash(quote), _squash(text)
+    if not wanted:
+        return ""
+    spans, at = [], 0  # Of each sentence: where it is in ``whole``.
+    for piece in filter(str.strip, _SENTENCE.findall(str(text))):
+        spans.append((at, at + len(_squash(piece)), piece.strip()))
+        at = spans[-1][1]
+    taken, start = set(), whole.find(wanted)
+    while start >= 0:
+        taken |= {index for index, (first, last, _) in enumerate(spans) if first < start + len(wanted) and start < last}
+        start = whole.find(wanted, start + 1)
+    heads = {max(above) for index in taken if (above := [i for i in range(index) if spans[i][2].endswith(("：", ":"))])}
+    return "\n".join(spans[index][2] for index in sorted(taken | heads))
 
-    if not isinstance(record, dict) or turn_source.level(record) != turn_source.LEVEL_OWNER:
+
+def old_words(job, state_dir=None) -> str:
+    """The words of who sent the turn of ``job`` (a job or its record) of a release before ``spoken``, out of its
+    ``user_text``: of an answer's turn what he answered and added, once its question record (under ``state_dir``) tells them
+    from the questions exactly; of a feedback the feedback. '' where his words cannot be told from the Bridge's or a model's:
+    a hand-on, an edited message, an answer whose questions are not found."""
+    from covey.app.answers import ANSWER_START, FEEDBACK_START, answer_parts
+    from covey.app.turns.answer_cards import asked_questions
+
+    said = str(job_field(job, "user_text"))
+    if turn_source.kind(job) == turn_source.HANDOVER or said.lstrip().startswith(EDIT_HEAD):
         return ""
-    if not turn_source.behavior(record).owner_words:
+    if said.startswith(FEEDBACK_START):
+        return said[len(FEEDBACK_START):]
+    if not said.lstrip().startswith(ANSWER_START):
+        return message_words(said)  # Not an answer's: no question record to read (a topic's every turn is read when it is tidied).
+    # A turn run again has an id of its own; its source still names the question.
+    token = turn_source.origin(job).get("question", "")
+    turn = "answer-" + token if token else str(job_field(job, "message_id"))
+    asked = [text.replace("\r\n", "\n").strip() for text in asked_questions(state_dir, turn)] if state_dir is not None else []
+    parts = answer_parts(said, asked)
+    if not asked or [text for kind, text in parts if kind == "question"] != asked:
         return ""
-    try:
-        if not access.owner_turn(str(record.get("chat_id") or ""), str(record.get("sender_id") or "")):
-            return ""
-    except Exception:  # noqa: BLE001 - not known to be his
-        return ""
-    return words(record, state_dir)
+    return "\n".join(text for kind, text in parts if kind in ("answer", "note"))
+
+
+def turn_rows(state_dir, record) -> list:
+    """Everything people said themselves to the turn of job ``record`` (core/spoken.py rows, whoever said them): what it began
+    with, then the supplements its model took in (app/butler/butler_handoff.py ``took``). Not one it never read, which is
+    a turn of its own or nobody's yet."""
+    from covey.app.butler.butler_handoff import took
+
+    rows = spoken.of(record)
+    if rows is None:
+        his = turn_source.level(record) == turn_source.LEVEL_OWNER and turn_source.behavior(record).owner_words
+        rows = spoken.said(old_words(record, state_dir), str(record.get("sender_id") or ""),
+                           str(record.get("message_id") or "")) if his else []
+    return spoken.latest([*rows, *(row for delivery in took(state_dir, record) for row in spoken.of(delivery) or ())])
+
+
+def owner_rows(access, state_dir, record) -> list:
+    """The rows of ``turn_rows`` the owner said (app/access.py ``owner_turn`` of who said each)."""
+    chat, kept = str(record.get("chat_id") or ""), []
+    for row in turn_rows(state_dir, record):
+        try:
+            if access.owner_turn(chat, str(row.get("by") or "")):
+                kept.append(row)
+        except Exception:  # noqa: BLE001 - not known to be his
+            continue
+    return kept
 
 
 def prove(access, state_dir, proof: Proof, *, job_key: str = "") -> Proven | None:
-    """The Proven of ``proof`` when the owner's words it quotes are found in the job ``job_key``'s turn (the module's
-    docstring): of his level, the job's message id its ``message_id`` (one ``proof`` names must be that one), the question the
-    turn answered its ``question``; None when
-    there is no such job, it is not his words, or ``proof.quote`` is not a run of them."""
+    """The Proven of ``proof`` when the words it quotes are in one message the owner said to the turn of job ``job_key``
+    (``owner_rows``): of his level, the job's message id its ``message_id`` (one ``proof`` names must be that one), the question
+    the turn answered its ``question``, ``said`` the whole sentences the quote is in; None when there is no such job or
+    ``proof.quote`` is not a run of his words."""
     record = read_job_record(job_path(state_dir, job_key)) if job_key and "/" not in job_key else None
-    if record is None or not proof.quote:
+    if record is None or not _squash(proof.quote):
         return None
     message = str(record.get("message_id") or "")
     if proof.message_id and proof.message_id != message:
         return None
-    said = owner_words(access, state_dir, record)
-    if not said_in(proof.quote, said):
+    said = [found for row in owner_rows(access, state_dir, record) if (found := sentences_of(proof.quote, row["text"]))]
+    if not said:
         return None
     question = turn_source.origin(record).get("question", "")  # The question the turn answered, as its source says.
     return Proven(Proof(message_id=message, question=question if proof.question in ("", question) else "", quote=proof.quote,
-                        via=proof.via), turn_source.LEVEL_OWNER, said=proof.quote)
+                        via=proof.via), turn_source.LEVEL_OWNER, said="\n".join(said))

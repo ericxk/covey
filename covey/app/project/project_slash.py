@@ -414,7 +414,7 @@ class ProjectSlash:
                 self._repaint(ctx, chat, source, cards.picker_card(rows, selected_id=pid, text=text, notice=notice),
                               fallback_text=notice, event_id=event_id),
             ),
-            event_id=event_id,
+            event_id=event_id, by=str(event.get("operator_id") or ""),
         )
 
     def _reset_card_sent(self, state: Path, source: str) -> None:

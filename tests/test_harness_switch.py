@@ -177,7 +177,8 @@ class HarnessSwitchTests(UnifiedCase):
         """换配置 committed while the message was being read (its details, ~0.5 s): it is submitted to the
         topic's new Harness, and its history line written once."""
         event = self.event('m2', 'please continue', root='src')
-        message = type('Message', (), {'text': 'please continue', 'display_text': 'please continue', 'event': event})()
+        message = type('Message', (), {'text': 'please continue', 'display_text': 'please continue', 'event': event,
+                                       'said': 'please continue'})()
 
         def enrich(*args, **kwargs):
             self.switch_to()
@@ -193,7 +194,8 @@ class HarnessSwitchTests(UnifiedCase):
         from covey.app.app import HARNESS_CHANGED_REPLY
         from covey.app.submission import HarnessChanged, Submission
         event = self.event('m3', 'please continue', root='src')
-        message = type('Message', (), {'text': 'please continue', 'display_text': 'please continue', 'event': event})()
+        message = type('Message', (), {'text': 'please continue', 'display_text': 'please continue', 'event': event,
+                                       'said': 'please continue'})()
         with mock.patch('covey.app.app.enrich_incoming_event', return_value=message), \
                 mock.patch.object(Submission, 'enqueue_chat_job', side_effect=HarnessChanged('moved')):
             self.app.handle_event(event, self.ctx)

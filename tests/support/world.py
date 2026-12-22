@@ -112,7 +112,7 @@ class TopicFixture:
 
     def receive(self, message, content, root="", thread=""):
         self.app.handle_event({"chat_id": "oc_chat", "sender_id": "ou_user", "message_id": message,
-                             "content": content, "root_id": root, "thread_id": thread}, self.ctx, fetch_message_details=False)
+                             "message_type": "text", "content": content, "root_id": root, "thread_id": thread}, self.ctx, fetch_message_details=False)
 
     def work(self):
         job = self.app.runtime.jobs.queue.get_nowait()
@@ -179,6 +179,7 @@ class UnifiedCase(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.work = self.root / 'project'
         self.work.mkdir()
+        self.state_dir = self.make_state_dir()
         self.logs = []
         self.app, self.ctx = self.bridge()
         for name in self.app.apps:
@@ -199,6 +200,10 @@ class UnifiedCase(unittest.TestCase):
             app.harness.started = True
             app.models.prepare_submission_context = lambda ctx: ctx
 
+    def make_state_dir(self):
+        """Where the Bridge keeps its state: a case run in both of its modes gives support/state_db.py's."""
+        return self.root / 'state'
+
     def bridge(self):
         """A UnifiedBridgeApp over this state directory, paired with ``owner`` and logging
         into ``self.logs``. Called again it is the Bridge after a restart (nothing mocked)."""
@@ -210,7 +215,7 @@ class UnifiedCase(unittest.TestCase):
             importlib.import_module(mod)
 
         app = UnifiedBridgeApp(script_path=REPO / 'bin/covey_bridge.py')
-        args = app.build_parser().parse_args(['--workdir', str(self.work), '--state-dir', str(self.root / 'state'),
+        args = app.build_parser().parse_args(['--workdir', str(self.work), '--state-dir', str(self.state_dir),
                                               '--profile', 'test-bot'])
         ctx = app.build_context(args)
         quiet(app, self.logs)
@@ -235,7 +240,8 @@ class UnifiedCase(unittest.TestCase):
     def receive(self, mid, content, root='', display=None):
         with mock.patch('covey.app.app.enrich_incoming_event') as enrich:
             event = self.event(mid, content, root)
-            enrich.return_value = type('Message', (), {'text': content, 'display_text': display or content, 'event': event})()
+            enrich.return_value = type('Message', (), {'text': content, 'display_text': display or content, 'event': event,
+                                                     'said': content})()
             self.app.handle_event(event, self.ctx)
 
     def said(self):

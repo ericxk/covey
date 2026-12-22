@@ -47,6 +47,7 @@ from covey.core.roster import NAMES
 from covey.core.state import claim_once, utc_now_iso
 from covey.core.workspaces import load_config
 from covey.feishu.events import REPLY_CONTEXT
+from covey.feishu.media import OWN_WORDS
 from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.feishu.transport import last_failure
 
@@ -287,7 +288,7 @@ class Welcome:
             return
         event = {"message_id": message_id, "chat_id": chat, "chat_type": "p2p", "sender_id": self.runtime.owner_open_id or "",
                  "sender_type": "user", "message_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False),
-                 REPLY_CONTEXT: True, "create_time": str(int(time.time() * 1000))}
+                 REPLY_CONTEXT: True, OWN_WORDS: "", "create_time": str(int(time.time() * 1000))}  # The words are the Bridge's.
         try:
             self.hear(event, ctx)
         except Exception as exc:  # noqa: BLE001 - the message is in the chat; typed again it is answered

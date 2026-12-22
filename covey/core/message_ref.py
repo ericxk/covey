@@ -58,6 +58,9 @@ BRIDGE_SYNTHETIC_PREFIXES = (
 # All synthetic message ID prefixes generated internally for turns without a Feishu message of their own.
 SYNTHETIC_MESSAGE_PREFIXES = OWNER_SYNTHETIC_PREFIXES + BRIDGE_SYNTHETIC_PREFIXES
 
+# What an edited message's text begins with as it reaches a model (app/steer/source_watch.py edited_text): the Bridge's words.
+EDIT_HEAD = "【用户编辑了刚才的消息】修改后的全文如下，以它为准；按原文已经做了的部分，需要时调整："
+
 
 def unwrap_edit_id(value) -> str:
     """Strip ``edit-<id>-<stamp>`` wrappers around a message ID, returning '' on malformed input."""

@@ -27,6 +27,7 @@ from covey.core.history_storage import recent_history
 from covey.core.topics import remember_topic_message, resolve_reply_target, retired_text, retired_topic, topic_file
 from covey.core.turn_words import retry_hint
 from covey.app.answers import ASK_PREFIX
+from covey.app.memory import memory_proof
 from covey.app.card_actions import RETIRED_TEXT, action_value
 from covey.app.card_lanes import after_ack
 from covey.cards.elements import md
@@ -1023,6 +1024,7 @@ class TaskControls(Redelivery):
         if record.get(turn_source.FIELD):
             # The same turn again keeps where it came from (a 协作 continuation stays one: its words are not the owner's).
             job.turn_source = dict(record[turn_source.FIELD])
+        job.spoken = memory_proof.turn_rows(ctx.state_dir, record)  # What was said to it, as it began and while it ran.
         if fallback:
             job.policy_retry = {name: fallback[name] for name in ("of", "category", "model")}
         elif record.get("policy_retry") and model_override is None:

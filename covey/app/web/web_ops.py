@@ -121,7 +121,7 @@ from urllib.parse import quote
 from covey.app.turns import auto_retry, detached, live, policy_retry, reply_docs, worker_failover
 from covey.app.project import custody, project_clicks, project_context, project_lead, project_loop, project_members, project_tools
 from covey.app.memory import memory_collect, memory_proof
-from covey.app.answers import (ATTACHMENTS, WEB, AnswerBy, AnswerIncomplete, answer_fields, delegate_fields, skip_all_fields,
+from covey.app.answers import (ATTACHMENTS, SPOKEN, WEB, AnswerBy, AnswerIncomplete, answer_fields, delegate_fields, skip_all_fields,
                                submitted_answer)
 from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
@@ -144,6 +144,7 @@ from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.scheduler import is_answer_continuation, topic_waiting_for_question
+from covey.core.spoken import said as said_by
 from covey.core.state import read_for_write, read_object, write_json
 from covey.core.statuses import NOT_ENDED
 from covey.core.steer import SteerRefused, SteerUncertain
@@ -154,6 +155,7 @@ from covey.cards.question_cards import SET_ASIDE, SUPPLEMENT
 from covey.feishu import docs as feishu_docs
 from covey.feishu.drive import DriveError
 from covey.feishu.events import REPLY_CONTEXT
+from covey.feishu.media import OWN_WORDS
 
 DONE, FAILED = "done", "failed"
 SAY_CHARS = 20000
@@ -650,7 +652,8 @@ class Ops(GroupOps):
         if resolved_room is None and not web_reply:
             topic = self.aimed(topic, payload)
         if is_butler_root_or_track(topic, chat):
-            return self.tell_butler(chat, row, self.attach(state, butler_topic_id(chat), text, files, reuse_ids=reuse_ids))
+            return self.tell_butler(chat, row, self.attach(state, butler_topic_id(chat), text, files, reuse_ids=reuse_ids),
+                                    words=text)
         from covey.core.topics import is_branch_discarded
         if is_branch_discarded(state, topic):
             raise ValueError("这条支线已经舍弃归档，不能继续发消息")
@@ -722,7 +725,8 @@ class Ops(GroupOps):
             if after_rows:
                 attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
                 waiting_rows = sorted(after_rows, key=lambda r: float(r.get("created_at") or 0))
-                app.questions.hold_note(where, chat, text, message, waiting_rows, attachments=attachments_block)
+                app.questions.hold_note(where, chat, text, message, waiting_rows, attachments=attachments_block,
+                                        spoken=said_by(text, owner, message))
                 return "话题已转为由你亲自跟进，原本交给负责人的问题卡已发到对话里；你刚才说的话已暂存为补充说明，选好答案后会一起带上"
         steering = app.steering
         # When target_job_id is given, only deliver to that running job; otherwise pick the active task for old clients.
@@ -770,6 +774,7 @@ class Ops(GroupOps):
                     **({"panel_origin": panel.as_history()} if panel is not None else {}),
                 }
                 saved = steering.deliver_steer(where, live, prompt, message, shown=text, asked=message_words(text), requeue=requeue,
+                                               spoken=said_by(raw_text, owner, message),
                                                **({"history_extra": origin_meta} if origin_meta else {}))
                 _stamp_job_source_op(state, str(getattr(live, "message_id", "") or ""), op_id, supplement=True)
                 inbound_ledger.note(state, message, "supplement", topic_id=topic, job_id=live.job_id,
@@ -793,7 +798,7 @@ class Ops(GroupOps):
             **origin_meta,
         })
         queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=prompt, sender_id=owner,
-                                                 web_reply=web_reply)
+                                                 web_reply=web_reply, spoken=said_by(raw_text, owner, message))
         if queued is not None:
             _stamp_job_source_op(state, message, op_id)
         inbound_ledger.note(state, message, "job" if queued is not None else "not_queued", topic_id=topic,
@@ -1010,9 +1015,10 @@ class Ops(GroupOps):
             raise ValueError("这个专项的负责人话题读不到，话没有发出")
         return found[0]
 
-    def tell_butler(self, chat, row, text) -> str:
+    def tell_butler(self, chat, row, text, words=None) -> str:
         """``text`` as the owner's message at the top level of the private chat (``hear``); the butler's route is the one a Feishu
-        message takes. ValueError (said to the page) when the butler is off or cannot take it."""
+        message takes. ``words``: what he typed, when ``text`` lists his files too (the page's own message says no more).
+        ValueError (said to the page) when the butler is off or cannot take it."""
         owner = self.runtime.access.owner_id()
         if self.hear is None or not owner:
             raise ValueError("管家现在收不了网页上的话")
@@ -1021,6 +1027,7 @@ class Ops(GroupOps):
         event = {"message_id": message, "chat_id": chat, "chat_type": "p2p", "sender_id": owner, "sender_type": "user",
                  "message_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False),
                  REPLY_CONTEXT: True, "create_time": str(int(time.time() * 1000)),
+                 OWN_WORDS: text if words is None else words,
                  **({"source_op": op_id} if op_id else {})}
         why = self.hear(event)
         if why:
@@ -1062,10 +1069,11 @@ class Ops(GroupOps):
         token = str(record.get("token"))
         app, ctx = self.topic(state, chat, topic)
         answer_text = str(text or "").strip() or web_images.scrub(attachments)
-        fields = {"answer_0": answer_text, **({ATTACHMENTS: attachments} if attachments else {})}
+        owner, message = self.runtime.access.owner_id(), PREFIX + str(row.get("op_id"))
+        fields = {"answer_0": answer_text, SPOKEN: said_by(text, owner, message),
+                  **({ATTACHMENTS: attachments} if attachments else {})}
         try:
-            app.questions.submit_answer(ctx, chat, token, fields, PREFIX + str(row.get("op_id")),
-                                        by=self.web_by(row))  # The page is the owner's.
+            app.questions.submit_answer(ctx, chat, token, fields, message, by=self.web_by(row))  # The page is the owner's.
         except ValueError:
             latest = read_object(state / "questions" / (token + ".json"))
             if latest and latest.get("status", "pending") != "pending":
@@ -2127,6 +2135,9 @@ class Ops(GroupOps):
             new_prompt = reword(old_prompt, label, new_words, prior=prior)
             target.user_text = full_text
             target.prompt_text = new_prompt
+            # In place of what he said before, which is taken back even when nothing is said instead (his files alone).
+            target.spoken = [*said_by(new_words, self.runtime.access.owner_id(), target.message_id),
+                             *(row for row in target.spoken or () if row.get("mid") != target.message_id)]
             snapshot = getattr(target, "history_snapshot", None)
             if isinstance(snapshot, list):
                 for item in reversed(snapshot):
@@ -2135,7 +2146,7 @@ class Ops(GroupOps):
                         if item.get("display_content"):
                             item["display_content"] = full_text
                         break
-            upsert_job_record(state, target.message_id, user_text=full_text, prompt_text=new_prompt)
+            upsert_job_record(state, target.message_id, user_text=full_text, prompt_text=new_prompt, spoken=target.spoken)
             detached.update_queued(state, target)
             history_path = getattr(target, "history_path", None) or (state / "topics" / topic / "history.jsonl")
             update_history_message(Path(history_path), str(target.message_id or ""), new_words, display_content=full_text)

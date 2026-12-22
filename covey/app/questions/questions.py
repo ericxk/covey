@@ -38,7 +38,7 @@ from covey.cards.elements import md
 from covey.cards.question_cards import (DELEGATE, FIELD_PREFIXES, FOLDED, FORM_FIELDS, FORM_PAGE, SET_ASIDE, SET_ASIDE_ANSWER,
                                         SET_ASIDE_HELD, SET_ASIDE_SETTLED, SUPPLEMENT, answer_notice_card, aside_offered,
                                         folded, folded_refusal, page_count, with_dedup)
-from covey.app.answers import (ATTACHMENTS, CARD, CHOSE_RECOMMENDED, WEB, answer_by, answer_message, answer_title, by_fields,
+from covey.app.answers import (ATTACHMENTS, CARD, CHOSE_RECOMMENDED, SPOKEN, WEB, answer_by, answer_message, answer_spoken, answer_title, by_fields,
                                chose_recommended, continuation_source, from_fields, open_id_of, question_feedback_fields,
                                set_aside_answers, set_aside_message, submitted_answer, via_of)
 from covey.core.turn_source import PARTY_BRIDGE, PARTY_BUTLER, PARTY_LEAD, PARTY_OWNER
@@ -48,6 +48,7 @@ from covey.app.questions.native_questions import NativeQuestions, turn_output
 from covey.app.questions.question_display import QuestionDisplay, question_card_lock
 from covey.app.project.triage import Triage
 from covey.core import state_router
+from covey.core.spoken import earlier, of as spoken_of
 from covey.core.state import Unreadable, read_for_write, read_json, read_object, write_private_text
 from covey.core.web_sync import PREFIX as WEB_OP_PREFIX, is_web_message
 from covey.core.history_storage import append_history
@@ -246,14 +247,17 @@ class Questions:
         if top:
             butler_reactions.top_took(self.messenger, ctx.profile, top, self.runtime.log)
 
-    def submit_question_feedback(self, ctx, chat, token, text, event_id, attachments="", *, top="", by=None):
+    def submit_question_feedback(self, ctx, chat, token, text, event_id, attachments="", *, top="", by=None, spoken=None):
         """提交反馈 on a question's feedback form, or 当作反馈 on a held note (clicks both): ``text`` as the feedback answer to
         question ``token``. Handed to the task runner that asked it (``forward_answer``, whose wait for the runner's receipt
         is up to ANSWER_TIMEOUT) once the click is acknowledged, in the topic's follow-ups; a refusal then is said as the
         click's (app/card_lanes.py reporting). Answered here (``submit_answer``, its slow part after the acknowledgement
-        too) when no runner has the question."""
+        too) when no runner has the question. ``spoken``: what was said (core/spoken.py) when that is not ``text`` as the
+        clicker wrote it: a held note's own words, which may be an agent's."""
         record = scoped_question(ctx, chat, token)
         fields = question_feedback_fields(record["questions"], text)
+        if spoken is not None:
+            fields[SPOKEN] = spoken
         if attachments:
             fields[ATTACHMENTS] = attachments
         submit = functools.partial(self.submit_answer, ctx, chat, token, fields, event_id, **({"top": top} if top else {}),
@@ -467,8 +471,13 @@ class Questions:
             picks = (chose_recommended(record["questions"], answers)
                      if topic_first.enabled() and given_by.get("party") not in (PARTY_LEAD, PARTY_BRIDGE)
                      and response.get("response_kind") not in (DELEGATE, night_auto_advance.KIND) else {})
+            # Resubmitted (``reconcile_saved``), the words are the saved answer's; else what came with it, or what its card says.
+            spoken = spoken_of(record) if record.get("reconcile_saved") else spoken_of({"spoken": fields.get(SPOKEN)})
+            if spoken is None:
+                spoken = answer_spoken({**record, "answers": answers, "answer_by": given_by, **response}, open_id_of(answer_by(by)))
             record = transition_question(path, {"pending"}, status="submitting", answers=answers, answer_event=event_id,
                                          answered_at=now,  # For the group card's "张三 · 14:05" (core/by_line.py).
+                                         spoken=spoken,
                                          **({"answer_by": given_by} if given_by else {}),
                                          **({"answer_by_id": member} if member else {}),
                                          **({CHOSE_RECOMMENDED: picks} if picks else {}), **response)
@@ -667,9 +676,12 @@ class Questions:
                     inherited_handoff = {"kind": "continuation", "cross_project_ask": dict(cross)}
             # A page's turn on a 直答话题 opened outside (v106) goes on where its reply was to go.
             reply = agent_command.web_reply(record) or agent_command.web_reply(answered_job or {})
+            # What was said to the turn that asked goes on with it, then the answer, then the notes people left meanwhile.
+            asked = memory_proof.turn_rows(ctx.state_dir, answered_job) if answered_job else []
+            spoken = [*earlier(asked), *(spoken_of(record) or ()), *(row for note in notes for row in spoken_of(note) or ())]
             continuation = self.enqueue_continuation(ctx, text, chat, "answer-" + token, prior, title=title,
                                                      display=shown, policy_retry=policy_retry, sender_id=sender_id,
-                                                     **({"top": top} if top else {}), **({"source": source} if source else {}),
+                                                     spoken=spoken, **({"top": top} if top else {}), **({"source": source} if source else {}),
                                                      **({"handoff": inherited_handoff} if inherited_handoff else {}),
                                                      **({"web_reply": reply} if reply else {}))
             if continuation is None:
@@ -730,7 +742,7 @@ class Questions:
     def show_answer_notice(self, ctx, chat, token, text, mid):
         return self.display.show_answer_notice(ctx, chat, token, text, mid)
 
-    def queue_ask(self, ctx, chat, shown, text, message_id, *, title="", prior=None, sender="", web_reply=""):
+    def queue_ask(self, ctx, chat, shown, text, message_id, *, title="", prior=None, sender="", web_reply="", spoken=None):
         """A 先问一句 in ctx's topic, from a 代发草稿 card (app/proxy/owner_send.py): ``text`` (what the model
         reads; ``shown`` the owner's words, which its card shows) written to the topic's history, then queued the way a
         message of the topic is (app/submission.py enqueue_chat_job with ``steer``): into the task the topic runs, as
@@ -743,7 +755,7 @@ class Questions:
             return None
         append_history(ctx.history_path, "user", text, {"message_id": message_id})
         return self.enqueue_chat_job(ctx, shown, chat, message_id, prompt_content=text, recovery_context=prior,
-                                     title=title, sender_id=sender, steer=True, web_reply=web_reply)
+                                     title=title, sender_id=sender, steer=True, web_reply=web_reply, spoken=spoken)
 
     def turn_page(self, ctx, chat, token, fields, page):
         """下一页 or 上一页 on a group of questions that is on several pages (cards/question_cards.py PAGE_SIZE): what the page's
@@ -973,7 +985,7 @@ class Questions:
             self.runtime.log(f"held notes not settled: {type(exc).__name__}")
 
     def enqueue_continuation(self, ctx, text, chat, message_id, recovery_context, title="", display="",
-                             policy_retry=None, sender_id="", top="", source=None, handoff=None, web_reply=""):
+                             policy_retry=None, sender_id="", top="", source=None, handoff=None, web_reply="", spoken=None):
         """Queue the job that carries an answer on; a task runner asks its bridge to do this.
 
         `display` is the request its card shows when `text` carries lines meant only for the model; `policy_retry`
@@ -982,16 +994,17 @@ class Questions:
         stands (app/butler_reactions.py top_message); the Bridge's alone (a task runner's answers are clicks). `source`:
         its 轮次来源 (app/answers.py continuation_source), none for one of no known party. `handoff`: inherited cross-project
         anchor carried from the answered turn when present. `web_reply`: where the answered page's turn on a 直答话题 opened
-        outside was to send its reply (core/agent_command.py WEB_REPLY), '' for any other."""
+        outside was to send its reply (core/agent_command.py WEB_REPLY), '' for any other. `spoken`: what people said themselves
+        in what it carries on (core/spoken.py)."""
         if self.runtime.runner is not None:
             return self.runtime.runner.enqueue(self.harness.spec.name, ctx, text, chat, message_id, recovery_context,
                                                title=title, display=display, policy_retry=policy_retry,
-                                               sender_id=sender_id, **({"source": source} if source else {}),
+                                               sender_id=sender_id, spoken=spoken, **({"source": source} if source else {}),
                                                **({"handoff": handoff} if handoff else {}),
                                                **({"web_reply": web_reply} if web_reply else {}))
         return self.enqueue_chat_job(ctx, display or text, chat, message_id, prompt_content=text,
                                      recovery_context=recovery_context, title=title, policy_retry=policy_retry,
-                                     sender_id=sender_id, **({"top": top} if top else {}),
+                                     sender_id=sender_id, spoken=spoken, **({"top": top} if top else {}),
                                      **({"source": source} if source else {}),
                                      **({"handoff": handoff} if handoff else {}), web_reply=web_reply)
 
@@ -1021,8 +1034,8 @@ class Questions:
     def undelivered_checkpoint_jobs(self, ctx, chat):
         return self.checkpoints.undelivered_jobs(ctx, chat)
 
-    def hold_note(self, ctx, chat, text, mid, pending, attachments="", *, top="", by=""):
-        return self.notes.hold_note(ctx, chat, text, mid, pending, attachments=attachments,
+    def hold_note(self, ctx, chat, text, mid, pending, attachments="", *, top="", by="", spoken=None):
+        return self.notes.hold_note(ctx, chat, text, mid, pending, attachments=attachments, spoken=spoken,
                                     **({"top": top} if top else {}), **({"by": by} if by else {}))
 
     def note_action(self, ctx, chat, raw, mid, *, by=None):

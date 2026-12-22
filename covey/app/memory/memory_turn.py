@@ -40,11 +40,11 @@ from pathlib import Path
 
 from covey.app import assist
 from covey.app.project import project_context
-from covey.app.memory import knowledge_turn, memory_picks
+from covey.app.memory import knowledge_turn, memory_picks, memory_proof
 from covey.app.prompts import memory_rules_block, memory_tail_block
 from covey.core import memory, memory_review, memory_search, memstore, projects, topic_gist
-from covey.core import home, turn_source
-from covey.core.butler import handover_words, is_butler_topic
+from covey.core import home, spoken, turn_source
+from covey.core.butler import is_butler_topic
 from covey.core.butler_opened import handed_on
 from covey.core.jobs import job_field, job_key, topic_job_records, upsert_job_record
 from covey.core.paths import entry_script
@@ -89,30 +89,16 @@ class Plan:
 
 
 def owner_words(job, state_dir=None) -> str:
-    """The owner's own words of the turn of ``job`` (a job or its record): its ``user_text``, but of an answer's turn
-    (app/answers.py answer_message) only what he answered and the notes he added, and of a feedback only the feedback; the
-    question's own words, written by the Bridge or a model, are never his. ``state_dir``: where the question record is, to
-    tell an answer of several lines from its question exactly (app/turns/answer_cards.py asked_questions).
-
-    A topic's hand-on to the butler is worded by the Bridge and that topic's model: his words are the hand-on's
-    ``owner_words`` field, whole, which the Bridge took from the topic's turn (app/butler/butler_asks.py spoken_words). One
-    queued by a release before the field has the line of its message that quotes him, cut short."""
-    from covey.app.turns.answer_cards import asked_questions
-    from covey.app.answers import ANSWER_START, FEEDBACK_START, answer_parts
-    said = str(job_field(job, "user_text"))
-    if turn_source.kind(job) == turn_source.HANDOVER:
-        handoff = job_field(job, "handoff")
-        kept = handoff.get("owner_words") if isinstance(handoff, dict) else None
-        return kept if isinstance(kept, str) else handover_words(said)
-    if said.startswith(FEEDBACK_START):
-        return said[len(FEEDBACK_START):]
-    if not said.lstrip().startswith(ANSWER_START):
-        return said  # Not an answer's: no question record to read (a topic's every turn is read this way when it is tidied).
-    asked = asked_questions(state_dir, str(job_field(job, "message_id"))) if state_dir is not None else []
-    parts = answer_parts(said, asked)
-    if parts:
-        return "\n".join(text for kind, text in parts if kind in ("answer", "note"))
-    return said
+    """What who sent the turn of ``job`` (a job or its record) said in it himself (core/spoken.py ``spoken``): a message as he
+    wrote it, of an answer's turn what he answered and the notes he added, of a topic's hand-on to the butler what he said in
+    the topic. Never the words the Bridge or a model put around them, nor what somebody else said, nor what he said to the turn
+    before an answer's. A record of a release before the field: app/memory/memory_proof.py ``old_words`` (the question record of
+    an answer is under ``state_dir``)."""
+    rows = spoken.of(job)
+    if rows is None:
+        return memory_proof.old_words(job, state_dir)
+    sender = str(job_field(job, "sender_id"))
+    return spoken.joined(row for row in rows if not row.get("earlier") and (not sender or row.get("by") in ("", sender)))
 
 
 def active(ctx) -> bool:

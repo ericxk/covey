@@ -162,7 +162,10 @@ class SwitchTest(unittest.TestCase):
 class OwnerWordsTest(Case):
     def test_an_answers_turn_is_what_he_answered_and_added_never_the_question(self):
         said = "用户补充回答：\n要不要再单独加一个「整理」？\n不加，看板卡里有就够（推荐）\n\n用户补充说明：\n以后这类按推荐走"
-        words = memory_turn.owner_words({"user_text": said, "message_id": "answer-0123456789abcdef"}, self.state)
+        old = {"user_text": said, "message_id": "answer-0123456789abcdef"}  # A record of before ``spoken``.
+        self.assertEqual(memory_turn.owner_words(old, self.state), "")  # Its question is on no record: whose line is whose cannot be told.
+        write_json(self.state / "questions" / "0123456789abcdef.json", {"questions": [{"question": "要不要再单独加一个「整理」？"}]})
+        words = memory_turn.owner_words(old, self.state)
         self.assertNotIn("要不要再", words)
         self.assertIn("不加，看板卡里有就够", words)
         self.assertIn("以后这类按推荐走", words)

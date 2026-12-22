@@ -26,7 +26,7 @@ from covey.cards.question_cards import (ASK_KIND, DELEGATE_KIND, DRAFT, FORM_FIE
 from covey.app.card_lanes import after_ack
 from covey.app.questions import provenance
 from covey.app.steer import source_watch
-from covey.app.answers import (ATTACHMENTS, CARD, MESSAGE, AnswerBy, AnswerIncomplete, delegate_fields, picked_fields,
+from covey.app.answers import (ATTACHMENTS, CARD, MESSAGE, SPOKEN, AnswerBy, AnswerIncomplete, delegate_fields, picked_fields,
                                recommend_all_fields, skip_all_fields, with_note)
 from covey.core import butler as butler_contract
 from covey.core import turn_source
@@ -370,7 +370,7 @@ class Interaction:
             self.runtime.log(f"butler tool reminder sent job=#{job.job_id}")
 
     def interactive_command(self, ctx, content, chat, mid, attachments="", *, top="", by=None, note_only=False, source=None,
-                            quoted=""):
+                            quoted="", spoken=None):
         """Whether the message ``mid`` was an answer, a held note or refused as either (said in the topic); False: a
         turn of its own. ``top``: its ``top_message`` (app/butler_reactions.py), quoted from outside the topic's thread,
         whose reactions say which (DONE in, 排队中 kept, CrossMark refused, a continuation's own). ``by``: who sent it (an
@@ -379,10 +379,11 @@ class Interaction:
         Bridge made (app/questions/provenance.py synthetic) is never an answer, only a held note while a question waits (it goes with
         the owner's answer, marked as not his), and the owner is not taken to have spoken. ``note_only``: the same for a
         caller of before ``source`` (W0-1). ``quoted``: the message it quotes, which a message of a top-level topic (the
-        butler's family) must be a waiting question's card to answer it (WAVE12 C2)."""
+        butler's family) must be a waiting question's card to answer it (WAVE12 C2). ``spoken``: what its sender wrote himself
+        (core/spoken.py): ``content`` may say what the Bridge calls his files or a forward."""
         try:
             return self._interactive_command(ctx, content, chat, mid, attachments, **({"top": top} if top else {}),
-                                             by=by, note_only=note_only, source=source, quoted=quoted)
+                                             by=by, note_only=note_only, source=source, quoted=quoted, spoken=spoken)
         except (ValueError, OSError, RuntimeError) as exc:
             inbound_ledger.note(ctx.state_dir, mid, "refused", topic_id=ctx.topic_id, reason=f"交互暂未完成：{exc}"[:80])
             from covey.app.access import topic_feishu_deliverable
@@ -392,7 +393,7 @@ class Interaction:
             return True
 
     def _interactive_command(self, ctx, content, chat, mid, attachments="", *, top="", by=None, note_only=False, source=None,
-                             quoted=""):
+                             quoted="", spoken=None):
         # The words an agent or the Bridge made (WAVE12 C2, first condition): a held note at most, never an answer.
         note_only = note_only or bool(source and provenance.synthetic(source))
         self.questions.reconcile_checkpoint_questions(ctx, chat)
@@ -436,7 +437,7 @@ class Interaction:
             # lost). The caller is told to answer or hand it on (app/butler/butler_topics.py held_next).
             inbound_ledger.note(ctx.state_dir, mid, "held_note", topic_id=ctx.topic_id)
             waiting = sorted((row for _, row in rows), key=lambda r: r.get("created_at", 0))  # Any of them answered takes it.
-            self.questions.hold_note(ctx, chat, content, mid, waiting, attachments=attachments, by=note_by(source),
+            self.questions.hold_note(ctx, chat, content, mid, waiting, attachments=attachments, by=note_by(source), spoken=spoken,
                                      **({"top": top} if top else {}))
             return True
         top_level = butler_contract.traits(ctx.topic_id, chat).top_level
@@ -500,7 +501,8 @@ class Interaction:
             if not note_only:
                 source_watch.note_kind(self.runtime, self.harness.spec.name, ctx, mid, chat, by, content, "answer")
             self.questions.submit_answer(ctx, chat, blocking[0]["token"],
-                               {"answer_0": content, **({ATTACHMENTS: attachments} if attachments else {})}, mid,
+                               {"answer_0": content, SPOKEN: list(spoken or ()),
+                                **({ATTACHMENTS: attachments} if attachments else {})}, mid,
                                **({"top": top} if top else {}), by=self.answerer(by, MESSAGE, mid))
             return True
         if blocking:
@@ -512,7 +514,7 @@ class Interaction:
             inbound_ledger.note(ctx.state_dir, mid, "held_note", topic_id=ctx.topic_id)
             if not note_only:
                 source_watch.note_kind(self.runtime, self.harness.spec.name, ctx, mid, chat, by, content, "held")
-            self.questions.hold_note(ctx, chat, content, mid, blocking, attachments=attachments,
+            self.questions.hold_note(ctx, chat, content, mid, blocking, attachments=attachments, spoken=spoken,
                                      **({"by": note_by(source)} if note_only else {}), **({"top": top} if top else {}))
             return True
         return False

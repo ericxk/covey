@@ -1178,7 +1178,7 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
         steering = Steering(
             claude_app.harness, runtime=claude_app.runtime, messenger=claude_app.messenger, cards=claude_app.cards,
             record_job_state=lambda *a, **kw: None, enqueue_chat_job=lambda *a, **kw: None,
-            hold=lambda ctx, content, chat, mid, source, attachments="": captured.append((content, attachments)) or True,
+            hold=lambda ctx, content, chat, mid, source, attachments="", spoken=None: captured.append((content, attachments)) or True,
         )
         dpath = delivery_path(self.state, THREAD, "main-h1")
         drec = {"status": "sent", "topic_id": THREAD, "chat_id": CHAT, "mid": "main-h1", "token": "tok123",
@@ -1207,7 +1207,8 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
             questions=SimpleNamespace(submit_answer=lambda ctx, chat, token, fields, mid, **kw: submitted.append(fields)),
         )
         ops = Ops.__new__(Ops)
-        ops.env = SimpleNamespace(state_dir=self.state)
+        ops.env = SimpleNamespace(state_dir=self.state,
+                                  runtime=SimpleNamespace(access=SimpleNamespace(owner_id=lambda: "ou_owner")))
         ops.topic = lambda state, chat, topic: (fake_app, SimpleNamespace(topic_id=topic))
         ops.web_by = lambda row: None
         ops.answer_with_words(self.state, CHAT, THREAD, {"op_id": "op1"}, "按这张改", attachments=block)

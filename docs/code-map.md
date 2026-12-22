@@ -661,6 +661,7 @@
 | `core/skill_scope.py` | Which skills and instruction files a turn keeps, by its 专项 and its repositories |
 | `core/source_book.py` | The owner's messages the Bridge still acts on, kept so a recall or an edit of one is noticed |
 | `core/spaces.py` | Spaces: the chats the Bridge works in, and what each is for |
+| `core/spoken.py` | 用户亲口说的话单独存一份：a turn's and a supplement's `spoken`, what people said themselves, apart from every text the … |
 | `core/stale.py` | Which waiting jobs and pending questions waited too long (`stale_records`), and the notes they are closed with |
 | `core/state.py` | Shared local state and workspace helpers for Feishu bridge scripts |
 | `core/state_adapter.py` | Single-source file/db storage adapter routing all 24 Bridge state tables through `covey-state` |

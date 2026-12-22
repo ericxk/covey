@@ -39,7 +39,8 @@ from covey.app.project import project_tools
 from covey.core import board_read
 from covey.core.board_read import PRIORITY, TOOLS_AGE, job_number, topic_jobs, topic_questions
 from covey.app.butler import butler_handoff
-from covey.app.answers import TOOL, AnswerBy, AnswerIncomplete, answer_fields
+from covey.app.memory import memory_proof
+from covey.app.answers import SPOKEN, TOOL, AnswerBy, AnswerIncomplete, answer_fields
 from covey.core.turn_source import PARTY_BUTLER
 from covey.app.butler.butler_env import reply
 from covey.app.panels.overview import UNSET_PHASES
@@ -1134,6 +1135,9 @@ def question_answer(env, request):
         # butler is noted as his decision, as his click would be (app/questions/questions.py owner_submitted); anyone else's is not.
         sender = (read_job_record(job_file(Path(env.state_dir), str(request.job_key or ""))) or {}).get("sender_id") \
             if request.job_key else ""
+        # What the answer rests on is what he wrote to the butler, not how the butler words it.
+        fields[SPOKEN] = [row for row in memory_proof.turn_rows(env.state_dir, read_job_record(
+            job_file(Path(env.state_dir), str(request.job_key))) or {}) if row["mid"] == owner.message_id]
         app.questions.submit_answer(ctx, chat, record["token"], fields, f"main-{request.id}",
                                     by=AnswerBy(party=PARTY_BUTLER, channel=TOOL, open_id=str(sender or ""),
                                                 message_id=owner.message_id))

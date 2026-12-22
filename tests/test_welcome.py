@@ -247,7 +247,7 @@ class WelcomeCase(UnifiedCase):
         with mock.patch("covey.app.app.enrich_incoming_event") as enrich:
             event = {"chat_id": CHAT, "chat_type": "p2p", "sender_type": "user", "sender_id": "owner",
                      "message_id": mid, "content": content}
-            enrich.return_value = SimpleNamespace(text=content, display_text=content, event=event)
+            enrich.return_value = SimpleNamespace(text=content, display_text=content, event=event, said=content)
             self.app.handle_event(event, self.ctx)
 
 

@@ -25,7 +25,7 @@ from support.records import write_job, write_topic
 from covey.app import runner_ipc
 from covey.app.channels.plain_presenter import is_external_channel, is_isolated_external, resolve_plain_channel
 from covey.app.submission import Submission
-from covey.app.answers import ask_id
+from covey.app.answers import SPOKEN, ask_id
 from covey.app.panels import revisits
 from covey.app.turns import detached, outbox, reply_polish, runner_spawn, saved_send
 from covey.app.turns.turn_delivery import TurnDelivery
@@ -641,7 +641,8 @@ class OutsideTopicWebTest(WebCase):
         said = self.run_op("say", 940, text="继续")
         self.assertEqual((said["state"], said["message"]), ("done", "已作为这道题的回答交给任务"))
         self.assertEqual(self.queued, [], "an answer, not a turn queued behind the question it waits for")
-        self.assertEqual(self.app.answers[-1][:3], (AGENT_TOPIC, token, {"answer_0": "继续"}))
+        said = [{"text": "继续", "by": "ou_owner", "mid": "web-op-940"}]
+        self.assertEqual(self.app.answers[-1][:3], (AGENT_TOPIC, token, {"answer_0": "继续", SPOKEN: said}))
         self.assertEqual(self.run_op("answer", 941, token=token, answers={"q1": "停"})["state"], "done")
         # Words of that chat (a ``T<号>`` its plugin routes to the topic) neither answer it nor are refused for it.
         from covey.app.clicks.interaction import asked_elsewhere
