@@ -16,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support import make_job, slow
+from support.checkout import local_checkout
 from support.fake_backends import CLAUDE_JSONL, RUN, codex_context
 from support.world import build_claude_app
 
@@ -52,6 +53,22 @@ if mode == "gives-up":
     sys.exit(75)
 time.sleep(60)
 '''
+
+
+class Clock:
+    """The ``time`` of claude/process.py, moved on by the test: a queue of a minute takes a moment, and what has to start
+    meanwhile (the command, then the CLI) keeps the real seconds it has in a live turn."""
+
+    ahead = 0.0
+    time = staticmethod(time.time)
+
+    def monotonic(self):
+        return time.monotonic() + self.ahead
+
+
+def cli() -> str:
+    """The CLI stand-in (tests/fixtures), started from this machine's own disk."""
+    return str(local_checkout() / "tests" / "fixtures" / "harness" / "claude_jsonl.py")
 
 
 class QueueLineTests(unittest.TestCase):
@@ -96,11 +113,13 @@ class QueuedProcessTests(unittest.TestCase):
         self.wrapper = self.root / "wrapper.py"
         self.wrapper.write_text(WRAPPER)
         self.ctx = dataclasses.replace(codex_context(self.root, "stream-json"), workdir=self.root, timeout=20)
-        # The test's own seconds: 1 s for the CLI's answer and for the command's silence instead of 30.
-        for name in ("INITIALIZE_SECONDS", "QUEUE_SILENCE"):
-            patch = mock.patch.object(claude_process, name, 1, create=True)
-            patch.start()
-            self.addCleanup(patch.stop)
+
+    def clock(self) -> Clock:
+        clock = Clock()
+        patch = mock.patch.object(claude_process, "time", clock)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return clock
 
     def start(self, *args):
         process = ClaudeProcess([sys.executable, str(self.wrapper), *args], self.ctx, dict(os.environ))
@@ -108,11 +127,16 @@ class QueuedProcessTests(unittest.TestCase):
         return process
 
     def test_a_command_that_waits_for_a_seat_is_waited_for_and_its_cli_then_answers(self):
-        process = self.start("queued", "2.5", "0.2", str(CLAUDE_JSONL), "success")
-        said = []
-        began = time.monotonic()
-        data = process.initialize(on_queue=said.append)
-        self.assertGreater(time.monotonic() - began, 2)  # Twice the initialize seconds, and it did not fail.
+        clock, said = self.clock(), []
+        process = self.start("queued", "2.5", "0.2", cli(), "success")
+
+        def queued(fields):
+            said.append(fields)
+            if not fields.get("admitted"):
+                clock.ahead += claude_process.QUEUE_SILENCE - 10  # Its next line comes in time all the same.
+        began = clock.monotonic()
+        data = process.initialize(on_queue=queued)
+        self.assertGreater(clock.monotonic() - began, claude_process.INITIALIZE_SECONDS + 10)  # Past it, and it did not fail.
         self.assertEqual(data["models"][0]["value"], "fixture-model")
         self.assertEqual(said[0], {"ahead": 1, "running": 3, "cap": 3, "limit": 3600, "name": "gateway-a"})
         self.assertIn({"ahead": 0, "running": 3, "cap": 3, "limit": 3600, "name": "gateway-a"}, said)
@@ -122,11 +146,15 @@ class QueuedProcessTests(unittest.TestCase):
         self.assertEqual(list(process.stderr_tail), ["gateway-a queued: 3 running (cap 3)"])
 
     def test_a_queue_that_goes_quiet_fails_as_a_queue_timeout_soon_after(self):
+        clock = self.clock()
         process = self.start("quiet")
-        began = time.monotonic()
+
+        def quiet(_fields):
+            clock.ahead += claude_process.QUEUE_SILENCE
+        began = clock.monotonic()
         with self.assertRaisesRegex(RuntimeError, "queue went quiet"):
-            process.initialize()
-        self.assertLess(time.monotonic() - began, 8)
+            process.initialize(on_queue=quiet)
+        self.assertLess(clock.monotonic() - began, 2 * claude_process.QUEUE_SILENCE)  # Its limit is an hour.
 
     def test_a_command_that_gives_up_its_wait_fails_as_a_queue_timeout(self):
         process = self.start("gives-up")
@@ -137,16 +165,16 @@ class QueuedProcessTests(unittest.TestCase):
 
     def test_a_command_that_says_nothing_still_fails_after_the_initialize_seconds(self):
         process = self.start("silent")
-        with self.assertRaisesRegex(RuntimeError, "Claude initialization timed out"):
+        with mock.patch.object(claude_process, "INITIALIZE_SECONDS", 1), \
+                self.assertRaisesRegex(RuntimeError, "Claude initialization timed out"):
             process.initialize()
 
     @slow("waits out the real 30 s initialize")
     def test_a_turn_queued_past_thirty_seconds_still_starts(self):
         # 2026-11-25 17:24-17:31: each turn the gateway's wrapper held in its queue failed 30 s after it started
-        # (initialize_timeout, exit 143) though the queue would have waited 60 minutes. Real constants here.
-        mock.patch.stopall()
+        # (initialize_timeout, exit 143) though the queue would have waited 60 minutes. The real clock here.
         self.ctx = dataclasses.replace(self.ctx, timeout=120)
-        process = self.start("queued", "36", "5", str(CLAUDE_JSONL), "success")
+        process = self.start("queued", "36", "5", cli(), "success")
         self.assertEqual(process.initialize()["models"][0]["value"], "fixture-model")
 
 

@@ -155,7 +155,10 @@ class HubHotHandoverAndLockTest(unittest.TestCase):
                     if lock2 is not None:
                         lock2.close()
 
-        asyncio.run(scenario())
+        # A hub hashes its 22 source files as it starts. Read before the clock runs: one slow open of a network disk is not the
+        # handover's time.
+        with mock.patch.object(hub_version, "code_hash", return_value=hub_version.code_hash()):
+            asyncio.run(scenario())
 
     def test_single_hub_per_data_home_stagger_ports_and_exit_0_no_backoff(self):
         with tempfile.TemporaryDirectory() as tmp:
