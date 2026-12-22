@@ -2108,14 +2108,16 @@ class StorePackTest(Case):
         self.assertEqual(len(re.findall(r" \[N\w+\]$", notes, re.M)), 7)  # By the goal: the turn hands no question nor words.
 
     def test_the_room_a_part_leaves_unused_is_lent_to_the_others_as_before(self):
-        room = project_lead.RULE_ROOM + project_lead.DECISION_ROOM + project_lead.NOTE_ROOM
-        for n in range(room // 200 + 6):  # No rules and no notes: the decisions take their room.
+        # 10 fixed recent decisions of 200 chars each need 2000 chars (> DECISION_ROOM=1000): unused rule/note room is
+        # still lent so all RECENT_DECISIONS fit, while older decisions stay outside the fixed block for per-turn recall.
+        total = project_lead.RECENT_DECISIONS + 6
+        for n in range(total):
             memstore.add_decision(self.state, scope="project", owner_key=PID, text=f"决定{n:02d}：" + "迁" * 195,
                                   title=f"第{n}批", topic_key=self.member, question_ref=f"{n:016d}-1", now=NOW + n)
         pack = self.pack()
         decisions = pack.split(project_lead.STORE_DECISIONS, 1)[1].split("\n\n", 1)[0]
-        self.assertEqual(len(re.findall(r" \[D\w+\]$", decisions, re.M)), room // 200)
-        self.assertIn("另有 6 条较早的决定没列出", decisions)
+        self.assertEqual(len(re.findall(r" \[D\w+\]$", decisions, re.M)), project_lead.RECENT_DECISIONS)
+        self.assertIn("另有 6 条较早的决定未常驻", decisions)
 
     def test_a_line_long_in_half_width_characters_is_counted_as_its_reader_counts_it(self):
         # 200 字 at most when it was written: its paths make it nearly twice as many characters, and it is not cut by half.
@@ -2158,6 +2160,175 @@ class StorePackTest(Case):
                                         words="镜像仓库怎么拉")
         self.assertIn(project_lead.MEMORY_SAME.format(version=keep["memory"]), again)
         self.assertIn("镜像仓库在内网", again)  # Said each turn, never folded into the version.
+
+    def test_older_decisions_are_recalled_by_words_held_questions_and_receipts_without_duplicating_recent(self):
+        older_model = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="这个专项以后派活，用哪家模型怎么分？", answer="后端排查和审查用 Claude Opus，前端改版用 Gemini Neon",
+            topic_key=self.member, question_ref="a" * 16 + "-1", now=NOW - 5000,
+        )
+        older_storage = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="状态服务底层存储引擎怎么选？", answer="统一走 SQLite WAL 模式加定时快照备份",
+            topic_key=self.member, question_ref="a" * 16 + "-2", now=NOW - 4900,
+        )
+        older_mobile = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="手机端话题顶栏和快捷工具栏怎么排版？", answer="顶栏只留标题和状态，工具栏收进底部抽屉",
+            topic_key=self.member, question_ref="a" * 16 + "-3", now=NOW - 4800,
+        )
+        older_dup_q = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="灰度分流比例定多少？", answer="先放 5% 观察一天",
+            topic_key=self.member, question_ref="a" * 16 + "-4", now=NOW - 4700,
+        )
+        # 10 newer decisions fill the fixed recent window (including a newer answer to the same question).
+        recent_entries = []
+        for n in range(project_lead.RECENT_DECISIONS - 1):
+            recent_entries.append(memstore.add_decision(
+                self.state, scope="project", owner_key=PID,
+                question=f"第 {n + 1} 批单测清理窗口怎么排？", answer=f"放到今晚 {n + 1} 点",
+                topic_key=self.member, question_ref=f"b{n:015d}-1", now=NOW + n * 10,
+            ))
+        recent_dup_q = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="灰度分流比例定多少？", answer="扩到 20% 继续观察",
+            topic_key=self.member, question_ref="b999999999999999-1", now=NOW + 500,
+        )
+
+        # 1. Recall by owner words: finds older_model, does NOT duplicate recent_dup_q or resurrect older_dup_q.
+        pack_words = self.pack(words="派活模型分工怎么定？灰度分流比例现在定多少？")
+        self.assertIn(project_lead.STORE_RECALLED_DECISIONS, pack_words)
+        recalled_block = pack_words.split(project_lead.STORE_RECALLED_DECISIONS, 1)[1].split("\n\n", 1)[0]
+        self.assertIn(older_model.code, recalled_block)
+        self.assertNotIn(recent_dup_q.code, recalled_block)
+        self.assertNotIn(older_dup_q.code, recalled_block)
+        self.assertEqual(pack_words.count(f"[{recent_dup_q.code}]"), 1)
+
+        # 2. Recall by held triage question: finds older_storage.
+        with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "1"}):
+            write_json(self.state / "questions" / ("d" * 16 + ".json"), {
+                "token": "d" * 16, "topic_id": self.member, "chat_id": CHAT, "job_id": 42, "status": "pending",
+                "blocking": True, "display_pending": True, "created_at": NOW,
+                "triage": {"state": "held", "deadline": NOW + 180},
+                "questions": [{"id": "0", "question": "状态服务底层存储引擎是否继续走 SQLite WAL？",
+                               "options": [{"label": "是"}, {"label": "改用别家"}]}],
+            })
+            pack_held = self.pack()
+        recalled_held = pack_held.split(project_lead.STORE_RECALLED_DECISIONS, 1)[1].split("\n\n", 1)[0]
+        self.assertIn(older_storage.code, recalled_held)
+
+        # 3. Recall by inbox receipt (topic title + noisy summary path/meta stripped cleanly): finds older_mobile.
+        mobile_tid = "cc" * 32
+        self.thread(mobile_tid, "手机端话题顶栏和快捷工具栏改造", 49)
+        receipt = {
+            "id": "r-mob-1", "kind": "thread_end", "thread": mobile_tid, "at": NOW + 600,
+            "text": "T49 的任务 #901 做完：完成手机端顶栏与底部抽屉首轮样张；提交 12ab34cd；产物 /mnt/data/run/report.md",
+        }
+        pack_receipt = project_lead.state_pack(self.state, self.reload(), "lead-r", full=True, receipts=[receipt])
+        recalled_receipt = pack_receipt.split(project_lead.STORE_RECALLED_DECISIONS, 1)[1].split("\n\n", 1)[0]
+        self.assertIn(older_mobile.code, recalled_receipt)
+
+        # 4. Recall caps: at most RECALLED_DECISIONS and RECALLED_DECISION_ROOM.
+        for i in range(10):
+            memstore.add_decision(
+                self.state, scope="project", owner_key=PID,
+                question=f"量子缓存分层第 {i} 项参数怎么配？" + "细" * 160, answer="保持默认并发水位",
+                topic_key=self.member, question_ref=f"e{i:015d}-1", now=NOW - 8000 + i,
+            )
+        _, _, recalled_lines, _ = project_lead.store_memory(self.state, self.reload(), words="量子缓存分层参数怎么配")
+        recalled_entries = recalled_lines[1:]
+        self.assertGreater(len(recalled_entries), 0)
+        self.assertLessEqual(len(recalled_entries), project_lead.RECALLED_DECISIONS)
+        self.assertLessEqual(sum(len(line) for line in recalled_entries), project_lead.RECALLED_DECISION_ROOM + 300)
+
+    def test_recalled_decisions_stay_outside_pack_sent_version_across_resumed_turns(self):
+        self.add("发布只在周六", origin={"message_id": "om_r1"})
+        old_a = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="日志落盘默认路径放在哪？", answer="迁到本机持久盘 /data/logs",
+            topic_key=self.member, question_ref="f" * 16 + "-1", now=NOW - 5000,
+        )
+        old_b = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="前端组件库最终定哪一套？", answer="全站统一迁到 Base UI 组件库",
+            topic_key=self.member, question_ref="f" * 16 + "-2", now=NOW - 4900,
+        )
+        for n in range(project_lead.RECENT_DECISIONS):
+            memstore.add_decision(
+                self.state, scope="project", owner_key=PID,
+                question=f"近期批处理任务 {n} 几点跑？", answer="凌晨两点",
+                topic_key=self.member, question_ref=f"c{n:015d}-1", now=NOW + n * 10,
+            )
+        keep1 = {}
+        turn1 = project_lead.state_pack(self.state, self.reload(), "lead-1", full=True, receipts=[], keep=keep1,
+                                        words="日志落盘默认路径放在哪")
+        self.assertIn(old_a.code, turn1)
+        self.assertNotIn(old_b.code, turn1)
+
+        # Turn 2 changes words -> recalls old_b instead of old_a, while versioned memory collapses to MEMORY_SAME!
+        keep2 = {}
+        turn2 = project_lead.state_pack(self.state, self.reload(), "lead-2", full=False, receipts=[], sent=keep1,
+                                        keep=keep2, words="前端组件库最终定哪一套")
+        self.assertEqual(keep2["memory"], keep1["memory"])
+        self.assertIn(project_lead.MEMORY_SAME.format(version=keep1["memory"]), turn2)
+        self.assertIn(project_lead.STORE_RECALLED_DECISIONS, turn2)
+        self.assertIn(old_b.code, turn2)
+        self.assertNotIn(old_a.code, turn2)
+
+        # Turn 3 has unrelated words -> still MEMORY_SAME and recalled block disappears cleanly.
+        keep3 = {}
+        turn3 = project_lead.state_pack(self.state, self.reload(), "lead-3", full=False, receipts=[], sent=keep2,
+                                        keep=keep3, words="看看今天进度")
+        self.assertEqual(keep3["memory"], keep1["memory"])
+        self.assertIn(project_lead.MEMORY_SAME.format(version=keep1["memory"]), turn3)
+        self.assertNotIn(project_lead.STORE_RECALLED_DECISIONS, turn3)
+
+    def test_recalled_decisions_stay_valid_for_triage_and_config_basis_while_archived_decisions_are_excluded(self):
+        from covey.app.butler import config_basis
+        from covey.app.project import triage as flow
+        from covey.core import memory_search, turn_source
+
+        recalled_policy = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="以后后端审查和排障默认用什么模型？", answer="统一用 Claude Opus 高档位做审查",
+            topic_key=self.member, question_ref="1" * 16 + "-1", now=NOW - 5000,
+        )
+        one_off = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="这批 M1-P4 改动是否现在合入主干并上线？", answer="同意合入并上线",
+            topic_key=self.member, question_ref="1" * 16 + "-2", now=NOW - 4900,
+        )
+        for n in range(project_lead.RECENT_DECISIONS):
+            memstore.add_decision(
+                self.state, scope="project", owner_key=PID,
+                question=f"日常巡检第 {n} 项是否照旧？", answer="照旧",
+                topic_key=self.member, question_ref=f"2{n:015d}-1", now=NOW + n * 10,
+            )
+        memstore.settle(self.state, one_off.ref, who="butler", because={"source": "tidy:batch_done"}, now=NOW + 1000)
+
+        pack = self.pack(words="后端审查和排障用什么模型？这批 M1-P4 是否合入主干？")
+        recalled_block = pack.split(project_lead.STORE_RECALLED_DECISIONS, 1)[1].split("\n\n", 1)[0]
+        self.assertIn(recalled_policy.code, recalled_block)
+        self.assertNotIn(one_off.code, pack)  # Settled decision never appears in fixed recent or recalled active blocks.
+
+        # project_answer (triage.grounds) accepts the recalled decision's short code and rejects the archived one.
+        env = SimpleNamespace(state_dir=self.state, runtime=SimpleNamespace(log=lambda *_: None, access=None))
+        record = self.reload()
+        found = flow.grounds(env, record, [recalled_policy.code])
+        self.assertEqual([(item["level"], item["code"]) for item in found], [(turn_source.LEVEL_OWNER, recalled_policy.code)])
+        with self.assertRaisesRegex(ValueError, "收起了"):
+            flow.grounds(env, record, [one_off.code])
+
+        # config_basis accepts BOTH short code and verbatim text of the recalled decision, and rejects archived short code.
+        with mock.patch("covey.app.butler.butler_handoff.asked", return_value=SimpleNamespace(words="")):
+            self.assertEqual(config_basis.check(self.state, "om_lead_1", f"按 {recalled_policy.code}", project_id=PID)[1], "")
+            self.assertEqual(config_basis.check(self.state, "om_lead_1", "统一用 Claude Opus 高档位做审查", project_id=PID)[1], "")
+            self.assertTrue(config_basis.check(self.state, "om_lead_1", f"按 {one_off.code}", project_id=PID)[1])
+
+        # Archived one-off decision is NOT deleted: memory_search still finds its full text as historical ("done").
+        hits = memory_search.search(self.state, "M1-P4 合入主干上线", topic_id=LEAD)
+        self.assertTrue(any(hit["code"] == one_off.code and hit["status"] == "done" for hit in hits), hits)
 
     def test_with_the_memory_off_the_pack_reads_the_three_parts_as_before(self):
         project_memory.add(self.state, PID, "发布只在周六", "constraint", "owner", origin={"message_id": "om_r1"})

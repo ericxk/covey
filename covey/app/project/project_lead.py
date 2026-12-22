@@ -1097,15 +1097,25 @@ LEAD_MEMORY_HEAD = "专项记忆（每一轮都带，和专项的话题读到的
 # note is counted as every other reader counts it (core/text.py zi_count), so one with a long path or command is not cut by half.
 RULE_ROOM, DECISION_ROOM, NOTE_ROOM = (core_memory.PART_LIMITS[part] for part in core_memory.PARTS)
 DECISION_LINE = 360  # Characters of one decision the room counts (app/memory/memory_turn.py DECISION_LINE).
+RECENT_DECISIONS = 10  # Fixed newest active decisions kept in the stable memory block for cross-turn continuity.
+RECALLED_DECISIONS = 6  # Maximum older active decisions dynamically recalled per turn by relevance.
+RECALLED_DECISION_ROOM = 900  # Character budget for per-turn recalled older decisions outside the versioned block.
+RECEIPT_QUERY_MAX = 10  # Maximum clean queries extracted from inbox receipts per turn.
 # The lead's newest rules the pack carries whole although the owner's have taken the room (``lead_floor``): (how many, their
 # characters in all). One it has just written would otherwise be a title in its own next turn.
 LEAD_RULE_FLOOR = (2, 300)
 STORE_HEAD = "专项记忆（每一轮都带；规矩和专项的话题读到的是同一份；每行末尾 [] 里是短码）："
 STORE_RULES = "规矩（照做；标“负责人记的”是你整理的，不是用户原话，和用户的话冲突时让路）："
 STORE_DECISIONS = "用户的决定（用户答过的题，一题一条，只管那道题问的范围；换了批次、目标或扩大范围要重新问）："
+STORE_RECALLED_DECISIONS = "和这一轮相关的较早决定（按本轮原话、待分流问题和收件箱检索召回；只管原题范围）："
 STORE_NOTES = "和这一轮相关的资料（参考；标“负责人记的”不能单独作为替用户答题的依据）："
 STORE_VOIDED = "上一轮之后作废、不再适用的（之前带过，现在不要再照着做）："
 SOURCELESS = "（无出处）"  # The owner's line with no origin the Bridge took it in by: never the ground of an answer alone.
+_RECEIPT_HEAD_RE = re.compile(r"^(?:T\d+\s*的?任务\s*#\d+\s*(?:做完|失败|停住|问|发来消息|超期|结果)?[：:]\s*|T\d+\s*[：:]\s*)")
+_RECEIPT_META_RE = re.compile(r"[；;]\s*(?:提交|部署|验收|产物|全文|原话全文见)(?:\s|[：:]).*$")
+_RECEIPT_PATH_RE = re.compile(r"(?:https?://\S+|(?:/[A-Za-z0-9._-]+){2,}\S*)")
+_RECEIPT_SPLIT_RE = re.compile(r"[。！？!?；;\n]+")
+_RECEIPT_NOISE_PREFIXES = ("这批长命令的结果和上一轮结论一致", "已提交分支并通过", "待负责人安排", "没有新增情况")
 
 
 def _sourced(entry) -> bool:
@@ -1179,12 +1189,14 @@ def _text_size(entry) -> int:
 
 
 def store_rooms(rules, decisions, notes) -> tuple:
-    """((rules carried, rules past the room), (decisions carried, how many left), notes carried): each part in its own
-    room first (RULE_ROOM, DECISION_ROOM, NOTE_ROOM), then what the three leave unused lent to what they left out, part
-    after part (rules, decisions, notes: core/memory.py SPARE_ORDER), the notes never above core/memory.py REFERENCE_CAP in
-    all, as the lead's pack always lent it. ``rules`` in the order the room goes to (the owner's first, then the newest),
-    ``decisions`` the newest first, ``notes`` the best first."""
-    parts = [list(_fit(rules, RULE_ROOM, _text_size)), list(_fit(decisions, DECISION_ROOM, _decision_size)),
+    """((rules carried, rules past the room), (recent decisions carried, how many older left), notes carried): each part
+    in its own room first (RULE_ROOM, DECISION_ROOM, NOTE_ROOM), with fixed decisions capped at ``RECENT_DECISIONS`` so
+    chronological entries never flood the stable block; unused room is lent in SPARE_ORDER (rules, fixed recent decisions,
+    notes up to REFERENCE_CAP). ``rules`` in room order (owner's first, then newest), ``decisions`` newest first,
+    ``notes`` best first."""
+    recent = list(decisions[:RECENT_DECISIONS])
+    older_count = max(0, len(decisions) - len(recent))
+    parts = [list(_fit(rules, RULE_ROOM, _text_size)), list(_fit(recent, DECISION_ROOM, _decision_size)),
              list(_fit(notes, NOTE_ROOM, _text_size))]
     spare = sum(max(0, room - part[2]) for room, part in zip((RULE_ROOM, DECISION_ROOM, NOTE_ROOM), parts))
     for index, size in enumerate((_text_size, _decision_size, _text_size)):
@@ -1198,7 +1210,7 @@ def store_rooms(rules, decisions, notes) -> tuple:
             else:
                 left.append(entry)
         part[1] = left
-    return (parts[0][0], parts[0][1]), (parts[1][0], len(parts[1][1])), parts[2][0]
+    return (parts[0][0], parts[0][1]), (parts[1][0], len(parts[1][1]) + older_count), parts[2][0]
 
 
 def lead_floor(rules, over) -> tuple[list, list]:
@@ -1214,39 +1226,103 @@ def lead_floor(rules, over) -> tuple[list, list]:
     return rules + moved, [entry for entry in over if entry not in moved]
 
 
-def note_queries(state_dir, record, words="") -> list:
-    """What the pack's 资料 are looked up by: each question held for the lead (the questions handed to it), the sentences
-    of the owner's words of the turn (app/memory/memory_turn.py queries_of); when there are neither, the project's name and
-    goal, the one it works to now (``lead_goal``) before the one it was opened with."""
+def receipt_queries(state_dir, receipts, limit=RECEIPT_QUERY_MAX) -> list[str]:
+    """Extract compact, high-signal search queries from inbox receipts (topic titles and cleaned summary clauses) while
+    stripping paths, delivery metadata, and boilerplate that would dilute BM25 similarity."""
+    if not receipts or limit <= 0:
+        return []
+    ordered = sorted(
+        (item for item in receipts if isinstance(item, dict)),
+        key=lambda item: (item.get("kind") not in FIRST_KINDS, -float(item.get("at") or 0.0)),
+    )
+    found: list[str] = []
+    seen: set[str] = set()
+    for item in ordered:
+        thread = str(item.get("thread") or "")
+        if thread:
+            title = " ".join(topic_title(state_dir, thread).split())
+            if len(title) >= 4 and title not in seen:
+                seen.add(title)
+                found.append(cut(title, 80))
+                if len(found) >= limit:
+                    return found
+        raw = str(item.get("text") or "").replace(RELAYED_NOTE, "")
+        raw = _RECEIPT_TAIL_RE.sub("", raw)
+        raw = _RECEIPT_META_RE.sub("", raw)
+        raw = _RECEIPT_PATH_RE.sub("", raw)
+        raw = _RECEIPT_HEAD_RE.sub("", raw.strip())
+        added_from_item = 0
+        for part in _RECEIPT_SPLIT_RE.split(raw):
+            clause = " ".join(part.split()).strip("：:·- ")
+            if len(clause) < 6 or clause.startswith(_RECEIPT_NOISE_PREFIXES):
+                continue
+            clipped = cut(clause, 80)
+            if clipped not in seen:
+                seen.add(clipped)
+                found.append(clipped)
+                added_from_item += 1
+                if len(found) >= limit:
+                    return found
+            if added_from_item >= 2:
+                break
+    return found
+
+
+def _turn_queries(state_dir, record, words="", receipts=()) -> list[str]:
+    """Per-turn queries driving dynamic recall: held triage questions, owner words, and inbox receipt keywords."""
     from covey.app.memory.memory_turn import queries_of
     from covey.app.project.triage_view import held_questions
 
-    found = []
+    found: list[str] = []
     if triage.enabled():
         for _, row in held_questions(Path(state_dir), set(record.get("threads") or ())):
             found += [str(item.get("question") or "") for item in row.get("questions") or () if isinstance(item, dict)]
-    found += queries_of(state_dir, "", words)
-    if not any(query.strip() for query in found):
-        found = [str(record.get("name") or ""), cut(lead_goal(record) or str(record.get("goal") or ""), 200)]
+    word_queries = queries_of(state_dir, "", words)
+    if not word_queries and len(" ".join(str(words or "").split())) >= 2:
+        word_queries = [cut(" ".join(str(words).split()), 120)]
+    found += word_queries
+    found += receipt_queries(state_dir, receipts)
     return [query for query in dict.fromkeys(found) if query.strip()]
+
+
+def note_queries(state_dir, record, words="", receipts=()) -> list:
+    """What the pack's 资料 are looked up by: each question held for the lead (the questions handed to it), the sentences
+    of the owner's words of the turn (app/memory/memory_turn.py queries_of), and inbox receipt keywords; when there are
+    none, the project's name and goal, the one it works to now (``lead_goal``) before the one it was opened with."""
+    found = _turn_queries(state_dir, record, words=words, receipts=receipts)
+    if not found:
+        fallback = [str(record.get("name") or ""), cut(lead_goal(record) or str(record.get("goal") or ""), 200)]
+        found = [query for query in dict.fromkeys(fallback) if query.strip()]
+    return found
+
+
+def store_search(state_dir, record, queries, kinds=("decision", "note")) -> dict[str, list[dict]]:
+    """Run one shared ``memory_search`` pass over ``record``'s active entries for ``kinds``, grouped by kind."""
+    from covey.core import memory_search
+
+    if not queries or not kinds:
+        return {}
+    context = {"topic": str(record.get("lead_topic_id") or ""), "project": record["id"], "owner": False, "role": "lead",
+               "kinds": tuple(kinds), "statuses": ("active",), "tau": memory_search.DEFAULT_TAU}
+    grouped: dict[str, list[dict]] = {kind: [] for kind in kinds}
+    for item in memory_search.rank_many(memory_search.index(state_dir), queries, context):
+        if item["scope"] != "project" or item["owner_key"] != record["id"]:
+            continue
+        bucket = grouped.get(item["kind"])
+        if bucket is not None:
+            bucket.append(item)
+    return grouped
 
 
 def store_notes(state_dir, record, queries) -> list:
     """The project's 资料 ``queries`` find (core/memory_search.py, sim ≥ its DEFAULT_TAU), the best first."""
-    from covey.core import memory_search, memstore
+    from covey.core import memstore
 
-    if not queries:
+    hits = store_search(state_dir, record, queries, kinds=("note",)).get("note", ())
+    if not hits:
         return []
-    context = {"topic": str(record.get("lead_topic_id") or ""), "project": record["id"], "owner": False, "role": "lead",
-               "kinds": ("note",), "statuses": ("active",), "tau": memory_search.DEFAULT_TAU}
-    found = []
-    for item in memory_search.rank_many(memory_search.index(state_dir), queries, context):
-        if item["scope"] != "project" or item["owner_key"] != record["id"]:
-            continue
-        entry = memstore.find(state_dir, item["ref"])
-        if entry is not None:
-            found.append(entry)
-    return found
+    by_ref = {entry.ref: entry for entry in memstore.entries(state_dir, scope="project", owner_key=record["id"], kinds=("note",))}
+    return [by_ref[item["ref"]] for item in hits if item["ref"] in by_ref]
 
 
 def store_voided(state_dir, record, since) -> list:
@@ -1260,23 +1336,55 @@ def store_voided(state_dir, record, since) -> list:
     return [f"- {cut(str(row.get('text') or ''), TEXT)} [{codes.get(row['id'], row.get('code', row['id']))}]" for row in gone]
 
 
-def store_memory(state_dir, record, *, since=None, words="") -> tuple[list, list, list]:
-    """(the pack's 规矩, its 决定, its 资料) with COVEY_MEMORY on: the module's ``RULE_ROOM`` part, each in its room
-    (``store_rooms``). The 规矩: the project's (the owner's first, the rest by title: app/memory/memory_turn.py titles_of),
-    then what was voided since the previous turn (``store_voided``): what to work by, the last a long pack gives up
-    (``_FOLD_TRIM_ORDER``). The 决定: the owner's in force (``store_decisions``). ``since`` marks the lines written after it
-    新. The 资料: ``store_notes`` of ``note_queries``. Each [] with nothing to say."""
+def store_memory(state_dir, record, *, since=None, words="", receipts=()) -> tuple[list, list, list, list]:
+    """(the pack's 规矩, its fixed recent 决定, its per-turn recalled older 决定, its 资料) with COVEY_MEMORY on.
+    The 规矩 and fixed recent 决定 (at most ``RECENT_DECISIONS``) form the stable versioned memory block; older active
+    decisions matching this turn's owner words, held triage questions, or inbox receipts are recalled via ``memory_search``
+    into an independent per-turn block alongside 资料 so resumed turns keep ``pack-sent`` cache stability."""
     from covey.app.memory import memory_turn
 
-    found = sorted(memory_turn.scope_rules(state_dir, "project", record["id"], role="lead"), key=memory_turn._room_order)
-    (rules, over), (decisions, left), notes = store_rooms(
-        found, store_decisions(state_dir, record["id"]),
-        store_notes(state_dir, record, note_queries(state_dir, record, words)))
+    pid = record["id"]
+    found = sorted(memory_turn.scope_rules(state_dir, "project", pid, role="lead"), key=memory_turn._room_order)
+    all_decisions = store_decisions(state_dir, pid)
+    active_notes = memstore.entries(state_dir, scope="project", owner_key=pid, kinds=("note",))
+    turn_q = _turn_queries(state_dir, record, words=words, receipts=receipts)
+    has_older = len(all_decisions) > RECENT_DECISIONS or sum(_decision_size(e) for e in all_decisions) > DECISION_ROOM
+    if turn_q:
+        search_kinds = tuple(k for k, need in (("decision", has_older), ("note", bool(active_notes))) if need)
+        hits = store_search(state_dir, record, turn_q, kinds=search_kinds) if search_kinds else {}
+    elif active_notes:
+        hits = store_search(state_dir, record, note_queries(state_dir, record), kinds=("note",))
+    else:
+        hits = {}
+    note_by_ref = {entry.ref: entry for entry in active_notes}
+    matched_notes = [note_by_ref[item["ref"]] for item in hits.get("note", ()) if item["ref"] in note_by_ref]
+    (rules, over), (decisions, left), notes = store_rooms(found, all_decisions, matched_notes)
     rules, over = (sorted(part, key=memory_turn._rule_order) for part in lead_floor(rules, over))
     titles, cut_off = memory_turn.titles_of(over)
     voided = store_voided(state_dir, record, since)
     fresh = (lambda entry: since is not None and entry.at > since)
-    lines, decided = [], []
+
+    recent_refs = {entry.ref for entry in decisions}
+    recent_questions = {(str((entry.origin or {}).get("topic_key") or ""), entry.title) for entry in decisions}
+    older_by_ref = {entry.ref: entry for entry in all_decisions if entry.ref not in recent_refs}
+    recalled, recalled_used = [], 0
+    for item in hits.get("decision", ()):
+        entry = older_by_ref.get(item["ref"])
+        if entry is None:
+            continue
+        question = (str((entry.origin or {}).get("topic_key") or ""), entry.title)
+        if question in recent_questions:
+            continue
+        size = _decision_size(entry)
+        if recalled_used + size > RECALLED_DECISION_ROOM:
+            continue
+        recalled.append(entry)
+        recent_questions.add(question)
+        recalled_used += size
+        if len(recalled) >= RECALLED_DECISIONS:
+            break
+
+    lines, decided, recalled_lines = [], [], []
     if rules or titles or cut_off:
         lines += [STORE_RULES, *(store_line(entry, new=fresh(entry)) for entry in rules)]
         if titles or cut_off:
@@ -1285,13 +1393,18 @@ def store_memory(state_dir, record, *, since=None, words="") -> tuple[list, list
                          + (f"；另有 {cut_off} 条负责人记的" if cut_off else ""))
     if voided:
         lines += [STORE_VOIDED, *voided]
+    numbers = {}
     if decisions:
-        numbers = {}
         decided += [STORE_DECISIONS, *(store_line(entry, new=fresh(entry), where=_asked_where(state_dir, entry, numbers))
                                        for entry in decisions)]
         if left:
-            decided.append(f"另有 {left} 条较早的决定没列出（用 memory_search 查）。")
-    return lines, decided, [STORE_NOTES, *(store_line(entry, new=fresh(entry)) for entry in notes)] if notes else []
+            decided.append(f"另有 {left} 条较早的决定未常驻（本轮相关项见下方召回，其余用 memory_search 查）。")
+    if recalled:
+        recalled_lines += [STORE_RECALLED_DECISIONS,
+                           *(store_line(entry, new=fresh(entry), where=_asked_where(state_dir, entry, numbers))
+                             for entry in recalled)]
+    notes_lines = [STORE_NOTES, *(store_line(entry, new=fresh(entry)) for entry in notes)] if notes else []
+    return lines, decided, recalled_lines, notes_lines
 
 
 # 协作 (COVEY_COLLAB=1): what the pack says besides, for the lead to answer for the goal and name its grounds.
@@ -1977,10 +2090,10 @@ def handovers_block(state_dir, record) -> str:
 # last: a topic or a checklist line cut is one tool call away, a rule cut is one the turn breaks without knowing. With
 # COVEY_MEMORY off the project's memory is one block, its 规矩 first, and goes with them.
 _FOLD_TRIM_ORDER = (
-    "struck", "library", "notes", "decisions", "origin_pointers",
+    "struck", "library", "notes", "recalled_decisions", "decisions", "origin_pointers",
     "owner_words", "memory", "brief", "reopened", "topics", "checklist", "deploy", "approvals", "rules",
 )
-_DROPPABLE_BLOCKS = frozenset({"struck", "library", "notes", "origin_pointers", "owner_words", "reopened"})
+_DROPPABLE_BLOCKS = frozenset({"struck", "library", "notes", "recalled_decisions", "origin_pointers", "owner_words", "reopened"})
 
 
 def _topics_block(rows, full_lines, *, sent, named, attention, ended_limit, compact=False) -> str:
@@ -2120,9 +2233,11 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     granted = project_approvals.active_lines(record)
     approvals_text = ("高危授权（用户在问题卡上同意的，派活时用 approval 带上）：\n" + "\n".join(granted)) if granted else ""
 
-    decided, notes = [], []
+    decided, recalled, notes = [], [], []
     if core_memory.enabled():  # The store's three kinds (T908 M5); off, the three parts every reader read before.
-        rules, decided, notes = store_memory(state_dir, record, since=None if full else since, words=words)
+        rules, decided, recalled, notes = store_memory(
+            state_dir, record, since=None if full else since, words=words, receipts=receipts,
+        )
         head = STORE_HEAD
     else:
         mem_rows = project_memory.entries(state_dir, record)
@@ -2139,6 +2254,7 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     elif decided:
         decided = [head, *decided]
     rules_text, memory_text = "\n".join(rules), "\n".join(decided)
+    recalled_text = "\n".join(recalled) if recalled else ""
     notes_text = "\n".join(notes) if notes else ""
     owner_words = owner_word_lines(state_dir, record) if triage.enabled() else []  # Grounds project_answer may name (W0-2).
     owner_words_text = (OWNER_WORDS_HEAD + "\n" + "\n".join(owner_words)) if owner_words else ""
@@ -2203,6 +2319,8 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
             blocks.append(("rules", rules_text))
         if memory_text:
             blocks.append(("memory", memory_text))
+        if recalled_text and (not drop_extras or ended_limit > 0):
+            blocks.append(("recalled_decisions", recalled_text))
         if notes_text and not drop_extras:
             blocks.append(("notes", notes_text))
         if owner_words_text:

@@ -285,6 +285,35 @@ class RealScaleLeadStateBudgetTest(unittest.TestCase):
         self.assertIn(project_lead.MEMORY_SAME.format(version=whole["memory"]), said)
         self.assertNotIn("决定00：", said)
 
+    def test_recalled_decisions_trim_before_fixed_memory_and_preserve_pack_sent_version(self):
+        self._seed_real_scale()
+        self._full_memory()
+        for n in range(6):
+            memstore.add_decision(
+                self.state, scope="project", owner_key=PID,
+                question=f"离线渲染管线第 {n} 项缓存策略怎么定？" + "详" * 100,
+                answer="全部走本地磁盘缓存并在夜间统一回收",
+                topic_key=_topic_id(1), question_ref=f"9{n:015d}-1", now=NOW - 10_000 + n,
+            )
+        record = projects.read_record(self.state, PID)
+        whole = project_lead.state_pack(self.state, record, "lead-r0", full=True, words="离线渲染管线缓存策略怎么定", budget=0)
+        self.assertIn(project_lead.STORE_RECALLED_DECISIONS, whole)
+        # At 14 KB (stage 1 fits fixed recent decisions + rules, tight enough to fold/trim extras), fixed memory stays
+        # intact with keep["memory"] preserved; at extreme 8 KB (stage 2), recalled_decisions gives way before rules.
+        keep_mid = {}
+        mid = project_lead.state_pack(
+            self.state, record, "lead-r1", full=True, words="离线渲染管线缓存策略怎么定", keep=keep_mid,
+            budget=project_lead.PackBudget(state_bytes=14 * 1024, log=lambda line: None),
+        )
+        self.assertTrue(keep_mid["memory"])
+        self.assertIn("决定00：", mid)
+        tight = project_lead.state_pack(
+            self.state, record, "lead-r2", full=True, words="离线渲染管线缓存策略怎么定",
+            budget=project_lead.PackBudget(state_bytes=8 * 1024, log=lambda line: None),
+        )
+        self.assertNotIn(project_lead.STORE_RECALLED_DECISIONS, tight)
+        self.assertIn(project_lead.STORE_RULES, tight)
+
 
 class ButlerSnapshotBudgetTest(unittest.TestCase):
     """Butler snapshot must enforce a byte budget, preserve waiting items and user words, and log any trimming."""

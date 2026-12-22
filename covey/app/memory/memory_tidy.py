@@ -39,16 +39,17 @@ Never raises into the digest or its worker. The worker's ``round`` then runs 记
 (app/memory/memory_weekly.py run: the model is that one's, never 整理记忆's; never from the digest)."""
 from __future__ import annotations
 
+import re
 import secrets
 import time
 from pathlib import Path
 
 from covey.app.memory import memory_weekly
 from covey.core import home as homes
-from covey.core import memory, memory_gate, memory_usage, memstore, path_memory, project_memory, projects
+from covey.core import jobs, memory, memory_gate, memory_usage, memstore, path_memory, project_memory, projects, statuses, topics
 from covey.core.locks import resource_lock
 from covey.core.loops import every
-from covey.core.state import read_object, write_json
+from covey.core.state import epoch_seconds, read_object, write_json
 
 FILE = "memory-tidy.json"
 SCHEMA = 1
@@ -57,8 +58,47 @@ MAX_PROJECTS = 4
 TIDIED = ("note", "decision")  # The kinds 整理记忆 may put away (core/memstore.py KINDS): never a rule.
 KEPT_KINDS = ("constraint", "style")  # Lines of memory.json never put away, whatever they are read as: a limit someone set
 # (负责人记的 too, one core/memstore.py reads as a 资料 when no turn carried it) and the style line.
-IDLE, DONE, FOREIGN = "idle", "done", "foreign"  # Why a line went away.
+IDLE, DONE, FOREIGN, BATCH_DONE = "idle", "done", "foreign", "batch_done"  # Why a line went away; batch_done counts as done in digest.
 TICK = 1800  # Seconds between the worker's looks at whether the day's run is done.
+MEMBER_BATCH_GRACE_HOURS = 24  # Hours after a member topic finishes before its one-off batch decision is archived as history.
+LEAD_BATCH_GRACE_HOURS = 72  # Hours after a lead-asked one-off batch decision and its referenced topics finish.
+RECENT_USE_GRACE_HOURS = 24  # Keep a one-off decision active while turns still reference it via USES signals.
+
+# Long-term, cross-batch, design, architecture, division-of-labor, and preference decisions are never auto-archived by the
+# one-off batch rule (they remain active until manually retired or naturally idle past IDLE_DAYS).
+LONG_TERM_CUES = tuple(memory.CUES) + (
+    "长期", "永久", "今后", "后续都", "允许后续", "后续清理", "后续直接", "后续每", "跨批次",
+    "常规", "平时", "通用", "全员", "以后都", "每批都", "每次都", "不再保留", "不再问",
+    "顺序定为", "怎么分", "默认顺序", "稳跑", "再进 stable", "统一", "必须", "严禁", "禁止", "绝不", "只允许",
+)
+DESIGN_GUARD_RE = re.compile(
+    r"架构|样张|样式|外观|配色|皮肤|肤色|视觉|排版|版式|布局|骨架|风格|交互|动效|组件库"
+    r"|路线|规划|方向|分工|口径|主指标|副指标|规范|共识|协议|存储方案|存储分层|分层|开关"
+    r"|怎么展示|怎么呈现|怎么吸收|怎么取舍|怎么维护|怎么配|怎么送达|怎么处理名称|怎么算|怎么控节奏"
+    r"|按哪套|选哪套|选哪一|哪一套|哪一版|按哪种|走哪条路|分几期|几期|第一期|二期|三期|拍板表|\bU\d{2}\b"
+    r"|原则|策略|上限|阈值|边界|准源|水位|放在哪|放哪|主线|怎么处置|按哪边统一|按哪档"
+    r"|按哪个|哪种方式|哪些.*母题|怎么推进|怎么衔接|什么时候开|开工顺序|重做|改版|正式重写|开工重写|重写整套|剥离"
+    r"|要不要改成|改成按|哪一步|开下一波|评估后定|全套放第|上线前"
+)
+# Affirmative signals for one-off operational / single-batch approvals (both action and concrete single-instance scope).
+ONE_OFF_ACTION_RE = re.compile(
+    r"(?<!批量)合入|合进|合并到|(?<!自动)上线(?!前)|部署|发版|切版|切出|推\s*stable|推到\s*stable|热升|升级|升到|升上去"
+    r"|切到\s*(?:stable|dev)|刷新一次|重启(?:一次)?|重跑(?:一次)?|补迁移|直接收尾|现在收尾"
+    r"|精准清理|按[^，。？]*清理|清掉|改名归档|归档\s*\d+|止血|消警|移走|独享|修回正常"
+    r"|配(?:一条|置)?[^，。？]*代理|写回[^，。？]*代理|顺手补上|解除[^，。？]*阻塞"
+    r"|试拉|补进来|重授权|发到「|预告怎么发|发给[^，。？]*(?:预告|@)"
+    r"|发几张测试卡|请两人扫码|这次就开|尚未恢复前|先临时改用|回退到第\s*\d+\s*代"
+    r"|保持不动[^？]*额外做|换哪家模型|重写本机开机配置"
+)
+ONE_OFF_ANCHOR_RE = re.compile(
+    r"现在|立即|马上|立刻|顺手|这次|此次|本次|本批|这批|这一批|这一波|这一轮|这轮|刚推送|刚把|已批准|上面这份"
+    r"|今早|今日|今天|上午|夜里|补签|按序合入|是否授权|是否批准|是否允许|要不要现在|要现在"
+    r"|请选一下怎么继续|尚未恢复前|先临时|一次\s*Manager|重启一次|重跑一次|直接收尾|已全部|均已上线|已上线验完"
+    r"|\bT\d{2,}\b|\bv\d+\.\d+(?:\.\d+)?\b|\b(?:M\d+-P\d+(?:\.\d+)?|1[a-z](?:-\d+)?)\b"
+    r"|\bn\d{2,}-\d{2,}-\d{2,}\b|开发机|的机器|本机|Mac\s*mini|第\s*\d+\s*(?:批|代|轮)|\b\d{1,2}:\d{2}\b"
+)
+COMMIT_HEX_RE = re.compile(r"(?<![0-9a-fA-F])(?=[0-9a-f]{7,8}(?![0-9a-fA-F]))(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,8}")
+TOPIC_NUM_RE = re.compile(r"\bT(\d{2,})\b")
 
 
 def path(state_dir) -> Path:
@@ -98,7 +138,8 @@ def carried_lines(state_dir, project_id) -> list:
         if entry_id in held or (not legacy and store != "decision"):
             continue  # A limit or the style line; or neither memory.json's nor decisions.jsonl's: nothing here puts it away.
         found.append({"id": entry_id, "ref": entry.ref, "kind": entry.kind, "at": entry.at, "text": entry.text,
-                      "origin": dict(entry.origin or {}), "legacy": legacy})
+                      "origin": dict(entry.origin or {}), "legacy": legacy,
+                      "applies": str(stored[entry_id].get("applies") or "") if legacy else ""})
     return found
 
 
@@ -128,6 +169,105 @@ def carried(line, done, project_id) -> bool:
         if key:
             refs |= done.get((origin["question"], key), set())
     return bool(refs - {f"{project_id}:{line['id']}"})
+
+
+def one_off_batch(text, applies="") -> bool:
+    """Whether a decision's wording represents a one-off batch or single-instance operational approval rather than a
+    reusable long-term direction, design, preference, or division-of-labor decision."""
+    if str(applies or "").strip() == project_memory.ONCE:
+        return True
+    full = str(text or "")
+    question = full.split("→", 1)[0]
+    if not question.strip():
+        return False
+    if any(cue in full for cue in LONG_TERM_CUES) or DESIGN_GUARD_RE.search(question):
+        return False
+    if not (ONE_OFF_ACTION_RE.search(question) or ONE_OFF_ACTION_RE.search(full)):
+        return False
+    return bool(ONE_OFF_ANCHOR_RE.search(question) or COMMIT_HEX_RE.search(question))
+
+
+def topic_activity(state_dir, topic_id, cache) -> tuple[bool, float, bool]:
+    """Return ``(is_live, last_activity_at, has_records)`` for one topic from its job records, cached per tidy run."""
+    if topic_id in cache:
+        return cache[topic_id]
+    try:
+        records = jobs.topic_job_records(Path(state_dir), topic_id, readonly=True)
+    except (OSError, ValueError):
+        records = []
+    live, last_at = False, 0.0
+    for rec in records:
+        status = str(rec.get("status") or "")
+        if status in statuses.RUNNING or status in ("queued", "waiting_user") or statuses.retry_pending(rec):
+            live = True
+        for key in ("finished_at", "updated_at", "created_at"):
+            ts = epoch_seconds(rec.get(key)) if isinstance(rec.get(key), str) else None
+            if ts:
+                last_at = max(last_at, ts)
+                break
+        timings = rec.get("timings")
+        if isinstance(timings, dict):
+            fin = timings.get("execution_finished")
+            if isinstance(fin, (int, float)) and not isinstance(fin, bool):
+                last_at = max(last_at, float(fin))
+    result = (live, last_at, bool(records))
+    cache[topic_id] = result
+    return result
+
+
+def batch_done(state_dir, project_id, line, *, now, usage, lead_topic="", project_threads=(), topic_cache=None) -> bool:
+    """Whether ``line`` is a completed one-off batch decision ready to be marked historical (status ``done``) without
+    deleting its text: affirmatively matched by ``one_off_batch``, not recently used, with neither its asking topic nor
+    any project topic named by T-number still live, and past its completion grace window."""
+    if line.get("kind") != "decision":
+        return False
+    if not one_off_batch(line.get("text") or "", line.get("applies") or ""):
+        return False
+    last_used = max(((usage.get(ref) or {}).get("last", 0.0) for ref in refs_of(line, project_id)), default=0.0)
+    if last_used and now - last_used < RECENT_USE_GRACE_HOURS * 3600:
+        return False
+    origin = line.get("origin") or {}
+    asked = str(origin.get("topic" if line.get("legacy") else "topic_key") or "")
+    line_at = float(line.get("at") or 0.0)
+    base_anchor = max(line_at, last_used)
+    min_grace = MEMBER_BATCH_GRACE_HOURS * 3600 if (asked and asked != lead_topic) else LEAD_BATCH_GRACE_HOURS * 3600
+    if not base_anchor or now - base_anchor < min_grace:
+        return False
+    cache = {} if topic_cache is None else topic_cache
+    threads = set(project_threads or ())
+    ref_last = 0.0
+    for num in set(TOPIC_NUM_RE.findall(str(line.get("text") or ""))):
+        matched = topics.find_topic_by_number(state_dir, f"T{num}")
+        tid = str((matched or {}).get("topic_id") or "")
+        if tid and tid in threads:
+            live, last_at, _ = topic_activity(state_dir, tid, cache)
+            if live:
+                return False
+            ref_last = max(ref_last, last_at)
+    if asked and asked != lead_topic:
+        live, last_at, has_records = topic_activity(state_dir, asked, cache)
+        if live:
+            return False
+        grace = MEMBER_BATCH_GRACE_HOURS * 3600 if has_records else LEAD_BATCH_GRACE_HOURS * 3600
+        return now - max(base_anchor, last_at, ref_last) >= grace
+    return now - max(base_anchor, ref_last) >= LEAD_BATCH_GRACE_HOURS * 3600
+
+
+def undone_refs(state_dir) -> set[str]:
+    """Refs restored by the owner clicking 撤销 on recent tidy runs, so batch auto-archival does not immediately re-hide them."""
+    found: set[str] = set()
+    for run in load(state_dir)["runs"]:
+        if not run.get("undone"):
+            continue
+        for item in run.get("projects") or ():
+            pid = str(item.get("id") or "")
+            for entry_id, _, _ in item.get("settled") or ():
+                if pid and entry_id:
+                    found.add(f"project:{pid}:{entry_id}")
+            for ref, _ in item.get("decided") or ():
+                if ref:
+                    found.add(str(ref))
+    return found
 
 
 class MemoryTidy:
@@ -196,6 +336,7 @@ class MemoryTidy:
 
     def _tidy(self, state, chat, slot, now) -> dict:
         usage = memory_usage.idle_view(state)  # Both use files (core/memory_usage.py counts).
+        restored = undone_refs(state)
         found = []
         live = [record for record in projects.records(state, chat or None)
                 if record.get("state") not in (projects.DONE, projects.CANCELLED)]
@@ -206,11 +347,24 @@ class MemoryTidy:
             if not tidied:
                 continue
             pid = record["id"]
+            lead_topic = str(record.get("lead_topic_id") or "")
+            project_threads = tuple(str(tid) for tid in record.get("threads") or () if isinstance(tid, str) and tid)
+            topic_cache = {}
             changes, decided = [], []
             for line in tidied:
-                reason = (FOREIGN if foreign(line, ids, pid) else DONE if carried(line, done, pid)
-                          else IDLE if all(memory_usage.idle(usage, ref, line["at"], now=now) for ref in refs_of(line, pid))
-                          else "")
+                refs = refs_of(line, pid)
+                if foreign(line, ids, pid):
+                    reason = FOREIGN
+                elif carried(line, done, pid):
+                    reason = DONE
+                elif not any(ref in restored for ref in refs) and batch_done(
+                        state, pid, line, now=now, usage=usage, lead_topic=lead_topic,
+                        project_threads=project_threads, topic_cache=topic_cache):
+                    reason = BATCH_DONE
+                elif all(memory_usage.idle(usage, ref, line["at"], now=now) for ref in refs):
+                    reason = IDLE
+                else:
+                    reason = ""
                 if not reason:
                     continue
                 if line["legacy"]:

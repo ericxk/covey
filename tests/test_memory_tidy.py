@@ -345,5 +345,163 @@ class ClickTest(Case):
         digest.memory_tidy.decide.assert_not_called()
 
 
+class OneOffBatchArchiveTest(Case):
+    """Deterministic auto-archival of completed one-off batch decisions as history (status ``done``) with zero false
+    positives on long-term direction, architecture, design, division-of-labor, and preference decisions."""
+
+    def setUp(self):
+        super().setUp()
+        from support.records import write_topic
+        self.lead_tid = projects.lead_topic_id(CHAT, PID)
+        write_topic(self.state, topic_id=self.lead_tid, chat_id=CHAT,
+                    project=projects.project_field(PID, projects.LEAD))
+
+    def _write_topic_job(self, topic_id: str, *, number: int, status: str, finished_at: float) -> None:
+        from datetime import datetime, timezone
+        from support.records import write_job, write_topic
+
+        write_topic(self.state, topic_id=topic_id, chat_id=CHAT, topic_number=number,
+                    project=projects.project_field(PID, projects.MEMBER))
+        projects.add_member(self.state, PID, topic_id)
+        job_path = self.state / "jobs" / f"job-{number}.json"
+        if job_path.exists():
+            job_path.unlink()
+        iso = datetime.fromtimestamp(finished_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        write_job(self.state, f"job-{number}", topic_id=topic_id, chat_id=CHAT, job_id=number,
+                  status=status, created_at=iso, updated_at=iso, finished_at=iso,
+                  timings={"execution_finished": finished_at})
+
+    def test_member_topic_one_off_batch_decision_waits_for_completion_and_grace_then_archives_as_history(self):
+        from covey.core import memory_search
+
+        tid = "11" * 32
+        self._write_topic_job(tid, number=501, status="running", finished_at=NOW - 48 * 3600)
+        dec = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="M1-P4 这批改动是否现在合进 covey 主干并自动上线本机？", answer="同意合入并上线",
+            topic_key=tid, question_ref="a1" * 8 + "-1", now=NOW - 48 * 3600,
+        )
+        # 1. Member topic still running -> stays active.
+        self.tidy().run(self.ctx, CHAT, "2026-12-20", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+
+        # 2. Member topic waiting_user -> stays active.
+        self._write_topic_job(tid, number=501, status="waiting_user", finished_at=NOW - 48 * 3600)
+        self.tidy().run(self.ctx, CHAT, "2026-12-21", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+
+        # 3. Member topic done only 6h ago (< 24h grace) -> stays active.
+        self._write_topic_job(tid, number=501, status="done", finished_at=NOW - 6 * 3600)
+        self.tidy().run(self.ctx, CHAT, "2026-12-22", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+
+        # 4. Member topic done 25h ago (>= 24h grace) -> auto-archived as status="done", text preserved & searchable!
+        self._write_topic_job(tid, number=501, status="done", finished_at=NOW - 25 * 3600)
+        run = self.tidy().run(self.ctx, CHAT, "2026-12-23", now=NOW)
+        archived = memstore.find(self.state, dec.ref)
+        self.assertEqual(archived.status, "done")
+        self.assertIn("M1-P4", archived.text)
+        self.assertEqual(run["projects"][0]["decided"], [[dec.ref, memory_tidy.BATCH_DONE]])
+        self.assertEqual(memory_tidy.view_of(run)["away"], {"idle": 0, "done": 1, "foreign": 0})
+        hits = memory_search.search(self.state, "M1-P4 合进主干上线", topic_id=self.lead_tid)
+        self.assertTrue(any(hit["code"] == dec.code and hit["status"] == "done" for hit in hits), hits)
+
+    def test_lead_topic_one_off_batch_decision_waits_for_referenced_topic_and_72h_grace(self):
+        ref_tid = "22" * 32
+        self._write_topic_job(ref_tid, number=502, status="running", finished_at=NOW - 96 * 3600)
+        dec = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="T502 查出本机残留进程，是否授权派话题做精准清理？", answer="同意清理",
+            topic_key=self.lead_tid, question_ref="b2" * 8 + "-1", now=NOW - 96 * 3600,
+        )
+        # Referenced T502 is still running even though decision is 96h old -> stays active.
+        self.tidy().run(self.ctx, CHAT, "2026-12-20", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+
+        # T502 finishes, but only 24h ago (< 72h lead grace) -> stays active.
+        self._write_topic_job(ref_tid, number=502, status="done", finished_at=NOW - 24 * 3600)
+        self.tidy().run(self.ctx, CHAT, "2026-12-21", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+
+        # T502 finished 73h ago (>= 72h grace) -> auto-archived!
+        self._write_topic_job(ref_tid, number=502, status="done", finished_at=NOW - 73 * 3600)
+        self.tidy().run(self.ctx, CHAT, "2026-12-22", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "done")
+
+    def test_recent_use_protects_one_off_decision_until_24h_idle(self):
+        tid = "33" * 32
+        self._write_topic_job(tid, number=503, status="done", finished_at=NOW - 48 * 3600)
+        dec = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="本次 1a-2 修复分支 c0ffee12 是否现在合入主干？", answer="同意合入",
+            topic_key=tid, question_ref="c3" * 8 + "-1", now=NOW - 48 * 3600,
+        )
+        with mock.patch("time.time", return_value=NOW - 6 * 3600):
+            memory_usage.signal(self.state, [dec.ref], "show")
+        self.tidy().run(self.ctx, CHAT, "2026-12-21", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+        # 25h after last use -> archives cleanly.
+        self.tidy().run(self.ctx, CHAT, "2026-12-22", now=NOW + 20 * 3600)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "done")
+
+    def test_long_term_direction_design_division_and_preference_decisions_have_zero_false_positives(self):
+        tid = "44" * 32
+        self._write_topic_job(tid, number=504, status="done", finished_at=NOW - 15 * DAY)
+        long_term_cases = [
+            ("这个专项以后派活，用哪家模型怎么分？", "后端排查和审查用 Claude Opus，前端改版用 Gemini Neon"),
+            ("本专项当前要不要切到 Flux Neon 立刻跑，并把无额度默认顺序定为 Flux -> Claude -> Codex？", "切到 Flux 并按这个默认顺序"),
+            ("运行日志、部署临时目录和缓存默认迁到本机持久盘？", "全部迁到本机持久盘"),
+            ("AsterGate 默认清空静态覆写，仅保留真实部署参数？", "同意全员配置打平"),
+            ("批量合入要不要改成按改动自动选测并全员统一生效？", "改成按改动选测"),
+            ("网页工作台替换现网组件库选哪套？", "统一选 Base UI 组件库"),
+            ("允许后续清理残留轮次并直接标完成吗？", "允许后续直接清理"),
+            ("这一波已全部验完上线，接下来按哪一步走？", "先开 2.0 存储重构主线"),
+            ("10:00 群日报里同事人参与占比主指标怎么展示？", "只放主指标和趋势"),
+            ("手机话题顶栏 U47 版式按哪套视觉样张做？", "按第二套留白样张"),
+            ("状态服务底层存储分层方案选哪一版？", "选 SQLite WAL 单写多读方案"),
+            ("以后所有合入前的门禁必须跑完结构检查再交卷吗？", "是的，每次都跑全"),
+            ("本专项后续稳跑三天再进 stable 吗？", "稳跑三天再进 stable"),
+            ("跨批次共性优化是否优先收进主干不再留功能开关？", "一律不留开关直接进主干"),
+            ("工作台配色和三栏骨架要不要保留旧版样式？", "不用守旧，直接大力度重构"),
+        ]
+        entries = [
+            memstore.add_decision(
+                self.state, scope="project", owner_key=PID, question=q, answer=a,
+                topic_key=tid if idx % 2 else self.lead_tid, question_ref=f"d{idx:015d}-1", now=NOW - 15 * DAY,
+            )
+            for idx, (q, a) in enumerate(long_term_cases)
+        ]
+        run = self.tidy().run(self.ctx, CHAT, "2026-12-22", now=NOW)
+        self.assertEqual(memory_tidy.view_of(run), {})
+        for entry in entries:
+            self.assertEqual(memstore.find(self.state, entry.ref).status, "active", entry.text)
+
+    def test_explicit_once_legacy_line_and_undo_prevents_next_day_rearchive(self):
+        tid = "55" * 32
+        self._write_topic_job(tid, number=505, status="done", finished_at=NOW - 48 * 3600)
+        dec = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="现在是否把这批热修推送给同事开发机做一次升级？", answer="推一次",
+            topic_key=tid, question_ref="e5" * 8 + "-1", now=NOW - 48 * 3600,
+        )
+        legacy_id = self.line("主人答：这次先用临时镜像地址吗？→先用临时地址", at=NOW - 4 * DAY)
+        project_memory.fix(self.state, PID, legacy_id, "once", origin={"message_id": "om_fix1"}, now=NOW - 4 * DAY)
+
+        tidy = self.tidy()
+        run1 = tidy.run(self.ctx, CHAT, "2026-12-22", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "done")
+        self.assertEqual(self.parts()["主人答：这次先用临时镜像地址吗？→先用临时地址"]["valid"], "done")
+        self.assertEqual(memory_tidy.view_of(run1)["away"], {"idle": 0, "done": 2, "foreign": 0})
+
+        # Owner clicks 撤销 -> both return to active AND next day's run respects undo instead of re-archiving.
+        tidy.decide(self.ctx, run1["id"], "undo", now=NOW + 60)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+        self.assertEqual(self.parts()["主人答：这次先用临时镜像地址吗？→先用临时地址"]["valid"], "active")
+        run2 = tidy.run(self.ctx, CHAT, "2026-12-23", now=NOW + DAY)
+        self.assertEqual(memory_tidy.view_of(run2), {})
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+        self.assertEqual(self.parts()["主人答：这次先用临时镜像地址吗？→先用临时地址"]["valid"], "active")
+
+
 if __name__ == "__main__":
     unittest.main()

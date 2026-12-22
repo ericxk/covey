@@ -567,7 +567,7 @@ class ProjectRuleAudienceTest(unittest.TestCase):
 
         # Project lead store_memory sees legacy ("") and lead_only, NOT topic_only.
         record = projects.read_record(self.state, self.PID)
-        lines, _, _ = project_lead.store_memory(self.state, record)
+        lines, *_ = project_lead.store_memory(self.state, record)
         pack_text = "\n".join(lines)
         self.assertIn("所有改动提交前必须跑单测", pack_text)
         self.assertIn("优先留给核心主线调度", pack_text)
@@ -640,7 +640,7 @@ class ProjectRuleAudienceTest(unittest.TestCase):
         self.assertEqual(new_entry.audience, "lead")
         carried, _ = memory_turn.rules_of(self.state, topic=self.T1, project=self.PID, owner=True, lead=False)
         self.assertNotIn(new_entry.ref, {e.ref for e in carried})
-        lead_lines, _, _ = project_lead.store_memory(self.state, projects.read_record(self.state, self.PID))
+        lead_lines, *_ = project_lead.store_memory(self.state, projects.read_record(self.state, self.PID))
         self.assertIn("至少保留两条主线推进", "\n".join(lead_lines))
 
         # 2) core/memory_gate.revise(action="supersede") preserves audience="lead".
