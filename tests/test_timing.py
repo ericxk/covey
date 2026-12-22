@@ -567,5 +567,90 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual((code, text.strip()), (1, "no timing lines in range"))
 
 
+class WebTimingAndCompareTest(unittest.TestCase):
+    def report(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = reader.main(list(args))
+        return code, out.getvalue()
+
+    def test_web_op_and_web_sync_lines_parse_into_tables_and_json(self):
+        lines = [
+            "[2026-12-22T15:30:01.100+08:00] web op say seq=1 wait=120ms queue=5ms run=80ms push=40ms ack=25ms items=2\n",
+            "[2026-12-22T15:30:01.300+08:00] web op say seq=1 touch=210ms\n",
+            "[2026-12-22T15:30:02.100+08:00] web op stop seq=2 wait=90ms queue=2ms run=35ms push=15ms ack=18ms\n",
+            "[2026-12-22T15:30:02.400+08:00] web op stop seq=2 touch=180ms\n",
+            "[2026-12-22T15:30:03.000+08:00] web op answer seq=3 wait=110ms queue=3ms run=60ms push=20ms ack=15ms\n",
+            "[2026-12-22T15:30:03.500+08:00] web op answer seq=3 follow_up=250ms next=310ms\n",
+            "[2026-12-22T15:31:00.000+08:00] web sync push steps=48 p50=45ms p90=120ms max=350ms\n",
+            "[2026-12-22T15:31:05.000+08:00] web sync push waits: the jobs index is held by a read (1 looks given up)\n",
+            "[2026-12-22T15:31:10.000+08:00] web sync pass stuck: a step has not moved in 60 s, at: board; left behind (1 so far)\n",
+            "[2026-12-22T15:31:12.000+08:00] web sync push failed (1): WebError: http 502\n",
+            "[2026-12-22T15:31:15.000+08:00] web sync reread topic aabbccddeeff: read again in 420 ms, 3 items sent\n",
+            "[2026-12-22T15:31:16.000+08:00] unrelated line containing 机密文本 sk-secret\n",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "bridge.log"
+            log.write_text("".join(lines), encoding="utf-8")
+            code, text = self.report(str(log))
+            self.assertEqual(code, 0)
+            self.assertIn("Web operations (ms, p50/p90/max)", text)
+            self.assertIn("Web sync pace & health", text)
+            self.assertNotIn("机密文本", text)
+            self.assertNotIn("sk-secret", text)
+            jcode, jtext = self.report(str(log), "--json")
+            self.assertEqual(jcode, 0)
+        doc = json.loads(jtext)
+        self.assertEqual(doc["counts"]["web_lines"], 11)
+        self.assertEqual(doc["web"]["ops"]["say"]["run_ms"]["p50"], 80.0)
+        self.assertEqual(doc["web"]["ops"]["say"]["touch_ms"]["p50"], 210.0)
+        self.assertEqual(doc["web"]["ops"]["answer"]["follow_up_ms"]["p50"], 250.0)
+        self.assertEqual(doc["web"]["sync_pace"]["push"]["steps"], 48)
+        self.assertEqual(doc["web"]["sync_pace"]["push"]["max_ms"], 350.0)
+        self.assertEqual(doc["web"]["sync_health"]["push"], {"stuck": 0, "failed": 1, "waits": 1})
+        self.assertEqual(doc["web"]["sync_health"]["pass"], {"stuck": 1, "failed": 0, "waits": 0})
+        self.assertEqual(doc["web"]["reread_ms"]["p50"], 420.0)
+
+    def test_compare_prints_unified_deltas_for_page_e2e_reports(self):
+        before = {
+            "e2e": {
+                "stop": {"display_ms": {"n": 5, "p50": 6000.0, "p90": 8800.0, "max": 9500.0}},
+                "say": {"accept_ms": {"n": 5, "p50": 1300.0, "p90": 3600.0, "max": 4100.0}},
+            },
+            "perf": {
+                "state_reconcile": {
+                    "write_hook_busy4_us": {"n": 100, "p50": 1.0, "p90": 2.0, "max": 35.0, "unit": "us"},
+                }
+            },
+        }
+        after = {
+            "e2e": {
+                "stop": {"display_ms": {"n": 5, "p50": 1800.0, "p90": 3100.0, "max": 3600.0}},
+                "say": {"accept_ms": {"n": 5, "p50": 150.0, "p90": 420.0, "max": 600.0}},
+            },
+            "perf": {
+                "state_reconcile": {
+                    "write_hook_busy4_us": {"n": 100, "p50": 0.9, "p90": 1.8, "max": 28.0, "unit": "us"},
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p1, p2 = Path(tmp) / "before.json", Path(tmp) / "after.json"
+            p1.write_text(json.dumps(before), encoding="utf-8")
+            p2.write_text(json.dumps(after), encoding="utf-8")
+            code, text = self.report("--compare", str(p1), str(p2))
+            self.assertEqual(code, 0)
+            self.assertIn("Comparison: before.json -> after.json", text)
+            self.assertIn("e2e.stop.display_ms", text)
+            self.assertIn("-4200.00 (-70.0%)", text)
+            jcode, jtext = self.report("--compare", str(p1), str(p2), "--json")
+            self.assertEqual(jcode, 0)
+        diff = json.loads(jtext)
+        by_key = {row["metric"]: row for row in diff["rows"]}
+        self.assertEqual(by_key["e2e.stop.display_ms"]["delta_p50"], -4200.0)
+        self.assertEqual(by_key["e2e.say.accept_ms"]["delta_p50"], -1150.0)
+        self.assertEqual(by_key["perf.state_reconcile.write_hook_busy4_us"]["unit"], "us")
+
+
 if __name__ == "__main__":
     unittest.main()

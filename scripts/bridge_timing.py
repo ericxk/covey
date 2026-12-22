@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Where the time of the live flows goes, from the Bridge's millisecond timing lines.
+"""Where the time of the live flows goes, from the Bridge's millisecond timing lines and web sync logs.
 
-    python3 -B scripts/bridge_timing.py --state "$STATE_DIR" --since 19:30 [--until 20:00]
+    python3 -B scripts/bridge_timing.py --state "$STATE_DIR" --since 19:30 [--until 20:00] [--json]
     python3 -B scripts/bridge_timing.py bridge.log runs/<任务>/runner.log ...
+    python3 -B scripts/bridge_timing.py --compare before.json after.json [--json]
 
 Reads ``bridge.log`` (and its rotated copies) and every ``runs/*/runner.log`` under the state
 directory, or the files given, and prints:
@@ -18,11 +19,15 @@ directory, or the files given, and prints:
   until it made its first Feishu call;
 - the Feishu calls by operation: p50/max wall time, the lark-cli process's (or SDK
   request's) own, Feishu's own from its Server-Timing header (``inner``: its service;
-  ``origin``: its CDN edge's wait on that service; SDK requests only) and the body's bytes.
+  ``origin``: its CDN edge's wait on that service; SDK requests only) and the body's bytes;
+- when web workbench log lines are present: ``web op`` breakdowns (wait/queue/run/push/ack/touch
+  in p50/p90/max ms) and ``web sync`` pace/reread/stuck/failed/waits health counts;
+- ``--compare BEFORE AFTER`` prints a side-by-side comparison table (unified ms units) for two
+  ``bridge_timing.py --json`` or ``page_e2e.py`` JSON reports.
 
-The line formats are in covey/core/timing.py; docs/troubleshooting.md 慢在哪里 has an example.
-``--since``/``--until`` take HH:MM (on the newest log line's day) or an ISO time. Only the
-timing lines' fields are read: never message text.
+The line formats are in covey/core/timing.py and covey/app/web/web_sync.py; docs/troubleshooting.md
+慢在哪里 has an example. ``--since``/``--until`` take HH:MM (on the newest log line's day) or an ISO
+time. Only the timing and web-sync metric fields are read: never message text.
 """
 from __future__ import annotations
 
@@ -35,6 +40,82 @@ from collections import defaultdict
 from pathlib import Path
 
 PREFIX = re.compile(r"^\[(?P<ts>[^\]]+)\] (?P<rest>.*)$")
+WEB_SYNC_PACE_RE = re.compile(
+    r"^web sync (?P<label>\S+) steps=(?P<steps>\d+) p50=(?P<p50>\d+)ms p90=(?P<p90>\d+)ms max=(?P<max>\d+)ms$"
+)
+WEB_SYNC_STUCK_RE = re.compile(r"^web sync (?P<label>\S+) stuck:")
+WEB_SYNC_FAILED_RE = re.compile(r"^web sync (?P<label>\S+) failed \((?P<count>\d+)\):")
+WEB_SYNC_WAITS_RE = re.compile(r"^web sync (?P<label>\S+) waits:")
+WEB_SYNC_REREAD_RE = re.compile(
+    r"^web sync reread topic \S+: read again in (?P<ms>\d+) ms, (?P<items>\d+) items sent"
+)
+WEB_OP_PREFIX = "web op "
+MS_VALUE_RE = re.compile(r"^(?P<num>-?\d+(?:\.\d+)?)ms$")
+
+
+def parse_ms(text: str) -> float | None:
+    match = MS_VALUE_RE.match(text.strip())
+    return float(match["num"]) if match else None
+
+
+def parse_web_line(line: str):
+    """(time, kind, fields) of a web_sync / web_op metric line; None for any other line."""
+    match = PREFIX.match(line.rstrip("\n"))
+    if not match:
+        return None
+    rest = match["rest"]
+    try:
+        at = dt.datetime.fromisoformat(match["ts"])
+    except ValueError:
+        return None
+    if rest.startswith(WEB_OP_PREFIX):
+        parts = rest[len(WEB_OP_PREFIX):].split()
+        if len(parts) < 2 or not parts[1].startswith("seq="):
+            return None
+        op_kind = parts[0]
+        raw = parse_fields(" ".join(parts[1:]))
+        seq_str = raw.get("seq", "")
+        if not seq_str.isdigit():
+            return None
+        fields: dict = {"kind": op_kind, "seq": int(seq_str)}
+        for key in ("wait", "queue", "run", "push", "ack", "touch", "follow_up", "next"):
+            if key in raw:
+                val = parse_ms(raw[key])
+                if val is not None:
+                    fields[key + "_ms"] = val
+        if "items" in raw and raw["items"].isdigit():
+            fields["items"] = int(raw["items"])
+        if "touch_ms" in fields:
+            return at, "web_op_touch", fields
+        if "follow_up_ms" in fields:
+            return at, "web_op_follow_up", fields
+        if "run_ms" in fields:
+            return at, "web_op", fields
+        return None
+    if not rest.startswith("web sync "):
+        return None
+    pace = WEB_SYNC_PACE_RE.match(rest)
+    if pace:
+        return at, "web_sync_pace", {
+            "label": pace["label"],
+            "steps": int(pace["steps"]),
+            "p50_ms": float(pace["p50"]),
+            "p90_ms": float(pace["p90"]),
+            "max_ms": float(pace["max"]),
+        }
+    reread = WEB_SYNC_REREAD_RE.match(rest)
+    if reread:
+        return at, "web_sync_reread", {"ms": float(reread["ms"]), "items": int(reread["items"])}
+    stuck = WEB_SYNC_STUCK_RE.match(rest)
+    if stuck:
+        return at, "web_sync_stuck", {"label": stuck["label"]}
+    failed = WEB_SYNC_FAILED_RE.match(rest)
+    if failed:
+        return at, "web_sync_failed", {"label": failed["label"], "count": int(failed["count"])}
+    waits = WEB_SYNC_WAITS_RE.match(rest)
+    if waits:
+        return at, "web_sync_waits", {"label": waits["label"]}
+    return None
 
 
 def parse_fields(text: str) -> dict:
@@ -174,6 +255,318 @@ def read(paths) -> list:
         except OSError as exc:
             print(f"skipped {path}: {type(exc).__name__}", file=sys.stderr)
     return rows
+
+
+def read_web(paths) -> list:
+    """(time, kind, fields) of every web_sync / web_op metric line across ``paths``."""
+    rows = []
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    parsed = parse_web_line(line)
+                    if parsed:
+                        rows.append(parsed)
+        except OSError as exc:
+            print(f"skipped {path}: {type(exc).__name__}", file=sys.stderr)
+    return rows
+
+
+def percentiles(values) -> dict | None:
+    """Sorted distribution summary ``{n, p50, p90, p99, max}`` (rounded floats), or None when empty."""
+    clean = sorted(float(v) for v in values if v is not None)
+    if not clean:
+        return None
+
+    def _pick(share: float) -> float:
+        idx = min(len(clean) - 1, int((len(clean) - 1) * share)) if share < 1.0 else len(clean) - 1
+        return round(clean[idx], 3)
+
+    return {
+        "n": len(clean),
+        "p50": _pick(0.50),
+        "p90": _pick(0.90),
+        "p99": _pick(0.99),
+        "max": round(clean[-1], 3),
+    }
+
+
+def stats_p90(values) -> str:
+    summary = percentiles(values)
+    if summary is None:
+        return "-"
+    return f"{summary['p50']:.0f}/{summary['p90']:.0f}/{summary['max']:.0f}"
+
+
+def web_summary(web_rows) -> dict:
+    """Aggregate parsed web_op and web_sync rows into a structured JSON-ready dict."""
+    op_groups = defaultdict(lambda: defaultdict(list))
+    pace_groups = defaultdict(lambda: {"steps": 0, "p50_ms": [], "p90_ms": [], "max_ms": []})
+    health = defaultdict(lambda: {"stuck": 0, "failed": 0, "waits": 0})
+    rereads = []
+    for _at, kind, fields in web_rows:
+        if kind == "web_op":
+            bucket = op_groups[fields["kind"]]
+            for metric in ("wait_ms", "queue_ms", "run_ms", "push_ms", "ack_ms"):
+                if metric in fields:
+                    bucket[metric].append(fields[metric])
+            total = sum(fields.get(m, 0.0) for m in ("wait_ms", "queue_ms", "run_ms", "push_ms", "ack_ms"))
+            bucket["total_ms"].append(total)
+        elif kind == "web_op_touch":
+            op_groups[fields["kind"]]["touch_ms"].append(fields["touch_ms"])
+        elif kind == "web_op_follow_up":
+            op_groups[fields["kind"]]["follow_up_ms"].append(fields["follow_up_ms"])
+            if "next_ms" in fields:
+                op_groups[fields["kind"]]["next_ms"].append(fields["next_ms"])
+        elif kind == "web_sync_pace":
+            entry = pace_groups[fields["label"]]
+            entry["steps"] += fields["steps"]
+            entry["p50_ms"].append(fields["p50_ms"])
+            entry["p90_ms"].append(fields["p90_ms"])
+            entry["max_ms"].append(fields["max_ms"])
+        elif kind == "web_sync_stuck":
+            health[fields["label"]]["stuck"] += 1
+        elif kind == "web_sync_failed":
+            health[fields["label"]]["failed"] += 1
+        elif kind == "web_sync_waits":
+            health[fields["label"]]["waits"] += 1
+        elif kind == "web_sync_reread":
+            rereads.append(fields["ms"])
+
+    ops_out = {}
+    for op_kind, metrics in sorted(op_groups.items()):
+        ops_out[op_kind] = {name: percentiles(vals) for name, vals in sorted(metrics.items()) if vals}
+    pace_out = {}
+    for label, entry in sorted(pace_groups.items()):
+        pace_out[label] = {
+            "steps": entry["steps"],
+            "windows": len(entry["p50_ms"]),
+            "p50_ms": percentiles(entry["p50_ms"]),
+            "p90_ms": percentiles(entry["p90_ms"]),
+            "max_ms": round(max(entry["max_ms"]), 3) if entry["max_ms"] else None,
+        }
+    return {
+        "ops": ops_out,
+        "sync_pace": pace_out,
+        "sync_health": dict(sorted(health.items())),
+        "reread_ms": percentiles(rereads),
+    }
+
+
+def web_report(web_rows) -> list:
+    """Text tables for web_op and web_sync rows; empty list when ``web_rows`` is empty."""
+    if not web_rows:
+        return []
+    out = []
+    op_raw = defaultdict(lambda: defaultdict(list))
+    pace_raw = defaultdict(lambda: {"steps": 0, "p50": [], "p90": [], "max": []})
+    health = defaultdict(lambda: {"stuck": 0, "failed": 0, "waits": 0})
+    rereads = []
+    for _at, kind, fields in web_rows:
+        if kind == "web_op":
+            bucket = op_raw[fields["kind"]]
+            for metric in ("wait_ms", "queue_ms", "run_ms", "push_ms", "ack_ms"):
+                if metric in fields:
+                    bucket[metric].append(fields[metric])
+            bucket["total_ms"].append(
+                sum(fields.get(m, 0.0) for m in ("wait_ms", "queue_ms", "run_ms", "push_ms", "ack_ms"))
+            )
+        elif kind == "web_op_touch":
+            op_raw[fields["kind"]]["touch_ms"].append(fields["touch_ms"])
+        elif kind == "web_op_follow_up":
+            op_raw[fields["kind"]]["follow_up_ms"].append(fields["follow_up_ms"])
+            if "next_ms" in fields:
+                op_raw[fields["kind"]]["next_ms"].append(fields["next_ms"])
+        elif kind == "web_sync_pace":
+            entry = pace_raw[fields["label"]]
+            entry["steps"] += fields["steps"]
+            entry["p50"].append(fields["p50_ms"])
+            entry["p90"].append(fields["p90_ms"])
+            entry["max"].append(fields["max_ms"])
+        elif kind == "web_sync_stuck":
+            health[fields["label"]]["stuck"] += 1
+        elif kind == "web_sync_failed":
+            health[fields["label"]]["failed"] += 1
+        elif kind == "web_sync_waits":
+            health[fields["label"]]["waits"] += 1
+        elif kind == "web_sync_reread":
+            rereads.append(fields["ms"])
+
+    if op_raw:
+        rows = []
+        for op_kind, bucket in sorted(op_raw.items()):
+            n = len(bucket["run_ms"]) if bucket["run_ms"] else max((len(v) for v in bucket.values()), default=0)
+            rows.append((
+                op_kind,
+                n,
+                stats_p90(bucket["wait_ms"]),
+                stats_p90(bucket["queue_ms"]),
+                stats_p90(bucket["run_ms"]),
+                stats_p90(bucket["push_ms"]),
+                stats_p90(bucket["ack_ms"]),
+                stats_p90(bucket["touch_ms"]),
+                stats_p90(bucket["total_ms"]),
+            ))
+        out += ["", "Web operations (ms, p50/p90/max)",
+                table(rows, ("op", "n", "wait", "queue", "run", "push", "ack", "touch", "total"))]
+
+    labels = sorted(set(pace_raw) | set(health))
+    if labels or rereads:
+        sync_rows = []
+        for label in labels:
+            entry = pace_raw[label]
+            h = health[label]
+            p50_s = stats_p90(entry["p50"]).split("/")[0] if entry["p50"] else "-"
+            p90_s = stats_p90(entry["p90"]).split("/")[0] if entry["p90"] else "-"
+            max_s = f"{max(entry['max']):.0f}" if entry["max"] else "-"
+            sync_rows.append((label, entry["steps"], p50_s, p90_s, max_s, h["stuck"], h["failed"], h["waits"]))
+        if rereads:
+            sync_rows.append(("reread", len(rereads), stats_p90(rereads), "-", "-", 0, 0, 0))
+        out += ["", "Web sync pace & health (ms; median of window p50/p90, overall max)",
+                table(sync_rows, ("loop", "steps", "p50", "p90", "max", "stuck", "failed", "waits"))]
+    return out
+
+
+def summarize_json(rows, web_rows) -> dict:
+    """Build a structured JSON report for ``bridge_timing.py --json``."""
+    flows = [(at, fields, side) for at, kind, fields, side in rows if kind == "timing"]
+    calls = [fields for _, kind, fields, _ in rows if kind == "feishu call"]
+    flow_groups = defaultdict(list)
+    for _at, fields, side in flows:
+        flow_groups[group_of(fields, side)].append(fields)
+    flows_out = {}
+    for name, items in sorted(flow_groups.items()):
+        flows_out[name] = {
+            "n": len(items),
+            "feishu_delay_ms": percentiles(feishu_delay(f) for f in items),
+            "first_write_ms": percentiles(first_card_write(f["phases"]) for f in items),
+            "seen_ms": percentiles(seen(f) for f in items),
+            "total_ms": percentiles(number(f, "total_ms") for f in items),
+            "api_ms": percentiles(number(f, "api_ms") for f in items),
+            "bridge_local_ms": percentiles((number(f, "total_ms") or 0) - (number(f, "api_ms") or 0) for f in items),
+        }
+    call_groups = defaultdict(list)
+    for fields in calls:
+        call_groups[f"{fields.get('op', '?')}:{fields.get('via', '?')}"].append(fields)
+    calls_out = {
+        key: {
+            "n": len(items),
+            "wall_ms": percentiles(number(f, "ms") for f in items),
+            "errors": sum(f.get("result") not in ("ok", "receipt") for f in items),
+        }
+        for key, items in sorted(call_groups.items())
+    }
+    all_ts = [r[0] for r in rows] + [r[0] for r in web_rows]
+    return {
+        "schema_version": 1,
+        "window": {
+            "start": min(all_ts).isoformat(timespec="seconds") if all_ts else None,
+            "end": max(all_ts).isoformat(timespec="seconds") if all_ts else None,
+        },
+        "counts": {"flows": len(flows), "calls": len(calls), "web_lines": len(web_rows)},
+        "flows": flows_out,
+        "calls": calls_out,
+        "web": web_summary(web_rows),
+    }
+
+
+def _flatten_metrics(doc: dict) -> dict[str, dict]:
+    """Extract comparable ``{metric_name: {p50, p90, max, unit}}`` entries from a bridge_timing or page_e2e JSON."""
+    flat: dict[str, dict] = {}
+
+    def _walk(prefix: str, node: object) -> None:
+        if not isinstance(node, dict):
+            return
+        if "p50" in node and "max" in node and isinstance(node.get("p50"), (int, float)):
+            unit = str(node.get("unit") or ("us" if prefix.endswith("_us") else "ms"))
+            flat[prefix] = {
+                "p50": node.get("p50"),
+                "p90": node.get("p90"),
+                "max": node.get("max"),
+                "unit": unit,
+            }
+            return
+        for key, val in node.items():
+            if key in ("samples_ms", "trials", "bridge_timing"):
+                continue
+            _walk(f"{prefix}.{key}" if prefix else key, val)
+
+    if isinstance(doc.get("e2e"), dict):
+        _walk("e2e", doc["e2e"])
+    if isinstance(doc.get("perf"), dict):
+        _walk("perf", doc["perf"])
+    if isinstance(doc.get("flows"), dict):
+        for name, entry in doc["flows"].items():
+            if isinstance(entry, dict) and isinstance(entry.get("total_ms"), dict):
+                tot = entry["total_ms"]
+                flat[f"flow.{name}.total_ms"] = {
+                    "p50": tot.get("p50"),
+                    "p90": tot.get("p90"),
+                    "max": tot.get("max"),
+                    "unit": "ms",
+                }
+    web = doc.get("web") if isinstance(doc.get("web"), dict) else {}
+    for op_kind, metrics in (web.get("ops") or {}).items():
+        if not isinstance(metrics, dict):
+            continue
+        for key in ("total_ms", "run_ms", "touch_ms"):
+            val = metrics.get(key)
+            if isinstance(val, dict) and "p50" in val:
+                flat[f"web.op.{op_kind}.{key}"] = {
+                    "p50": val.get("p50"),
+                    "p90": val.get("p90"),
+                    "max": val.get("max"),
+                    "unit": "ms",
+                }
+    return flat
+
+
+def compare_reports(before: dict, after: dict, before_label: str = "before", after_label: str = "after") -> dict:
+    """Compare two JSON reports (``bridge_timing --json`` or ``page_e2e.py``) and compute p50/p90/max deltas."""
+    left, right = _flatten_metrics(before), _flatten_metrics(after)
+    rows = []
+    for key in sorted(set(left) | set(right)):
+        a, b = left.get(key), right.get(key)
+        unit = (b or a or {}).get("unit", "ms")
+        a50 = a.get("p50") if a else None
+        b50 = b.get("p50") if b else None
+        a90 = a.get("p90") if a else None
+        b90 = b.get("p90") if b else None
+        delta_p50 = round(b50 - a50, 3) if (a50 is not None and b50 is not None) else None
+        pct_p50 = round((b50 - a50) / a50 * 100.0, 1) if (a50 is not None and b50 is not None and a50 != 0) else None
+        rows.append({
+            "metric": key,
+            "unit": unit,
+            "before_p50": a50,
+            "after_p50": b50,
+            "delta_p50": delta_p50,
+            "pct_p50": pct_p50,
+            "before_p90": a90,
+            "after_p90": b90,
+        })
+    return {"before": before_label, "after": after_label, "rows": rows}
+
+
+def format_comparison(diff: dict) -> str:
+    """Render ``compare_reports`` output as an aligned comparison table."""
+    rows = diff.get("rows") or []
+    if not rows:
+        return f"Comparison ({diff['before']} -> {diff['after']}): no comparable metrics"
+    formatted = []
+    for row in rows:
+        b50 = "-" if row["before_p50"] is None else f"{row['before_p50']:.2f}"
+        a50 = "-" if row["after_p50"] is None else f"{row['after_p50']:.2f}"
+        b90 = "-" if row["before_p90"] is None else f"{row['before_p90']:.2f}"
+        a90 = "-" if row["after_p90"] is None else f"{row['after_p90']:.2f}"
+        if row["delta_p50"] is None:
+            delta = "-"
+        else:
+            sign = "+" if row["delta_p50"] > 0 else ""
+            pct = f" ({sign}{row['pct_p50']:.1f}%)" if row["pct_p50"] is not None else ""
+            delta = f"{sign}{row['delta_p50']:.2f}{pct}"
+        formatted.append((row["metric"], row["unit"], f"{b50}/{b90}", f"{a50}/{a90}", delta))
+    header = ("metric", "unit", f"{diff['before']} p50/p90", f"{diff['after']} p50/p90", "delta p50")
+    return f"Comparison: {diff['before']} -> {diff['after']}\n" + table(formatted, header)
 
 
 def bound(value: str, latest: dt.datetime):
@@ -318,25 +711,51 @@ def main(argv=None) -> int:
     parser.add_argument("--state", type=Path, help="the Bridge's state directory")
     parser.add_argument("--since", default="", help="HH:MM on the newest line's day, or an ISO time")
     parser.add_argument("--until", default="")
+    parser.add_argument("--json", action="store_true", help="emit structured JSON summary")
+    parser.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), type=Path,
+                        help="compare two JSON reports from bridge_timing --json or page_e2e.py")
     args = parser.parse_args(argv)
+    if args.compare:
+        before_path, after_path = args.compare
+        before = json.loads(before_path.read_text(encoding="utf-8"))
+        after = json.loads(after_path.read_text(encoding="utf-8"))
+        b_label = f"{before_path.parent.name}/{before_path.name}" if before_path.name == after_path.name else before_path.name
+        a_label = f"{after_path.parent.name}/{after_path.name}" if before_path.name == after_path.name else after_path.name
+        diff = compare_reports(before, after, before_label=b_label, after_label=a_label)
+        print(json.dumps(diff, ensure_ascii=False, indent=2) if args.json else format_comparison(diff))
+        return 0
     if not args.files and not args.state:
-        parser.error("give --state or log files")
-    rows = sorted(read(args.files or log_files(args.state)), key=lambda row: row[0])
-    if not rows:
+        parser.error("give --state, log files, or --compare")
+    paths = args.files or log_files(args.state)
+    rows = sorted(read(paths), key=lambda row: row[0])
+    web_rows = sorted(read_web(paths), key=lambda row: row[0])
+    if not rows and not web_rows:
         print("no timing lines (a Bridge from before S32, or nothing in range)")
         return 1
-    latest = max(row[0] for row in rows)
+    latest = max([*(row[0] for row in rows), *(row[0] for row in web_rows)])
     since, until = bound(args.since, latest), bound(args.until, latest)
     rows = [r for r in rows if (since is None or r[0] >= since) and (until is None or r[0] <= until)]
+    web_rows = [r for r in web_rows if (since is None or r[0] >= since) and (until is None or r[0] <= until)]
     flows = [(at, fields, side) for at, kind, fields, side in rows if kind == "timing"]
     calls = [fields for _, kind, fields, _ in rows if kind == "feishu call"]
     totals = [fields for _, kind, fields, _ in rows if kind == "feishu calls"]
-    if not rows:
+    if not rows and not web_rows:
         print("no timing lines in range")
         return 1
-    print(f"{len(flows)} flows, {len(calls)} calls in them, {rows[0][0].isoformat(timespec='seconds')} .. "
-          f"{rows[-1][0].isoformat(timespec='seconds')}\n")
-    print("\n".join(flows_report(flows) + joins_report(flows) + calls_report(calls, totals)))
+    if args.json:
+        print(json.dumps(summarize_json(rows, web_rows), ensure_ascii=False, indent=2))
+        return 0
+    all_ts = [r[0] for r in rows] + [r[0] for r in web_rows]
+    head = (f"{len(flows)} flows, {len(calls)} calls in them"
+            + (f", {len(web_rows)} web lines" if web_rows else "")
+            + f", {min(all_ts).isoformat(timespec='seconds')} .. {max(all_ts).isoformat(timespec='seconds')}\n")
+    print(head)
+    sections = []
+    if rows:
+        sections += flows_report(flows) + joins_report(flows) + calls_report(calls, totals)
+    if web_rows:
+        sections += web_report(web_rows)
+    print("\n".join(sections))
     return 0
 
 
