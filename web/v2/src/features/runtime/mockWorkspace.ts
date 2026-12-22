@@ -27,8 +27,13 @@ const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'bad_request',
   'unauthorized',
   'forbidden',
+  'csrf_invalid',
+  'origin_invalid',
   'not_found',
+  'op_id_missing',
+  'op_id_conflict',
   'rev_conflict',
+  'generation_changed',
   'cursor_expired',
   'unsupported_op',
 ]);
@@ -45,6 +50,39 @@ export function isRetryableTransportError(err: unknown): boolean {
   if (err.status === 0 || err.status >= 500 || err.status === 429) return true;
   if (err.status >= 400 && err.status < 500) return false;
   return isRetryableApiErrorCode(err.code);
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+}
+
+/** 判断某条待重试答题失败操作是否与新请求内容完全一致，仅内容未变且传输未确认时才允许沿用原 op_id。 */
+export function canReuseFailedAnswerOp(
+  op: InflightOpRecord | null | undefined,
+  req: HubOpRequest,
+): boolean {
+  if (!op || op.kind !== 'answer' || op.status !== 'failed') return false;
+  if (!isRetryableApiErrorCode(op.error?.code)) return false;
+  if ((op.target?.topic_id ?? '') !== (req.target?.topic_id ?? '')) return false;
+  return canonicalJson(op.payload) === canonicalJson(req.payload);
+}
+
+/** 判断终态任务展开执行过程时是否需要从服务端 after_seq=0 拉取步骤（未加载、重连失效或当前为空）。 */
+export function shouldFetchStepsOnExpand(params: {
+  stepsLoaded: boolean;
+  cachedStepCount: number;
+}): boolean {
+  return !params.stepsLoaded || params.cachedStepCount === 0;
 }
 
 function answerActionMode(payload: Record<string, unknown> | undefined): string {
@@ -122,8 +160,12 @@ export class WorkspaceEngine {
   private readonly stepsLoadedKeys = new Set<string>();
   private readonly inflightLoads = new Map<string, Promise<void>>();
   private unsubCursor: (() => void) | null = null;
+  private unsubConn: (() => void) | null = null;
   private lastBootstrapEpoch = 0;
+  private hasSeenLiveConn = false;
+  private pendingNormalReconnect = false;
   private cacheEpoch = 0;
+  private stepsEpoch = 0;
   private version = 0;
 
   constructor(
@@ -135,24 +177,47 @@ export class WorkspaceEngine {
     this.hubClient = hubClient;
     this.nowSec = options?.nowSec ?? (() => Math.floor(Date.now() / 1000));
     this.lastBootstrapEpoch = this.store.getCursorMeta().bootstrapEpoch;
+    this.hasSeenLiveConn = this.store.getConnMeta().connState === 'live';
     this.attachStoreSubscription();
   }
 
-  /** 监听 EntityStore 游标变化：无论是跨代还是同代重取 bootstrap，均递增 cacheEpoch 触发打开话题与步骤重拉。 */
+  /** 监听 EntityStore 游标与连接态：bootstrap 重取刷全量缓存，WS 普通重连使步骤缓存失效待按需重拉。 */
   attachStoreSubscription(): void {
-    if (this.unsubCursor) return;
-    this.unsubCursor = this.store.subscribeKey('cursor', () => {
-      const nextEpoch = this.store.getCursorMeta().bootstrapEpoch;
-      if (nextEpoch > this.lastBootstrapEpoch) {
-        this.lastBootstrapEpoch = nextEpoch;
-        this.invalidateRemoteCaches();
-      }
-    });
+    if (!this.unsubCursor) {
+      this.unsubCursor = this.store.subscribeKey('cursor', () => {
+        const nextEpoch = this.store.getCursorMeta().bootstrapEpoch;
+        if (nextEpoch > this.lastBootstrapEpoch) {
+          this.lastBootstrapEpoch = nextEpoch;
+          this.pendingNormalReconnect = false;
+          this.invalidateRemoteCaches();
+        }
+      });
+    }
+    if (!this.unsubConn) {
+      this.unsubConn = this.store.subscribeKey('conn', () => {
+        const state = this.store.getConnMeta().connState;
+        if (state === 'live') {
+          if (this.hasSeenLiveConn && this.pendingNormalReconnect) {
+            this.pendingNormalReconnect = false;
+            this.invalidateStepsCache();
+          }
+          this.hasSeenLiveConn = true;
+        } else if (state === 'reconnecting' || state === 'grace') {
+          if (this.hasSeenLiveConn) {
+            this.pendingNormalReconnect = true;
+          }
+        } else if (state === 'resyncing' || state === 'idle') {
+          this.pendingNormalReconnect = false;
+        }
+      });
+    }
   }
 
   dispose(): void {
     this.unsubCursor?.();
     this.unsubCursor = null;
+    this.unsubConn?.();
+    this.unsubConn = null;
     this.inflightLoads.clear();
   }
 
@@ -200,12 +265,35 @@ export class WorkspaceEngine {
 
   private invalidateRemoteCaches(): void {
     this.cacheEpoch += 1;
+    this.stepsEpoch += 1;
     this.topicHasMore.clear();
     this.topicTurnsLoaded.clear();
     this.stepsLoadedKeys.clear();
     this.inflightLoads.clear();
     const scopes = new Set<string>(this.scopeListeners.keys());
     scopes.add('cache:epoch');
+    scopes.add('steps:epoch');
+    this.notifyScopes(Array.from(scopes));
+  }
+
+  getStepsEpoch(): number {
+    return this.stepsEpoch;
+  }
+
+  /** WS 普通重连后使已缓存步骤失效：不立即批量发请求，由已展开/运行中任务按需从 after_seq=0 重拉。 */
+  invalidateStepsCache(): void {
+    this.stepsEpoch += 1;
+    const invalidatedKeys = Array.from(this.stepsLoadedKeys);
+    this.stepsLoadedKeys.clear();
+    for (const key of Array.from(this.inflightLoads.keys())) {
+      if (key.startsWith('steps:')) {
+        this.inflightLoads.delete(key);
+      }
+    }
+    const scopes = new Set<string>(['steps:epoch']);
+    for (const jobKey of invalidatedKeys) {
+      scopes.add(`steps:${jobKey}`);
+    }
     this.notifyScopes(Array.from(scopes));
   }
 
@@ -230,8 +318,12 @@ export class WorkspaceEngine {
     }
   }
 
-  /** 查找同题卡同动作模式、未确认送达（503/断网）且允许按原 op_id 重试的失败操作。 */
-  getRetryableFailedAnswerOp(token: string, actionMode?: string): InflightOpRecord | null {
+  /** 查找同题卡、未确认送达（503/断网）且允许按原 op_id 幂等重试的失败操作（传入预期载荷时须完全一致）。 */
+  getRetryableFailedAnswerOp(
+    token: string,
+    actionMode?: string,
+    expectedReq?: HubOpRequest,
+  ): InflightOpRecord | null {
     const clean = token.trim();
     if (!clean) return null;
     const ops = this.store.getInflightOps();
@@ -242,7 +334,8 @@ export class WorkspaceEngine {
         op.status === 'failed' &&
         op.payload?.token === clean &&
         isRetryableApiErrorCode(op.error?.code) &&
-        (!actionMode || answerActionMode(op.payload) === actionMode)
+        (!actionMode || answerActionMode(op.payload) === actionMode) &&
+        (!expectedReq || canReuseFailedAnswerOp(op, expectedReq))
       ) {
         return op;
       }
@@ -340,11 +433,12 @@ export class WorkspaceEngine {
       return this.store.getTurnSteps(jobKey).length;
     }
     const epoch = this.cacheEpoch;
+    const sEpoch = this.stepsEpoch;
     let count = 0;
     const p = this.hubClient
       .getTurnSteps(jobKey, afterSeq, opts?.signal, opts?.limit ?? 500)
       .then((res) => {
-        if (epoch !== this.cacheEpoch) return;
+        if (epoch !== this.cacheEpoch || sEpoch !== this.stepsEpoch) return;
         const items = Array.isArray(res?.items) ? res.items : [];
         this.store.setTurnSteps(jobKey, items, afterSeq === 0 ? 'replace' : 'merge');
         this.stepsLoadedKeys.add(jobKey);
@@ -554,9 +648,22 @@ export class WorkspaceEngine {
 
   async submitQuestionAnswer(params: AnswerOpParams): Promise<HubOpResponse> {
     const req = buildAnswerOpRequest(params);
-    // 503/断网未收到 202 时若同题同动作已有待重试失败操作，严格复用原 op_id 保证幂等。
-    const pendingFailed = this.getRetryableFailedAnswerOp(params.token, answerActionMode(req.payload));
-    return this.sendStep1Op(req, pendingFailed ? { opId: pendingFailed.opId } : undefined);
+    // 仅 503/断网无回音且内容完全未变时沿用原 op_id；明确 400 失败或用户修改过内容必须用新 op_id 防 409 冲突。
+    const pendingFailed = this.getRetryableFailedAnswerOp(
+      params.token,
+      answerActionMode(req.payload),
+      req,
+    );
+    const res = await this.sendStep1Op(req, pendingFailed ? { opId: pendingFailed.opId } : undefined);
+    if (!pendingFailed) {
+      const cleanToken = params.token.trim();
+      for (const op of this.store.getInflightOps()) {
+        if (op.kind === 'answer' && op.status === 'failed' && op.payload?.token === cleanToken) {
+          this.store.dismissOp(op.opId);
+        }
+      }
+    }
+    return res;
   }
 
   now(): number {

@@ -218,7 +218,28 @@ export interface SearchParams {
   limit?: number;
 }
 
+/** 从 URL 查询串提取显式指定的 bot_id（兼容 /login?returnTo=... 内嵌的 bot_id）。 */
+export function extractBotIdFromSearch(search: string): string | null {
+  const raw = search.startsWith('?') ? search.slice(1) : search;
+  if (!raw) return null;
+  const params = new URLSearchParams(raw);
+  const direct = params.get('bot_id')?.trim();
+  if (direct) return direct;
+  const returnTo = params.get('returnTo')?.trim();
+  if (returnTo && returnTo.includes('?')) {
+    const qIdx = returnTo.indexOf('?');
+    const hashIdx = returnTo.indexOf('#', qIdx);
+    const nestedSearch =
+      hashIdx >= 0 ? returnTo.slice(qIdx + 1, hashIdx) : returnTo.slice(qIdx + 1);
+    const nested = new URLSearchParams(nestedSearch).get('bot_id')?.trim();
+    if (nested) return nested;
+  }
+  return null;
+}
+
 export interface HubClient {
+  getBotId(): string;
+  setBotId(botId: string | null | undefined): void;
   request<T>(path: string, options?: HubRequestOptions): Promise<T>;
   getBootstrap(signal?: AbortSignal): Promise<BootstrapPayload>;
   sendOp(req: HubOpRequest, opId?: string, signal?: AbortSignal): Promise<HubOpResponse>;
@@ -253,14 +274,21 @@ function joinUrl(baseUrl: string, path: string): string {
   return `${cleanBase}${cleanPath}`;
 }
 
+function hasBotIdQuery(path: string): boolean {
+  const qIdx = path.indexOf('?');
+  if (qIdx < 0) return false;
+  return new URLSearchParams(path.slice(qIdx + 1)).has('bot_id');
+}
+
 export function createHubClient(options: HubClientOptions = {}): HubClient {
   const baseUrl = options.baseUrl ?? '';
-  const defaultBotId = options.botId?.trim() || '';
+  let activeBotId = options.botId?.trim() || '';
+  let lastBootstrapGeneration = '';
 
   function appendBotQuery(path: string): string {
-    if (!defaultBotId) return path;
+    if (!activeBotId || hasBotIdQuery(path)) return path;
     const sep = path.includes('?') ? '&' : '?';
-    return `${path}${sep}bot_id=${encodeURIComponent(defaultBotId)}`;
+    return `${path}${sep}bot_id=${encodeURIComponent(activeBotId)}`;
   }
 
   async function request<T>(path: string, init: HubRequestOptions = {}): Promise<T> {
@@ -364,10 +392,46 @@ export function createHubClient(options: HubClientOptions = {}): HubClient {
   }
 
   return {
+    getBotId(): string {
+      return activeBotId;
+    },
+
+    setBotId(botId: string | null | undefined): void {
+      const next = typeof botId === 'string' ? botId.trim() : '';
+      if (next !== activeBotId) {
+        activeBotId = next;
+        lastBootstrapGeneration = '';
+      }
+    },
+
     request,
 
-    getBootstrap(signal?: AbortSignal): Promise<BootstrapPayload> {
-      return request<BootstrapPayload>(appendBotQuery(BOOTSTRAP_PATH), { method: 'GET', signal });
+    async getBootstrap(signal?: AbortSignal): Promise<BootstrapPayload> {
+      const requestedBotId = activeBotId;
+      const payload = await request<BootstrapPayload>(appendBotQuery(BOOTSTRAP_PATH), {
+        method: 'GET',
+        signal,
+      });
+      const returnedBotId = typeof payload?.bot_id === 'string' ? payload.bot_id.trim() : '';
+      if (requestedBotId && returnedBotId && returnedBotId !== requestedBotId) {
+        const sameGen =
+          Boolean(lastBootstrapGeneration) &&
+          typeof payload.generation === 'string' &&
+          payload.generation === lastBootstrapGeneration;
+        throw new HubRequestError(409, {
+          code: 'bad_request',
+          message: sameGen
+            ? `同代重同步时服务端返回了不同机器人（当前固定为 ${requestedBotId}，收到 ${returnedBotId}），已阻止静默切换`
+            : `当前工作区固定在机器人 ${requestedBotId}，服务端返回了 ${returnedBotId}，已阻止静默切换`,
+        });
+      }
+      if (!activeBotId && returnedBotId) {
+        activeBotId = returnedBotId;
+      }
+      if (typeof payload?.generation === 'string' && payload.generation) {
+        lastBootstrapGeneration = payload.generation;
+      }
+      return payload;
     },
 
     async sendOp(req: HubOpRequest, opId?: string, signal?: AbortSignal): Promise<HubOpResponse> {
@@ -375,6 +439,14 @@ export function createHubClient(options: HubClientOptions = {}): HubClient {
         throw new HubRequestError(400, {
           code: 'unsupported_op',
           message: `不支持的写操作类型：${String(req.kind)}`,
+        });
+      }
+      const targetBotRaw = (req.target as { bot_id?: unknown } | undefined)?.bot_id;
+      const targetBotId = typeof targetBotRaw === 'string' ? targetBotRaw.trim() : '';
+      if (activeBotId && targetBotId && targetBotId !== activeBotId) {
+        throw new HubRequestError(400, {
+          code: 'bad_request',
+          message: `写操作目标机器人（${targetBotId}）与当前工作区固定机器人（${activeBotId}）不一致`,
         });
       }
       const resolvedOpId = opId && opId.trim() ? opId.trim() : generateOpId();
@@ -481,7 +553,7 @@ export function createHubClient(options: HubClientOptions = {}): HubClient {
       if (params.since) qs.set('since', params.since);
       if (params.cursor) qs.set('cursor', params.cursor);
       if (params.limit !== undefined) qs.set('limit', String(params.limit));
-      return request<SearchResponse>(`${API_PREFIX}/search?${qs.toString()}`, {
+      return request<SearchResponse>(appendBotQuery(`${API_PREFIX}/search?${qs.toString()}`), {
         method: 'GET',
         signal,
       });

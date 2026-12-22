@@ -14,6 +14,7 @@ import {
 } from './protocol';
 
 export const SAY_TEXT_MAX_CHARS = 20_000 as const;
+export const ANSWER_NOTE_MAX_CHARS = 20_000 as const;
 
 const STEP1_OP_SET: ReadonlySet<string> = new Set(STEP1_WRITE_OPS);
 const POS_INT_STR_RE = /^[1-9]\d*$/u;
@@ -54,6 +55,20 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
 
 function codePointLen(text: string): number {
   return Array.from(text).length;
+}
+
+/** 统计去空白后的 Unicode 码点字数（与后端 Python len(value.strip()) 口径一致）。 */
+export function countTrimmedChars(text: string): number {
+  return codePointLen(text.trim());
+}
+
+/** 共享补充说明长度校验（表单与 validateStep1OpRequest 共用唯一入口）。 */
+export function validateAnswerNote(note: string): string | null {
+  const len = countTrimmedChars(note);
+  if (len > ANSWER_NOTE_MAX_CHARS) {
+    return `补充说明不能超过 ${ANSWER_NOTE_MAX_CHARS} 字（当前 ${len} 字）`;
+  }
+  return null;
 }
 
 function validateSeenStatus(payload: Record<string, unknown>): string | null {
@@ -203,8 +218,12 @@ export function validateStep1OpRequest(req: HubOpRequest): string | null {
         return `问题「${k}」的回答格式无效`;
       }
     }
-    if ('note' in p && p.note !== undefined && typeof p.note !== 'string') {
-      return '补充说明（note）必须是字符串';
+    if ('note' in p && p.note !== undefined) {
+      if (typeof p.note !== 'string') {
+        return '补充说明（note）必须是字符串';
+      }
+      const noteErr = validateAnswerNote(p.note);
+      if (noteErr) return noteErr;
     }
     const answerKeys = Object.keys(p.answers);
     const trimmedNote = typeof p.note === 'string' ? p.note.trim() : '';
@@ -218,6 +237,8 @@ export function validateStep1OpRequest(req: HubOpRequest): string | null {
     if (typeof p.note !== 'string' || !p.note.trim()) {
       return '跳过全部题目只发补充说明时，必须填写非空补充说明';
     }
+    const noteErr = validateAnswerNote(p.note);
+    if (noteErr) return noteErr;
     if ('answers' in p && p.answers !== undefined) {
       if (!isPlainObject(p.answers) || Object.keys(p.answers).length > 0) {
         return 'skip 模式的 answers 必须为空对象 {}';
@@ -227,8 +248,12 @@ export function validateStep1OpRequest(req: HubOpRequest): string | null {
   }
 
   if (action === 'delegate') {
-    if ('note' in p && p.note !== undefined && typeof p.note !== 'string') {
-      return '补充说明（note）必须是字符串';
+    if ('note' in p && p.note !== undefined) {
+      if (typeof p.note !== 'string') {
+        return '补充说明（note）必须是字符串';
+      }
+      const noteErr = validateAnswerNote(p.note);
+      if (noteErr) return noteErr;
     }
     return null;
   }

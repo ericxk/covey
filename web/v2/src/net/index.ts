@@ -1,5 +1,6 @@
 export {
   createHubClient,
+  extractBotIdFromSearch,
   generateOpId,
   HubRequestError,
   isWriteOpKind,

@@ -411,23 +411,36 @@ test('频道订阅竞态防泄漏、二次变更重发 sub、jobStepSeqs 续传�
   unsubJob2();
   assert.equal(sock1.sent.filter((f) => f.t === 'unsub' && f.channel === 'job:j_42').length, 0);
 
-  // 收到 turn_step 推进 jobStepSeqs，并拒绝 NaN seq
+  // 收到 turn_step 推进 jobStepSeqs，在线态二次订阅续传最新 step_seq，并拒绝 NaN seq
   sock1.emitFrame({ t: 'turn_step', job_key: 'j_42', step_seq: 17, kind: 'tool', status: 'done', payload: {} });
+  assert.equal(client.getJobStepSeq('j_42'), 17);
+  const unsubJob3 = client.subscribe('job:j_42', { foldWork: false });
+  assert.deepEqual(sock1.sent.at(-1), {
+    t: 'sub',
+    channel: 'job:j_42',
+    after_step_seq: 17,
+    fold_work: false,
+  });
+  unsubJob3();
   sock1.emitFrame({ t: 'delta', generation: 'g1', seq: Number.NaN, entity: 'topic', id: 't_1', op: 'upsert', rev: 1 });
   assert.equal(deltas.length, 0);
   assert.equal(client.getCursor().afterSeq, 5);
 
-  // 断线重连后 sub 自动携带最新 after_step_seq=17
+  // 附录 A6.3：普通断线重连必须清空 jobStepSeqs 并从 after_step_seq=0 恢复，避免遗漏旧步骤状态变更
   sock1.emitClose(1006);
   await wait(30);
   const sock2 = FakeWebSocket.instances.at(-1);
   sock2.emitOpen();
   sock2.emitFrame({ t: 'hello_ok', generation: 'g1', head_seq: 5, min_seq: 1, server_time: 2 });
+  assert.equal(client.getJobStepSeq('j_42'), undefined, '普通重连后必须清空 jobStepSeqs 游标');
   assert.ok(
-    sock2.sent.some((f) => f.t === 'sub' && f.channel === 'job:j_42' && f.after_step_seq === 17),
-    '重连后必须从 jobStepSeqs 续传最新 step_seq',
+    sock2.sent.some((f) => f.t === 'sub' && f.channel === 'job:j_42' && f.after_step_seq === 0),
+    '普通重连后 sub 必须从 after_step_seq=0 恢复',
   );
 
+  // 重连后在线态新收到的 turn_step 正常记录，退订后清理
+  sock2.emitFrame({ t: 'turn_step', job_key: 'j_42', step_seq: 18, kind: 'tool', status: 'done', payload: {} });
+  assert.equal(client.getJobStepSeq('j_42'), 18);
   unsubJob1();
   assert.equal(client.getJobStepSeq('j_42'), undefined);
 

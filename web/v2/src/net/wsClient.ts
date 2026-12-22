@@ -66,7 +66,11 @@ export interface HubWsClientOptions {
   resyncBaseMs?: number;
   stableWindowMs?: number;
   onStateChange?: (state: WsConnState, meta: { graceUntil: number; attempts: number; error?: string }) => void;
-  onHelloOk?: (frame: Extract<WsServerFrame, { t: 'hello_ok' }>) => void;
+  onHelloOk?: (
+    frame: Extract<WsServerFrame, { t: 'hello_ok' }>,
+    meta?: { reconnected: boolean },
+  ) => void;
+  onReconnect?: (frame: Extract<WsServerFrame, { t: 'hello_ok' }>) => void;
   onBridge?: (frame: Extract<WsServerFrame, { t: 'bridge' }>) => void;
   onDelta?: (frame: Extract<WsServerFrame, { t: 'delta' }>) => void;
   onTurnLive?: (frame: Extract<WsServerFrame, { t: 'turn_live' }>) => void;
@@ -109,6 +113,8 @@ export class HubWsClient {
   private lastResyncReason: WsResyncReason = 'cursor_expired';
   private lastError: string | undefined;
   private opEpoch = 0;
+  private hasConnectedOnce = false;
+  private pendingNormalReconnect = false;
 
   private readonly subs = new Map<string, SubRecord>();
   private readonly helloSentSubs = new Set<string>();
@@ -184,6 +190,8 @@ export class HubWsClient {
     this.resyncAttempts = 0;
     this.graceUntil = 0;
     this.reconnectAttempts = 0;
+    this.hasConnectedOnce = false;
+    this.pendingNormalReconnect = false;
     this.helloSentSubs.clear();
     this.jobStepSeqs.clear();
     this.setState('idle');
@@ -198,6 +206,7 @@ export class HubWsClient {
     this.helloSentSubs.clear();
     this.resyncInFlight = true;
     this.pendingResyncReason = null;
+    this.pendingNormalReconnect = false;
     this.resyncAttempts = 0;
     this.reconnectAttempts = 0;
     this.graceUntil = 0;
@@ -466,13 +475,37 @@ export class HubWsClient {
     }
     if (!frame || typeof frame !== 'object' || typeof frame.t !== 'string') return;
 
+    const frameBotId =
+      'bot_id' in frame && typeof frame.bot_id === 'string' ? frame.bot_id.trim() : '';
+    if (this.botId && frameBotId && frameBotId !== this.botId) {
+      if (frame.t === 'hello_ok') {
+        this.disarmStableReset();
+        this.triggerResync('generation_changed');
+      }
+      return;
+    }
+
     switch (frame.t) {
       case 'hello_ok': {
+        const reconnected = this.hasConnectedOnce && this.pendingNormalReconnect;
+        this.hasConnectedOnce = true;
+        this.pendingNormalReconnect = false;
         this.generation = frame.generation;
         this.headSeq = frame.head_seq;
         this.reconnectAttempts = 0;
         this.graceUntil = 0;
         this.lastError = undefined;
+
+        // 附录 A6.3：普通重连后旧步骤状态更新不在增量重放缓冲中，必须清空步骤游标，
+        // 使订阅从 after_step_seq=0 恢复并由工作区按需从 after_seq=0 重拉步骤。
+        if (reconnected) {
+          this.jobStepSeqs.clear();
+          for (const record of this.subs.values()) {
+            if (record.afterStepSeq !== undefined && record.afterStepSeq > 0) {
+              record.afterStepSeq = 0;
+            }
+          }
+        }
 
         for (const sentChannel of this.helloSentSubs) {
           if (!this.subs.has(sentChannel)) {
@@ -490,7 +523,10 @@ export class HubWsClient {
         this.helloSentSubs.clear();
 
         this.setState('live');
-        this.opts.onHelloOk?.(frame);
+        this.opts.onHelloOk?.(frame, { reconnected });
+        if (reconnected) {
+          this.opts.onReconnect?.(frame);
+        }
         this.armStableReset();
         break;
       }
@@ -590,6 +626,9 @@ export class HubWsClient {
       this.triggerResync('slow_consumer');
       return;
     }
+    if (this.hasConnectedOnce) {
+      this.pendingNormalReconnect = true;
+    }
     if (code === WS_CLOSE_GOING_AWAY && this.graceUntil > Date.now()) {
       this.setState('grace');
       this.scheduleReconnect();
@@ -642,6 +681,8 @@ export class HubWsClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.pendingNormalReconnect = false;
+    this.reconnectAttempts = 0;
     this.disarmStableReset();
     this.closeCurrentSocket();
     this.stopHeartbeat();

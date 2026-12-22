@@ -43,6 +43,12 @@ export function FeatureWorkspaceProvider({
   return <WorkspaceContext.Provider value={workspaceValue}>{children}</WorkspaceContext.Provider>;
 }
 
+const NOOP_UNSUB = (): void => {};
+
+export function useOptionalWorkspace(): WorkspaceContextValue | null {
+  return React.useContext(WorkspaceContext);
+}
+
 export function useWorkspace(): WorkspaceContextValue {
   const ctx = React.useContext(WorkspaceContext);
   if (!ctx) {
@@ -59,6 +65,20 @@ export function useWorkspaceScope(scope: string): number {
     [engine, scope],
   );
   const getSnapshot = React.useCallback(() => engine.getScopeVersion(scope), [engine, scope]);
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** 在可能脱离 FeatureWorkspaceProvider 单独渲染的组件内安全订阅 scope。 */
+export function useOptionalWorkspaceScope(scope: string): number {
+  const ctx = useOptionalWorkspace();
+  const subscribe = React.useCallback(
+    (listener: () => void) => (ctx ? ctx.engine.subscribeScope(scope, listener) : NOOP_UNSUB),
+    [ctx, scope],
+  );
+  const getSnapshot = React.useCallback(
+    () => (ctx ? ctx.engine.getScopeVersion(scope) : 0),
+    [ctx, scope],
+  );
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 

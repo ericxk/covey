@@ -24,18 +24,27 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { QuestionSubItemDto, TopicLinks } from '@v2/shared';
+import {
+  ANSWER_NOTE_MAX_CHARS,
+  buildAnswerOpRequest,
+  countTrimmedChars,
+  validateAnswerNote,
+  type QuestionSubItemDto,
+  type TopicLinks,
+} from '@v2/shared';
 import { useInflightOps, useQuestion, useStore, useTopic, useTopicPageOpIds } from '@v2/store';
 import { Badge, Button, cn } from '@v2/ui';
 import { TopicChip, TopicText } from '@v2/features/links';
 import { formatClockTime } from '../runtime/liveStages';
-import { isRetryableApiErrorCode } from '../runtime/mockWorkspace';
+import { canReuseFailedAnswerOp, isRetryableApiErrorCode } from '../runtime/mockWorkspace';
 import { useImeGuard } from '../runtime/sharedHelpers';
 import { useEntitiesByIds } from '../runtime/storeHooks';
 import { useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
 import {
   buildQuestionSubmitParams,
+  canSubmitDelegateWithNote,
   canSubmitQuestionForm,
+  canSubmitSkipWithNote,
   clearQuestionDraft,
   describeClosedBy,
   displayOptionLabel,
@@ -672,8 +681,25 @@ export function QuestionCard({
     busyAction !== null ||
     Boolean(activeOpForToken) ||
     isRetryingFailed;
-  const canSubmit = !locked && (hasRetryableFailed || canSubmitQuestionForm(subQuestions, choices, note));
-  const canSkipAllWithNote = !locked && note.trim().length > 0;
+  const noteCharCount = countTrimmedChars(note);
+  const noteError = validateAnswerNote(note);
+  const formReady = canSubmitQuestionForm(subQuestions, choices, note);
+  let currentMatchesFailedOp = false;
+  if (hasRetryableFailed && failedOpForToken && formReady) {
+    try {
+      const candidateReq = buildAnswerOpRequest(
+        buildQuestionSubmitParams(q, choices, note, { fromProjectInline }),
+      );
+      currentMatchesFailedOp = canReuseFailedAnswerOp(failedOpForToken, candidateReq);
+    } catch {
+      currentMatchesFailedOp = false;
+    }
+  }
+  const primaryRetriesFailedOp =
+    hasRetryableFailed && !noteError && (currentMatchesFailedOp || !formReady);
+  const canSubmit = !locked && !noteError && (formReady || hasRetryableFailed);
+  const canSkipAllWithNote = !locked && canSubmitSkipWithNote(note);
+  const canDelegate = !locked && canSubmitDelegateWithNote(note);
   const answeredCount = subQuestions.filter((subQ, idx) =>
     isSubQuestionAnswered(subQ, getChoice(choices, resolveSubQuestionKey(subQ, idx))),
   ).length;
@@ -699,7 +725,7 @@ export function QuestionCard({
 
   const handleSubmitNormal = (): void => {
     if (!canSubmit) return;
-    if (failedOpForToken?.status === 'failed' && !canSubmitQuestionForm(subQuestions, choices, note)) {
+    if (failedOpForToken?.status === 'failed' && !formReady) {
       handleRetryCardFailed();
       return;
     }
@@ -943,16 +969,29 @@ export function QuestionCard({
 
         {/* 整卡补充说明 */}
         <div className="flex flex-col gap-1.5 border-t border-line pt-3">
-          <label
-            htmlFor={`q-note-${q.token}`}
-            className="text-[12px] font-medium text-ink-2"
-          >
-            补充说明（可选，也可跳过题目只发说明）
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor={`q-note-${q.token}`}
+              className="text-[12px] font-medium text-ink-2"
+            >
+              补充说明（可选，也可跳过题目只发说明）
+            </label>
+            {noteError || noteCharCount >= 18_000 ? (
+              <span
+                className={cn(
+                  'font-mono text-[11px] tabular-nums',
+                  noteError ? 'text-err-ink' : 'text-ink-3',
+                )}
+              >
+                {noteCharCount} / {ANSWER_NOTE_MAX_CHARS} 字
+              </span>
+            ) : null}
+          </div>
           <textarea
             id={`q-note-${q.token}`}
             rows={2}
             disabled={locked}
+            aria-invalid={Boolean(noteError)}
             value={note}
             onChange={(e) => persistDraft(choices, e.target.value)}
             onCompositionStart={ime.onCompositionStart}
@@ -966,8 +1005,20 @@ export function QuestionCard({
             }}
             data-question-note={q.token}
             placeholder="写下额外前提、限制条件或说明…"
-            className="v2-focus w-full resize-y rounded-ctl border border-line bg-field px-3 py-2 text-[13px] text-ink outline-none placeholder:text-placeholder disabled:opacity-60 pointer-coarse:text-[16px]"
+            className={cn(
+              'v2-focus w-full resize-y rounded-ctl border bg-field px-3 py-2 text-[13px] text-ink outline-none placeholder:text-placeholder disabled:opacity-60 pointer-coarse:text-[16px]',
+              noteError ? 'border-err-line' : 'border-line',
+            )}
           />
+          {noteError ? (
+            <p
+              role="alert"
+              data-question-note-error={q.token}
+              className="m-0 text-[12px] text-err-ink"
+            >
+              {noteError}
+            </p>
+          ) : null}
         </div>
 
         {/* 操作按钮区 */}
@@ -980,7 +1031,7 @@ export function QuestionCard({
               data-question-submit={q.token}
               onClick={handleSubmitNormal}
             >
-              {hasRetryableFailed ? (
+              {primaryRetriesFailedOp ? (
                 <RotateCcw className="size-3.5" />
               ) : (
                 <Send className="size-3.5" />
@@ -988,17 +1039,17 @@ export function QuestionCard({
               <span>
                 {busyAction === 'submit' || busyAction === 'retry_same_op'
                   ? '提交中…'
-                  : hasRetryableFailed
+                  : primaryRetriesFailedOp
                     ? '重试提交回答'
                     : '提交回答'}
               </span>
             </Button>
 
-            {canSkipAllWithNote ? (
+            {noteCharCount > 0 ? (
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={locked}
+                disabled={!canSkipAllWithNote}
                 data-question-skip-all={q.token}
                 onClick={handleSubmitSkipAll}
               >
@@ -1010,9 +1061,10 @@ export function QuestionCard({
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={locked}
+                disabled={!canDelegate}
                 data-question-delegate={q.token}
-                onClick={() =>
+                onClick={() => {
+                  if (!canDelegate) return;
                   void runAction(
                     'delegate',
                     () =>
@@ -1024,8 +1076,8 @@ export function QuestionCard({
                         fromProjectInline,
                       }),
                     { clearDraftOnOk: true, okToast: '已交由 Covey 按推荐推进' },
-                  )
-                }
+                  );
+                }}
               >
                 <Sparkles className="size-3.5" />
                 <span>{busyAction === 'delegate' ? '提交中…' : '交给你定'}</span>

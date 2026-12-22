@@ -32,7 +32,12 @@ import {
   extractNumericJobIdFromTurn,
   isTurnStepsLikelyPurged,
 } from './onlineDetail';
-import { useIsStopping } from './WorkspaceContext';
+import { shouldFetchStepsOnExpand } from './mockWorkspace';
+import {
+  useIsStopping,
+  useOptionalWorkspace,
+  useOptionalWorkspaceScope,
+} from './WorkspaceContext';
 
 const ChapterRow = React.memo(function ChapterRow({
   chapter,
@@ -255,9 +260,40 @@ export function ProcessCard({
   const chapters = React.useMemo(() => groupStepsIntoChapters(storeSteps), [storeSteps]);
   const { earlier, recent } = React.useMemo(() => splitRecentChapters(chapters), [chapters]);
 
+  const workspace = useOptionalWorkspace();
+  const stepsEpochVer = useOptionalWorkspaceScope('steps:epoch');
+  const jobStepsVer = useOptionalWorkspaceScope(`steps:${turn.job_key}`);
+  void jobStepsVer;
+  const effectiveStepsLoaded = workspace
+    ? workspace.engine.hasLoadedTurnSteps(turn.job_key)
+    : stepsLoaded;
+
   const [showEarlier, setShowEarlier] = React.useState(false);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [loadingSteps, setLoadingSteps] = React.useState(false);
+  const lastRefreshedEpochRef = React.useRef(stepsEpochVer);
+  const lastJobKeyRef = React.useRef(turn.job_key);
+
+  if (lastJobKeyRef.current !== turn.job_key) {
+    lastJobKeyRef.current = turn.job_key;
+    lastRefreshedEpochRef.current = stepsEpochVer;
+  }
+
+  // WS 普通重连使步骤缓存失效后，仅对当前已展开的历史任务或在跑任务按需从 after_seq=0 重拉。
+  React.useEffect(() => {
+    if (stepsEpochVer === lastRefreshedEpochRef.current) return undefined;
+    lastRefreshedEpochRef.current = stepsEpochVer;
+    if (!onLoadSteps || effectiveStepsLoaded) return undefined;
+    if (!isRunning && !historyOpen) return undefined;
+    let cancelled = false;
+    setLoadingSteps(true);
+    void onLoadSteps(turn.job_key).finally(() => {
+      if (!cancelled) setLoadingSteps(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveStepsLoaded, historyOpen, isRunning, onLoadSteps, stepsEpochVer, turn.job_key]);
 
   if (isRunning) {
     return (
@@ -304,7 +340,15 @@ export function ProcessCard({
   const handleToggleHistory = async (): Promise<void> => {
     const nextOpen = !historyOpen;
     setHistoryOpen(nextOpen);
-    if (nextOpen && storeSteps.length === 0 && onLoadSteps && !loadingSteps) {
+    if (
+      nextOpen &&
+      shouldFetchStepsOnExpand({
+        stepsLoaded: effectiveStepsLoaded,
+        cachedStepCount: storeSteps.length,
+      }) &&
+      onLoadSteps &&
+      !loadingSteps
+    ) {
       setLoadingSteps(true);
       try {
         await onLoadSteps(turn.job_key);
@@ -315,7 +359,10 @@ export function ProcessCard({
   };
 
   const purgedHint =
-    historyOpen && !loadingSteps && storeSteps.length === 0 && (stepsLoaded || isTurnStepsLikelyPurged(turn));
+    historyOpen &&
+    !loadingSteps &&
+    storeSteps.length === 0 &&
+    (effectiveStepsLoaded || isTurnStepsLikelyPurged(turn));
 
   return (
     <div className="flex flex-col gap-2">
@@ -339,13 +386,23 @@ export function ProcessCard({
 
           {historyOpen ? (
             <div className="mt-2 flex flex-col gap-1.5">
-              {loadingSteps ? (
+              {loadingSteps && chapters.length === 0 ? (
                 <div className="flex items-center gap-2 px-1 py-1 text-[12px] text-ink-3">
                   <Loader2 className="v2-spin size-3.5" />
                   <span>正在加载执行步骤…</span>
                 </div>
               ) : chapters.length > 0 ? (
-                chapters.map((ch) => <ChapterRow key={ch.id} chapter={ch} defaultOpen={false} />)
+                <>
+                  {loadingSteps ? (
+                    <div className="flex items-center gap-1.5 px-1 text-[11px] text-ink-3">
+                      <Loader2 className="v2-spin size-3" />
+                      <span>正在刷新执行步骤…</span>
+                    </div>
+                  ) : null}
+                  {chapters.map((ch) => (
+                    <ChapterRow key={ch.id} chapter={ch} defaultOpen={false} />
+                  ))}
+                </>
               ) : purgedHint ? (
                 <div className="flex flex-wrap items-center gap-2 rounded-ctl border border-line bg-page px-3 py-2 text-[12px] text-ink-3">
                   <span>超过 24 小时的执行步骤已清理，完整记录可在旧页面查看。</span>

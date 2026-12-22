@@ -37,13 +37,17 @@ export type {
 export {
   WorkspaceEngine,
   MockWorkspaceEngine,
+  canReuseFailedAnswerOp,
   isRetryableApiErrorCode,
   isRetryableTransportError,
+  shouldFetchStepsOnExpand,
 } from './mockWorkspace';
 export type { WorkspaceEngineOptions, WorkspaceHubClient } from './mockWorkspace';
 
 export {
   FeatureWorkspaceProvider,
+  useOptionalWorkspace,
+  useOptionalWorkspaceScope,
   useWorkspace,
   useWorkspaceScope,
   useIsStopping,

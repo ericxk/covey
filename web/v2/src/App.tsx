@@ -11,6 +11,7 @@ import type { AuthMeResponse } from '@v2/shared';
 import {
   createAuthClient,
   createHubClient,
+  extractBotIdFromSearch,
   extractPairTokenFromSearch,
   HubRequestError,
   HubWsClient,
@@ -154,9 +155,11 @@ function RuntimeApp(): React.ReactElement {
     navigateRef.current(loginUrl, { replace: true });
   }, [abortBootstrap, abortResync, clearBotSubscription, store]);
 
+  const initialBotIdRef = React.useRef<string>(extractBotIdFromSearch(searchRef.current) ?? '');
   const hubClient = React.useMemo(
     () =>
       createHubClient({
+        botId: initialBotIdRef.current || undefined,
         onUnauthorized: () => {
           redirectToLogin();
         },
@@ -181,11 +184,24 @@ function RuntimeApp(): React.ReactElement {
         };
         nextFlight.promise = (async (): Promise<void> => {
           try {
+            if (!hubClient.getBotId()) {
+              const urlBotId = extractBotIdFromSearch(searchRef.current);
+              if (urlBotId) {
+                initialBotIdRef.current = urlBotId;
+                hubClient.setBotId(urlBotId);
+              }
+            }
             const payload = await hubClient.getBootstrap(ctrl.signal);
             if (ctrl.signal.aborted || !mountedRef.current) {
               throw createAbortError();
             }
-            store.applyBootstrap(payload);
+            const workspaceBotId = hubClient.getBotId() || payload.bot_id?.trim() || '';
+            if (workspaceBotId && hubClient.getBotId() !== workspaceBotId) {
+              hubClient.setBotId(workspaceBotId);
+            }
+            store.applyBootstrap(
+              workspaceBotId && !payload.bot_id ? { ...payload, bot_id: workspaceBotId } : payload,
+            );
 
             if (!wsRef.current) {
               wsRef.current = new HubWsClient({
@@ -208,16 +224,38 @@ function RuntimeApp(): React.ReactElement {
                   const rCtrl = new AbortController();
                   resyncAbortRef.current = rCtrl;
                   try {
+                    const lockedBotId =
+                      hubClient.getBotId() || store.getCursorMeta().botId.trim();
+                    if (lockedBotId && !hubClient.getBotId()) {
+                      hubClient.setBotId(lockedBotId);
+                    }
+                    const prevGeneration = store.getCursorMeta().generation;
                     const fresh = await hubClient.getBootstrap(rCtrl.signal);
                     if (rCtrl.signal.aborted || !mountedRef.current) {
                       throw createAbortError();
                     }
-                    store.applyBootstrap(fresh);
+                    const freshBotId = fresh.bot_id?.trim() || '';
+                    if (lockedBotId && freshBotId && freshBotId !== lockedBotId) {
+                      throw new Error(
+                        fresh.generation === prevGeneration
+                          ? `同代重取返回了不同机器人（当前固定为 ${lockedBotId}，收到 ${freshBotId}），已阻止静默切换`
+                          : `当前工作区固定在机器人 ${lockedBotId}，重同步返回了 ${freshBotId}，已阻止静默切换`,
+                      );
+                    }
+                    const effectiveBotId = lockedBotId || freshBotId;
+                    if (effectiveBotId && !hubClient.getBotId()) {
+                      hubClient.setBotId(effectiveBotId);
+                    }
+                    store.applyBootstrap(
+                      effectiveBotId && !fresh.bot_id
+                        ? { ...fresh, bot_id: effectiveBotId }
+                        : fresh,
+                    );
                     if (wsRef.current) {
-                      ensureBotSubscription(wsRef.current, fresh.bot_id);
+                      ensureBotSubscription(wsRef.current, effectiveBotId);
                     }
                     return {
-                      botId: fresh.bot_id,
+                      ...(effectiveBotId ? { botId: effectiveBotId } : {}),
                       generation: fresh.generation,
                       afterSeq: fresh.head_seq,
                     };
@@ -242,9 +280,9 @@ function RuntimeApp(): React.ReactElement {
               throw createAbortError();
             }
             // 第一步只订阅单一 bot:<bot_id> 频道，绝不按话题另建订阅。
-            ensureBotSubscription(wsRef.current, payload.bot_id);
+            ensureBotSubscription(wsRef.current, workspaceBotId);
             wsRef.current.start({
-              botId: payload.bot_id,
+              ...(workspaceBotId ? { botId: workspaceBotId } : {}),
               generation: payload.generation,
               afterSeq: payload.head_seq,
             });
@@ -421,10 +459,12 @@ function RuntimeApp(): React.ReactElement {
     abortResync();
     clearBotSubscription();
     wsRef.current?.stop();
+    initialBotIdRef.current = '';
+    hubClient.setBotId(null);
     store.clearOps();
     setAuthMe(null);
     navigateRef.current('/login', { replace: true });
-  }, [abortBootstrap, abortResync, authClient, clearBotSubscription, store]);
+  }, [abortBootstrap, abortResync, authClient, clearBotSubscription, hubClient, store]);
 
   const handleManualResync = React.useCallback(() => {
     if (wsRef.current) {

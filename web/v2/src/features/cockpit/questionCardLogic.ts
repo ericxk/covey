@@ -4,13 +4,14 @@
  * - 绝不预选第一项；按 token 存/读/清浏览器本地草稿，并支持别处答掉后把未提交草稿格式化复制；
  * - 严格按附录 A6 #5 构造 6 种互斥 answer 操作载荷。
  */
-import type {
-  AnswerFieldValue,
-  AnswerMap,
-  AnswerOpParams,
-  QuestionEntity,
-  QuestionOptionDto,
-  QuestionSubItemDto,
+import {
+  validateAnswerNote,
+  type AnswerFieldValue,
+  type AnswerMap,
+  type AnswerOpParams,
+  type QuestionEntity,
+  type QuestionOptionDto,
+  type QuestionSubItemDto,
 } from '@v2/shared';
 
 export interface QuestionItemChoice {
@@ -103,13 +104,14 @@ export function isSubQuestionAnswered(
   return false;
 }
 
-/** 绝不预选第一项：空表单返回 false；单题或多题需全部处理或填写补充说明才能提交。 */
+/** 绝不预选第一项：空表单返回 false；补充说明超长时不可提交；单题或多题需全部处理或填写补充说明才能提交。 */
 export function canSubmitQuestionForm(
   subQuestions: readonly QuestionSubItemDto[],
   choices: Readonly<Record<string, QuestionItemChoice>>,
   note: string,
 ): boolean {
   if (subQuestions.length === 0) return false;
+  if (validateAnswerNote(note) !== null) return false;
   const trimmedNote = note.trim();
   if (subQuestions.length === 1) {
     const q = subQuestions[0];
@@ -123,6 +125,14 @@ export function canSubmitQuestionForm(
     return !isSubQuestionAnswered(q, getChoice(choices, key));
   }).length;
   return missing === 0 || trimmedNote.length > 0;
+}
+
+export function canSubmitSkipWithNote(note: string): boolean {
+  return note.trim().length > 0 && validateAnswerNote(note) === null;
+}
+
+export function canSubmitDelegateWithNote(note: string): boolean {
+  return validateAnswerNote(note) === null;
 }
 
 /** 切换某道题的选项（单选再点可取消，多选独立勾选，自动清除 skip/other）。 */
