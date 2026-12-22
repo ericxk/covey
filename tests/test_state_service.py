@@ -2383,6 +2383,34 @@ class BadArgumentsTest(unittest.TestCase):
         self.assertEqual(self.ask("backup.create", {"dest": str(dest)})["path"], str(dest))
         self.assertTrue(wal_ship.verify_sqlite_integrity(dest))
 
+    def test_a_backup_over_what_the_service_listens_and_logs_on(self):
+        """Its socket replaced by a database file, a service answers nobody and hears no drain, yet keeps its lock."""
+        root, sock = self.folder.parent, self.service.socket
+        self.service.log_dir, self.service.local_dir = root / "logs", root / "local"  # Apart, as on a network disk.
+        (root / "logs").mkdir()
+        (root / "logs" / place.LOG).write_text("kept")
+        (root / "folder").symlink_to(self.folder)
+        locks = place.lock_dir(self.service.lock_root)
+        for dest in (sock, place.exit_path(self.service.lock_root, self.service.key), locks / "state-x.locks" / "a.lock",
+                     locks, root / "logs" / place.LOG, root / "logs" / "b.sqlite", root / "logs", root / "local" / "b.sqlite",
+                     root / "local", self.folder / "b.sqlite", self.folder, root / "folder", root / "folder" / "b.sqlite"):
+            self.refused("backup.create", {"dest": str(dest)})
+        self.assertTrue(stat.S_ISSOCK(os.lstat(sock).st_mode))
+        self.assertEqual(client.ping(sock)["pid"], os.getpid(), "a new client still reaches it")
+        self.assertEqual((root / "logs" / place.LOG).read_text(), "kept")
+        self.assertTrue((root / "folder").is_symlink())
+        self.assertFalse((root / "local").exists())
+
+    def test_a_backup_dest_that_is_not_the_path_it_reads_as(self):
+        root, live = self.folder.parent, self.service.database.path
+        out = root / "out"
+        for dest in (f"{self.folder}/phantom/../../out/b.sqlite", f"{live}/../../out/b.sqlite", f"{root}/x/../out/b.sqlite",
+                     f"{out}/b/", f"{out}/b//", f"{out}/b/.", f"{out}/b/./"):
+            self.refused("backup.create", {"dest": dest})
+        self.assertFalse((self.folder / "phantom").exists(), "no folder made in the service's own")
+        self.assertFalse(out.exists())
+        self.assertEqual(self.ask("backup.create", {"dest": f"{out}//./b.sqlite"})["path"], str(out / "b.sqlite"))
+
     def test_a_backup_dest_no_disk_can_name(self):
         """A lone surrogate, which only an escaped frame carries (this client's own frames cannot)."""
         self.asked += 1

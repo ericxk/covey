@@ -558,8 +558,10 @@ class Service:
 
     def _backup_dest(self, args: dict) -> Path:
         """``backup.create``'s ``dest``: the absolute path of a file that is not one of the service's own. A relative path
-        would be taken from the service's working directory, which no client knows; and a backup moved over the running
-        database leaves the service writing to a file no longer there, its later writes gone at the next start."""
+        would be taken from the service's working directory, which no client knows. A backup moved over the running
+        database leaves the service writing to a file no longer there, its later writes gone at the next start; one moved
+        over its socket leaves a service no client reaches, not even to drain it. And the folder a ``..`` follows would be
+        made on the way (``mkdir(parents=True)``), in the service's own or not."""
         raw = args.get("dest")
         try:
             usable = isinstance(raw, str) and raw != "" and b"\0" not in os.fsencode(raw)
@@ -568,10 +570,11 @@ class Service:
         if not usable:
             raise RpcError("bad_request", "backup.create requires dest path")
         dest = Path(raw)  # os.path below, not Path.is_dir: that raises for a name too long or a folder not to be read.
-        if not dest.is_absolute() or dest.name in ("", "..") or (os.path.isdir(dest) and not os.path.islink(dest)):
+        if not dest.is_absolute() or ".." in dest.parts or raw.endswith(("/", "/.")) or os.path.isdir(dest):
             raise RpcError("bad_request", f"backup.create dest must be the absolute path of a file: {raw}")
-        folder = Path(os.path.realpath(dest.parent))
-        if any(folder.is_relative_to(os.path.realpath(own)) for own in (self.folder, self.local_dir)):
+        target = Path(os.path.realpath(dest.parent), dest.name)  # A link as dest is itself replaced, not what it names.
+        own = (self.folder, self.local_dir, self.log_dir, place.lock_dir(self.lock_root))
+        if any(target.is_relative_to(os.path.realpath(each)) for each in own):
             raise RpcError("bad_request", f"backup.create dest is among the service's own files: {raw}")
         return dest
 

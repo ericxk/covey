@@ -1,4 +1,5 @@
 """Resource-scoped locks. The registry never holds a lock during I/O."""
+import errno
 import fcntl
 import hashlib
 import logging
@@ -65,13 +66,17 @@ def make_lock_folder(folder):
 
     One in the state service's lock directory (``state_adapter.host_lock_dir``) is made level by level, each 0700:
     ``mkdir(parents=True)`` gives the levels above the last the umask's mode, and the service refuses to start in a lock
-    directory others can read (``place.private``), whoever made it first."""
+    directory others can read (``place.private``), whoever made it first. A level that is a link is refused, an OSError:
+    the folders would be made wherever it leads."""
     try:
         folder.mkdir(mode=0o700, exist_ok=True)  # Each time a lock is taken: nothing else while the folder is there.
     except FileNotFoundError:
-        if place.lock_dir(None) in folder.parents:
-            for level in reversed(folder.parents):
+        root = place.lock_dir(None)
+        for level in reversed(folder.parents):
+            if level.is_relative_to(root):
                 level.mkdir(mode=0o700, exist_ok=True)
+                if level.is_symlink():
+                    raise NotADirectoryError(errno.ENOTDIR, "a lock folder is not made through a link", str(level))
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 

@@ -87,6 +87,25 @@ class LockFolderTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mode 0700"):
             place.private(self.host)
 
+    def test_lock_folders_are_not_made_through_a_link(self):
+        elsewhere = self.state.parent / "elsewhere"
+        for linked in (self.host, self.host / "state-x.locks"):
+            with self.subTest(linked.name):
+                elsewhere.mkdir()
+                linked.parent.mkdir(exist_ok=True)
+                linked.symlink_to(elsewhere)
+                with self.assertRaises(NotADirectoryError):  # An OSError, as its callers take a lock that cannot be made.
+                    locks.make_lock_folder(self.host / "state-x.locks" / "deeper" / ".locks")
+                self.assertEqual(list(elsewhere.iterdir()), [])
+                linked.unlink()
+                elsewhere.rmdir()
+
+    def test_only_the_lock_directory_and_what_is_in_it_is_made(self):
+        made, mkdir = [], os.mkdir
+        with mock.patch.object(os, "mkdir", side_effect=lambda path, *args: (made.append(Path(path)), mkdir(path, *args))):
+            locks.make_lock_folder(self.host / "state-x.locks" / ".locks")
+        self.assertEqual(set(made), {self.host, self.host / "state-x.locks", self.host / "state-x.locks" / ".locks"})
+
     def test_a_files_lock_folder_is_made_as_before(self):
         record = self.state / "questions" / "q.json"
         with locks.shared_file_lock(record):

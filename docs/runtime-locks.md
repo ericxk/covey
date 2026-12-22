@@ -70,7 +70,7 @@ python3 -B scripts/lock_root_switch.py --root "$SERVICE_ROOT" --state-dir "$STAT
 ## 状态服务的 socket 和单实例
 
 [状态服务](state-service.md)独占打开网络盘上的 `<状态目录>/state/covey.sqlite`：**网络盘上的 SQLite 只许一个进程独占打开**，别的进程都经它在锁目录里的 socket（`state-<key>.sock`，0600）读写。没设 `COVEY_LOCK_ROOT` 时 socket 放在 `/tmp/covey-state-<uid>`（0700，只属于本用户），从不放在网络盘上。
-库模式下没设 `COVEY_LOCK_ROOT` 时，记录锁也放在这个目录里，可能比服务先建它：谁先建都逐级建成 0700（`core/locks.py` 的 `make_lock_folder`）。目录已经在、权限却不是 0700 时谁都不自动改，服务拒绝启动并写明原因，由人处理。
+库模式下没设 `COVEY_LOCK_ROOT` 时，记录锁也放在这个目录里，可能比服务先建它：谁先建都逐级建成 0700（`core/locks.py` 的 `make_lock_folder`），逐级建时遇到软链就报错，不顺着它建。目录已经在、权限却不是 0700 时谁都不自动改，服务拒绝启动并写明原因，由人处理。
 
 - 单实例：Linux 上是抽象 socket `lark-bridge-<uid>-statedb-<key>`（不留文件，进程退出就释放，和 Bridge 自己的单实例锁不撞名）；没有抽象 socket 的系统上是锁目录里 `state-<key>.instance` 的 `flock`。这是 `tests/test_runtime_locks.py` 里登记过的例外：锁的是本机锁目录里的文件，不经 `core/file_lock.py`，因为 `covey/state/` 不导入别的包。
 - 锁目录由拉起方（Manager、Bridge）按本节开头的规则检查后才拉起服务；客户端只连 socket，不碰锁目录，在 Harness 的沙箱里也连得上。
