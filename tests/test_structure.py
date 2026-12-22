@@ -4074,3 +4074,63 @@ class HandoffGateSingleSourceTest(unittest.TestCase):
             {"covey/app/access.py", "covey/core/handoff_gate.py"},
             {key.split("::")[0] for key in shared},
         )
+
+
+class PageDbIsolationTest(unittest.TestCase):
+    """Any business decision must read authoritative files, never the host-local page DB: only ``hub/``,
+    ``core/page_copy.py``, ``app/web/page_inbox.py``, ``service/state_host.py``, ``service/manager.py`` and
+    ``state/place.py`` may reference ``page_state_dir`` or ``page_socket_path``."""
+
+    SYMBOLS = frozenset({"page_state_dir", "page_socket_path"})
+    ALLOWED_EXACT = frozenset({
+        "core/page_copy.py",
+        "app/web/page_inbox.py",
+        "service/state_host.py",
+        "service/manager.py",
+        "state/place.py",
+    })
+
+    @classmethod
+    def _references(cls, source: str) -> list[tuple[int, str]]:
+        found: list[tuple[int, str]] = []
+        for node in walk(parse(source)):
+            if isinstance(node, ast.Name) and node.id in cls.SYMBOLS:
+                found.append((node.lineno, node.id))
+            elif isinstance(node, ast.Attribute) and node.attr in cls.SYMBOLS:
+                found.append((node.lineno, node.attr))
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name in cls.SYMBOLS:
+                        found.append((node.lineno, alias.name))
+        return found
+
+    @classmethod
+    def _allowed(cls, rel: str) -> bool:
+        return rel in cls.ALLOWED_EXACT or rel.startswith("hub/")
+
+    def test_only_allowlisted_modules_reference_page_db_paths(self):
+        offenders: list[str] = []
+        for path in sorted(PACKAGE.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            rel = path.relative_to(PACKAGE).as_posix()
+            if self._allowed(rel):
+                continue
+            for lineno, sym in self._references(read(path)):
+                offenders.append(f"covey/{rel}:{lineno} {sym}")
+        self.assertEqual(
+            offenders,
+            [],
+            "业务代码禁止直接引用页面库地址（page_state_dir / page_socket_path）；仅允许 hub/、"
+            "core/page_copy.py、app/web/page_inbox.py、service/state_host.py、service/manager.py 与 state/place.py",
+        )
+
+    def test_scanner_catches_all_page_db_reference_forms(self):
+        sample = textwrap.dedent("""\
+            from covey.state.place import page_state_dir
+            from covey.state import place
+            def f(s):
+                return place.page_socket_path(s), page_state_dir(s)
+            """)
+        hits = self._references(sample)
+        self.assertEqual(sorted(sym for _, sym in hits), ["page_socket_path", "page_state_dir", "page_state_dir"])

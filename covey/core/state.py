@@ -68,6 +68,19 @@ _WRITE_SEQ = itertools.count(1)
 _WRITE_GUARD = threading.Lock()
 _LATEST_WRITES: dict[str, int] = {}
 _CARRIED_RECORD = threading.local()  # (str(path), dict) carried across write_private_text without altering its signature.
+_WRITE_HOOKS: list = []
+
+
+def add_write_hook(callback) -> None:
+    """Register ``callback(folder, name, data, record)`` called after notified writes (0 disk I/O, outside record locks)."""
+    if callback not in _WRITE_HOOKS:
+        _WRITE_HOOKS.append(callback)
+
+
+def remove_write_hook(callback) -> None:
+    """Unregister a post-write callback previously added with ``add_write_hook``."""
+    if callback in _WRITE_HOOKS:
+        _WRITE_HOOKS.remove(callback)
 
 
 def _snapshot_json(value):
@@ -112,6 +125,12 @@ def _run_post_write(path: Path, folder: Path, data: bytes, *, key: str, seq: int
     if notify:
         from covey.core.store import note_change
         live_channel.wrote(folder, path.name, data, mono=mono, record=record)
+        for hook in tuple(_WRITE_HOOKS):
+            try:
+                hook(folder, path.name, data, record)
+            except Exception as exc:  # noqa: BLE001 - a post-write hook never fails a file write
+                logging.getLogger(__name__).warning("post-write hook failed folder=%s name=%s error=%s",
+                                                    folder.name, path.name, type(exc).__name__)
         if journaled:
             note_change(folder, path.name)  # Other processes catch up from this line (core/store.py).
 

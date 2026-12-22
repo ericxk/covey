@@ -64,7 +64,7 @@ from covey.app.turns import worker_failover
 from covey.cards.settings_rows import (BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_PROVIDER, BACKUP_RESTORE,
                                         EFFORT, HARNESS, MODEL, PROVIDER, WORKER_BACKUP_RESTORE)
 from covey.core import (agent_command, avatars, board_read, channel_ids, desk_state, file_cache, model_config_scope, model_names, night_auto_advance,
-                        notes, projects, sidebar_store, spaces, store, topic_gist, topic_pins, web_sync)
+                        notes, page_copy, projects, sidebar_store, spaces, store, topic_gist, topic_pins, web_sync)
 from covey.core.butler import butler_topic_id, enabled as butler_on, is_butler_root, is_butler_root_or_track, traits_at
 from covey.core.jobs import topic_job_records, topic_window
 from covey.core.topics import topic_file, topic_files
@@ -1172,11 +1172,36 @@ class WebSync:
             self.sent_changed = True
             if each["type"] == "topic":
                 self.topic_items[each["key"]] = each
+                self._note_page_topic(each)
             elif each["type"] == "turn":
                 self.ends.posted(each)
             queued = self.backlog.get(name)
             if queued is not None and (queued[0] is each or (ver and queued[2] <= ver)):
                 del self.backlog[name]
+
+    def _note_page_topic(self, each: dict) -> None:
+        """Async-enqueue private topic metadata for the host-local page DB (0 disk I/O, 0 sync UDS)."""
+        state_dir = getattr(self.env, "state_dir", None)
+        if not state_dir:
+            return
+        data = each.get("data")
+        if not isinstance(data, dict) or "chat" in data:
+            return
+        caps = data.get("caps")
+        retired = caps.get("readonly_reason") if isinstance(caps, dict) else ""
+        if not retired:
+            retired = data.get("retired") or ""
+        page_copy.note_topic(
+            state_dir,
+            str(each.get("key") or ""),
+            topic_number=data.get("number") or 0,
+            title=str(data.get("title") or ""),
+            retired=str(retired or ""),
+            project_id=str(data.get("project_key") or ""),
+            kind=str(data.get("kind") or "topic"),
+            custody=str(data.get("custody") or ""),
+            updated_at=data.get("updated_at"),
+        )
 
     def post_batch(self, items, collector=None) -> int:
         """Post one batch of stamped ``items`` without holding any lock across HTTP; updates ``sent`` / ``sent_ver`` monotonically."""

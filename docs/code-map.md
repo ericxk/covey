@@ -588,6 +588,7 @@
 | `core/owner_identity.py` | Logical owner identity and primary space, backwards-compatible with legacy Feishu files |
 | `core/owner_ledger.py` | 等用户的账: what waits for the owner in a chat, one entry a thing with the card it is opened on, and the record of … |
 | `core/owner_send.py` | 代发 records: a message a topic drafted for the owner to send as themselves, sent only once the owner confirmed … |
+| `core/page_copy.py` | Async replica writer from authoritative file records into the host-local page database |
 | `core/path_ledger.py` | The paths the topics came across that the repo map does not list |
 | `core/path_memory.py` | 常用路径进记忆: what the owner asks to remember of a path, a path's one-line 用途 from its own guide, and 整理记忆's part |
 | `core/path_probe.py` | What a path is, looked at with a bound on each look |

@@ -21,7 +21,7 @@ from covey.app import runner_ipc
 from covey.app.turns import home_turn, live, runner_spawn
 from covey.feishu import sdk
 from covey.app.unified import UnifiedBridgeApp
-from covey.core import home, storage_watch, timing
+from covey.core import home, page_copy, storage_watch, timing
 from covey.core.background import CARD_CLOSE, CARD_UPDATES, FACT_CHECK, RECORDS, RELAY, UPLOAD, WARMUP
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import context_for_job, jobs_dir
@@ -165,6 +165,7 @@ def runner_main(argv=None) -> int:
     if not _locked(handoff, directory):
         return 0  # Another runner runs this job: nothing ran here and nothing of its run directory changed.
     try:
+        page_copy.start(directory.parents[1], role="runner", log=print_log)
         setup = _build(handoff, early, directory)
         os.environ.pop(OWNER_BG_ENV, None)
         owner_updates = {}
@@ -187,6 +188,7 @@ def runner_main(argv=None) -> int:
         finally:
             _finish(setup, directory, inbox, status)
     finally:
+        page_copy.stop(timeout=page_copy.RUNNER_FLUSH_SECONDS)
         release_run_lock(directory)
     return 0
 
@@ -267,6 +269,7 @@ def _build(handoff, early, directory) -> _Setup:
     app.harness.started = True  # The bridge already ran the backend's startup check.
     job = runner_spawn.load_job(handoff["job"])
     job.harness_capabilities = backend_capabilities(app.backend, context_for_job(app.harness.context, job))
+    page_copy.remember_job_chat(directory.name, str(getattr(job, "chat_id", "") or ""))
     gateway.runtime.jobs.register(job)
     signal.signal(signal.SIGTERM, lambda *_: interrupt(job))
     return _Setup(gateway, app, job, ctx, started, previous_timing, previous_card_locks)

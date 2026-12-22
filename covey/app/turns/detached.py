@@ -34,7 +34,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import agy_tools, file_cache, group_reply, state_router, storage_watch, timing
+from covey.core import agy_tools, file_cache, group_reply, page_copy, state_router, storage_watch, timing
 from covey.core.procfs import process_alive
 from covey.core.state import read_json, read_object, write_json
 from covey.core.store import directory_store, invalidate_directory
@@ -281,6 +281,8 @@ def _sync_turn_records(state_dir: Path, job, log, record=None) -> None:
             return
         job_name = job_file(state, job.message_id).name
         directory_store(state / "jobs").apply(job_name, current, origin="local")
+        page_copy.note(state, "jobs", job_name, record=current)
+        page_copy.note_turn_tail(state, job_name[:-5], record=current)
         waits = (current.get("status") == "waiting_user"
                  or bool(current.get("checkpoint_question_deferred"))
                  or bool(current.get("native_question_deferred")))
@@ -291,6 +293,7 @@ def _sync_turn_records(state_dir: Path, job, log, record=None) -> None:
                 q_record = read_json(q_path)
                 if isinstance(q_record, dict):
                     directory_store(state / "questions").apply(q_path.name, q_record, origin="local")
+                    page_copy.note(state, "questions", q_path.name, record=q_record)
             else:
                 invalidate_directory(state / "questions")
     except (OSError, ValueError, TypeError) as exc:
@@ -452,6 +455,9 @@ def finish_detached(gateway, app, job, ctx, directory: Path) -> None:
     try:
         if requested(ctx.state_dir, job.message_id):
             app.runtime.unregister_reply_job(job)
+            finished_file = job_file(ctx.state_dir, job.message_id)
+            page_copy.note(ctx.state_dir, "jobs", finished_file.name)
+            page_copy.note_turn_tail(ctx.state_dir, finished_file.stem)
             for label, step in (
                 ("tell_page", lambda: tell_page(gateway, job, ctx)),
                 ("queue_lost", lambda: queue_lost(app, job, ctx)),

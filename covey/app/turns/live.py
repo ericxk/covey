@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from covey.core import background, checkpoint as checkpoints
-from covey.core import file_cache, live_channel, storage_watch, trace_store
+from covey.core import file_cache, live_channel, page_copy, storage_watch, trace_store
 from covey.core.jobs import job_file, job_key
 from covey.core.live_book import LiveBook
 from covey.core.statuses import ENDED
@@ -119,8 +119,13 @@ class Hub:
                         file_cache.drop(self.state / "topics" / topic / "pending-branch-context.json")
             store = self.store(header["f"])
             store.apply(header["r"], body, rev=header.get("rev"), mono=header["m"], origin="live")
-            if header["f"] == "jobs" and (store.records.get(header["r"]) or {}).get("status") in ENDED:
-                self.book.ended(header["r"][:-len(".json")])
+            if header["f"] == "jobs":
+                current = store.records.get(header["r"])
+                status = current.get("status") if isinstance(current, dict) else ""
+                if status in ENDED:
+                    self.book.ended(header["r"][:-len(".json")])
+                if status in ENDED or status == "waiting_user":
+                    page_copy.note(self.state, "jobs", header["r"], record=current, data=body)
         elif kind == "trace":
             self.book.on_trace(header["key"], header["s"], header["e"], header["full"], body)
         elif kind == "cp":
@@ -270,8 +275,11 @@ class CheckpointWatch:
 
     EVERY = 1.0
 
-    def __init__(self, sender, key, path):
+    def __init__(self, sender, key, path, *, topic_id="", chat_id="", state_dir=None):
         self.sender, self.key, self.path = sender, key, str(path)
+        self.topic_id = str(topic_id or "")
+        self.chat_id = str(chat_id or "")
+        self.state_dir = state_dir
         self.stamp = None
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self.run, name="live-checkpoint", daemon=True)
@@ -310,7 +318,15 @@ class CheckpointWatch:
         except OSError:
             return
         self.stamp = stamp
-        self.sender.checkpoint(self.key, self.path, stamp, data)
+        if self.sender is not None:
+            self.sender.checkpoint(self.key, self.path, stamp, data)
+        page_copy.note_checkpoint(
+            self.key,
+            topic_id=self.topic_id,
+            chat_id=self.chat_id,
+            checkpoint=parsed,
+            state_dir=self.state_dir,
+        )
 
     def stop(self):
         """Stopped after one last look: the checkpoint as the turn left it goes too."""
@@ -322,13 +338,19 @@ class CheckpointWatch:
 
 def watch_checkpoint(ctx, job):
     """The CheckpointWatch of ``job``'s turn in this runner, started (app/turns/worker.py, with the task monitor); None when
-    the channel is off here or the turn has no checkpoint."""
+    neither the live channel nor page_copy is active here or the turn has no checkpoint."""
     sender = live_channel.sender()
     path = str(getattr(job, "checkpoint_path", "") or "")
-    if sender is None or not path:
+    if not path or (sender is None and not page_copy.is_active(ctx.state_dir)):
         return None
     key = job_file(ctx.state_dir, job_key(job.message_id, job.job_id)).stem
-    return CheckpointWatch(sender, key, path).start()
+    topic_id = str(getattr(job, "topic_id", "") or "")
+    if not topic_id:
+        topic_id = str(getattr(ctx, "topic_id", "") or "")
+    chat_id = str(getattr(job, "chat_id", "") or "")
+    if not chat_id:
+        chat_id = str(getattr(ctx, "chat_id", "") or "")
+    return CheckpointWatch(sender, key, path, topic_id=topic_id, chat_id=chat_id, state_dir=ctx.state_dir).start()
 
 
 def flush(timeout=0.5):

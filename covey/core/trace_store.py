@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import os
 import stat
 import tempfile
@@ -30,6 +31,19 @@ COMPACT_MIN_BYTES = 256 * 1024
 _written: dict[str, dict] = {}
 _offsets: dict[str, int | None] = {}  # Where this process's next line of each file goes (the 本机实时通道's [start, end)).
 _guard = threading.Lock()
+_save_hooks: list = []
+
+
+def add_save_hook(callback) -> None:
+    """Register ``callback(state_dir, job_key, snapshot)`` called outside ``trace-store`` lock after ``save_trace``."""
+    if callback not in _save_hooks:
+        _save_hooks.append(callback)
+
+
+def remove_save_hook(callback) -> None:
+    """Unregister a trace save callback previously added with ``add_save_hook``."""
+    if callback in _save_hooks:
+        _save_hooks.remove(callback)
 
 
 def trace_path(state_dir: Path, key: str) -> Path:
@@ -143,6 +157,7 @@ def save_trace(state_dir: Path, key: str, snapshot: dict) -> None:
         # the writer's lock, which an archiving takes after the record's.
         from covey.core import job_archive
         job_archive.restore(state_dir, job_file(state_dir, key).name)
+    wrote_change = False
     with resource_lock("trace-store", str(path)):
         flat = _flatten(snapshot)
         encoded = _encode(flat)
@@ -162,6 +177,7 @@ def save_trace(state_dir: Path, key: str, snapshot: dict) -> None:
         removed = [json.loads(k) for k in previous if k not in encoded]
         added = None  # (start, end, bytes) of the line appended, when where it went is known
         if changed or removed or full:
+            wrote_change = True
             line = {"v": 1, "set": changed, **({"del": removed} if removed else {}), **({"full": True} if full else {})}
             text = json.dumps(line, ensure_ascii=False) + "\n"
             append_private_text(path, text)
@@ -180,16 +196,23 @@ def save_trace(state_dir: Path, key: str, snapshot: dict) -> None:
         elif added is not None:  # Another writer's lines in between: the Bridge reads the gap from the file.
             with _guard:
                 _offsets[str(path)] = size
-        if size is None:
-            return
-        live = sum(len(k) + len(v) for k, v in encoded.items())
-        if size > COMPACT_MIN_BYTES and size > COMPACT_RATIO * live:
-            text = json.dumps({"v": 1, "full": True, "set": [[list(k), v] for k, v in flat.items()]}, ensure_ascii=False) + "\n"
-            write_private_text(path, text)
-            data = text.encode("utf-8")
-            with _guard:
-                _offsets[str(path)] = len(data)
-            live_channel.traced(state_dir, path.stem, 0, len(data), True, data)
+        if size is not None:
+            live = sum(len(k) + len(v) for k, v in encoded.items())
+            if size > COMPACT_MIN_BYTES and size > COMPACT_RATIO * live:
+                text = json.dumps({"v": 1, "full": True, "set": [[list(k), v] for k, v in flat.items()]}, ensure_ascii=False) + "\n"
+                write_private_text(path, text)
+                data = text.encode("utf-8")
+                with _guard:
+                    _offsets[str(path)] = len(data)
+                live_channel.traced(state_dir, path.stem, 0, len(data), True, data)
+    if wrote_change and _save_hooks:
+        job_stem = path.stem
+        for hook in tuple(_save_hooks):
+            try:
+                hook(state_dir, job_stem, snapshot)
+            except Exception as exc:  # noqa: BLE001 - a trace hook never fails trace persistence
+                logging.getLogger(__name__).warning("trace save hook failed key=%s error=%s",
+                                                    job_stem, type(exc).__name__)
 
 
 def _saved(path: Path) -> dict:

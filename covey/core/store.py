@@ -380,6 +380,57 @@ class JsonDirectoryStore:
     def fingerprints(self):
         return self._fingerprints
 
+    def cached_record(self, name: str):
+        """Read-only cached record for ``name`` from memory under ``lock`` (0 disk I/O); None if not hydrated."""
+        with self.lock:
+            return self._records.get(name)
+
+    def incremental_candidates(
+        self,
+        *,
+        active_statuses: frozenset[str],
+        updated_since: str = "",
+        touched_after: int | None = None,
+        chat_id: str = "",
+    ) -> tuple[list[tuple[str, dict | None]], int]:
+        """Read-only snapshot of active + recently updated/touched records in memory under ``lock`` (0 disk I/O).
+
+        Returns ``([(name, cached_record_or_None), ...], current_changes_seq)``.
+        """
+        with self.lock:
+            selected: set[str] = set()
+            index = self.index
+            fields_map = self.fields
+            for status in active_statuses:
+                bucket = index.get(("status", status))
+                if bucket:
+                    selected.update(bucket)
+            if updated_since:
+                for name, fields in fields_map.items():
+                    stamp = fields.get("updated_at")
+                    if stamp is None or stamp >= updated_since:
+                        selected.add(name)
+            if touched_after is not None:
+                for name, seq in self.touched.items():
+                    if seq > touched_after:
+                        selected.add(name)
+            records = self._records
+            if chat_id:
+                rows = [
+                    (name, records.get(name))
+                    for name in selected
+                    if fields_map.get(name, {}).get("chat_id") in (chat_id, None)
+                ]
+            else:
+                rows = [(name, records.get(name)) for name in selected]
+            return rows, self.changes
+
+    def snapshot_for_chat(self, chat_id: str) -> list[tuple[str, dict | None]]:
+        """Read-only list of ``(name, cached_record_or_None)`` for ``chat_id`` from in-memory index (0 disk I/O)."""
+        with self.lock:
+            names = set(self.index.get(("chat_id", chat_id), ()))
+            return [(name, self._records.get(name)) for name in sorted(names)]
+
     def _update_active(self, name, record):
         """Maintain in-memory active subsets for ``name``; caller holds ``lock``."""
         self.active_unknown.discard(name)

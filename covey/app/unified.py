@@ -61,7 +61,7 @@ from covey.feishu.transport import CliFailed, cli_json, configure_receipts, lark
 from covey.core.jobs import max_job_id
 from covey.core.roster import NAMES
 from covey.core.state import read_for_write, write_private_text, read_json, write_json
-from covey.core import background, butler_settings, storage_watch, timing
+from covey.core import background, butler_settings, page_copy, storage_watch, timing
 from covey.core.store import directory_store, save_indexes
 
 # An extension's code may import a moved module by its old path (app/old_paths.py): every process that builds the
@@ -573,6 +573,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                     lambda: scheduler is not None and scheduler.join(timeout=15),
                     lambda: self.web_sync.ends.close(),  # The stops and ends heard by now, before the channel closes.
                     lambda: remove_pid(pid_path),
+                    lambda: page_copy.stop(1.0),
                     lambda: hub is not None and live.stop_hub(),
                     instance.close,
                     lambda: configure_receipts(previous_receipts),
@@ -593,6 +594,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # The channel's socket before the records are read: a runner's write is on the disk the read finds, or a
             # message waiting on the socket (docs/runtime-locks.md 本机实时通道).
             hub = live.start_hub(ctx.state_dir, self.runtime.log)
+            page_copy.start(ctx.state_dir, role="bridge", log=self.runtime.log)
             know_records(ctx.state_dir)
             self.web_sync.ends.start()  # What stopped or ended while no Bridge ran goes to the page first of all.
             self.butler.settle(ctx, self.runtime.log)  # An idle compaction the last Bridge left (app/butler/butler.py).
@@ -638,7 +640,13 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                 self.runtime.log(f"batch switch not settled at start: {type(exc).__name__}")
             self.notify_stale_jobs(ctx)
             self.page_inbox.recover_startup(ctx)
-            warm_records(ctx.state_dir, then=hub.follow if hub is not None else None, stop=self.runtime.shutdown)
+
+            def _after_warm():
+                if hub is not None:
+                    hub.follow()
+                page_copy.trigger_full_reconcile()
+
+            warm_records(ctx.state_dir, then=_after_warm, stop=self.runtime.shutdown)
 
             for name, target in self.worker_targets():
                 workers[name] = supervised(self.runtime, name, target, ctx)
