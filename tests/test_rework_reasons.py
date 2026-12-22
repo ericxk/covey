@@ -27,7 +27,7 @@ from covey.app.turns import answer_cards
 from covey.app.web import web_turns
 from covey.cards import daily_briefing as cards
 from covey.core import (butler_opened, checkpoint_write, criteria, daily_briefing, project_checklist, projects, repeat_scan,
-                        rework)
+                        rework, spoken)
 from covey.core.jobs import find_job_record
 from covey.core.rework import FIXED_BEFORE, SAME_PLACE, THIRD_RETURN, Rework
 from covey.core.scan_io import Reads
@@ -423,6 +423,18 @@ class CorrectionTest(CorrectionCase):
         self.assertEqual(feature, assist.CORRECTION)
         self.assertEqual(data, {"said": "停止还是要点两次 [附图]", "quoted": "引用 负责人： 停止修好了", "reply": "结论：可以",
                                 "entries": ["问题卡"]})
+        # With his words on the record (core/spoken.py): the page's have the lines he quoted among them, and no message's its files.
+        typed, tail = text.partition("\n\n")[0], "停止还是要点两次\n附件：图片 1 张"
+        files = text.partition("\n\n")[2]
+        for shown, his, more, want in (
+                (text, typed, {}, ("停止还是要点两次 [附图]", "引用 负责人：\n停止修好了")),
+                (typed, typed, {}, ("停止还是要点两次", "引用 负责人：\n停止修好了")),
+                (tail, "停止还是要点两次", {"prompt_text": f"停止还是要点两次\n\n{files}"}, ("停止还是要点两次 [附图]", "")),
+                (tail, tail, {"prompt_text": tail}, (tail, "")),  # That line is his own: nothing was attached.
+                (text, "", {}, ("", "引用 负责人：\n停止修好了"))):  # Somebody else's words: none of his to read.
+            with self.subTest(shown=shown, his=his):
+                self.assertEqual(corrections.split({"user_text": shown, "spoken": spoken.said(his, learn_tests.OWNER),
+                                                    "sender_id": learn_tests.OWNER, **more}), want)
 
     def test_only_his_own_message_in_a_project_is_read_and_once(self):
         job = self.turn("停止还是要点两次")

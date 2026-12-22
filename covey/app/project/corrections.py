@@ -26,6 +26,7 @@ from covey.app.project import project_lead
 from covey.app.project.project_sorter import first_paragraph
 from covey.core import butler_opened, criteria, memory, projects, rework
 from covey.core import project_checklist as checklist
+from covey.core.attachments import parse_attachment_block, split_feishu_tail
 from covey.core.jobs import find_job_record, upsert_job_record
 from covey.core.text import cut
 from covey.core.topics import topic_label
@@ -36,7 +37,6 @@ SECONDS = 60  # The model's time a turn, on a line of its own: what the memory l
 _line = memory_learn.Line("correction")
 SAID, QUOTED, REPLY = 1500, 300, 300
 ENTRIES = 30  # The latest entries of the log, so one place keeps one name.
-ATTACHED = "收到的附件"  # What the Bridge starts the list of a message's files with, after the owner's words.
 RECEIPT = "correction"
 SYSTEM = "\n".join((
     "你看用户发给助理的一条消息，判断他是不是在指出已经做出来的东西坏了、不好用，或助理没按说定的办。",
@@ -83,14 +83,14 @@ def mark(state_dir, record, state, **more) -> None:
 
 
 def split(record) -> tuple[str, str]:
-    """(the owner's own words, what he quoted) of the turn: the lines he quoted and the list of his files are not his words;
-    a message with files says so in ATTACHED's place."""
-    words, quoted = [], []
-    text, files, _ = str(memory_turn.owner_words(record)).partition(ATTACHED)
-    for line in text.splitlines():
-        (quoted if line.lstrip().startswith(">") else words).append(line)
-    said = "\n".join(words).strip()
-    return (said + (" [附图]" if files else "") if said else ""), "\n".join(line.lstrip("> ") for line in quoted).strip()
+    """(the owner's own words, what he quoted) of the turn. His words are ``owner_words`` alone, without the lines he quoted (a
+    message of the page has them among his words). What he quoted and that he attached something are read of the turn's text
+    (``user_text``: the page lists the files in it, Feishu says them in its last line); the latter is said after his words."""
+    text = str(record.get("user_text") or "")
+    said = "\n".join(line for line in memory_turn.owner_words(record).splitlines() if not line.lstrip().startswith(">")).strip()
+    quoted = "\n".join(line.lstrip("> ") for line in text.splitlines() if line.lstrip().startswith(">")).strip()
+    files = parse_attachment_block(text) or split_feishu_tail(text, str(record.get("prompt_text") or ""))[1].startswith("附件：")
+    return (said + (" [附图]" if files else "") if said else ""), quoted
 
 
 def payload(record, rows) -> dict:
