@@ -41,7 +41,7 @@ from covey.app.channels.plain_presenter import (
     private_owner_chat,
     resolve_plain_channel,
 )
-from covey.app.panels import bg_commands, revisits
+from covey.app.panels import bg_commands, revisits, schedules
 from covey.app.turns import auto_retry, reply_polish, saved_send
 from covey.app.butler import butler_reply
 from covey.app.project import project_loop
@@ -185,11 +185,18 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         final_card = cards.render_stream_final(job, self.card_text(display_text), status=turn.status)
         standalone_verified = turn.verified_delivery is not None
         standalone_question = turn.status == "waiting_user" and job.paused_question_delivery is not None
-        self.in_place = standalone_verified and butler_reply.answers_in_place(self, final_card, display_text)
-        if standalone_verified and not self.in_place:
+        schedule_quiet = standalone_verified and schedules.silent(self)
+        self.in_place = (
+            not schedule_quiet
+            and standalone_verified
+            and butler_reply.answers_in_place(self, final_card, display_text)
+        )
+        if not schedule_quiet and standalone_verified and not self.in_place:
             # A quiet butler turn with no card that only handed work on: its Get reaction says it (D1).
             self.in_place = butler_reply.handed_quietly(self)
-        self.quiet_revisit = standalone_verified and not self.in_place and (revisits.silent(self) or bg_commands.silent(self))
+        self.quiet_revisit = standalone_verified and not self.in_place and (
+            schedule_quiet or revisits.silent(self) or bg_commands.silent(self)
+        )
         self.quiet_skip = bool(getattr(turn, "quiet_skip", False))
         # A lead's wake-up the owner was not in (W1-A C4): its reply is held back, its report notes go (report_out below).
         self.lead_quiet = (not self.quiet_revisit and not self.quiet_skip and standalone_verified
@@ -341,7 +348,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             delivery_text = display_text
         skip_polish = (not turn_source.behavior(job).own_delivery
                        or (turn.verified_delivery is not None
-                           and (revisits.silent(self) or bg_commands.silent(self) or project_loop.silent(self))))
+                           and (revisits.silent(self) or bg_commands.silent(self)
+                                or schedules.silent(self) or project_loop.silent(self))))
         polished = reply_polish.maybe_polish_delivery(self, display_text, silent=skip_polish)
         if polished.applied:
             self.polished_text = polished.text

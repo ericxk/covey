@@ -43,9 +43,10 @@ from covey.app.panels.revisits import check_env, ordinary
 from covey.core import butler, turn_source
 from covey.core import revisit_checks as checks
 from covey.core import schedules as records
+from covey.core.checkpoint import read_checkpoint
 from covey.core.process import stop_group
 from covey.core.history_storage import append_history
-from covey.core.jobs import find_job_record, select_job_records
+from covey.core.jobs import find_job_record, job_field, select_job_records
 from covey.core.loops import every
 from covey.core.statuses import NOT_ENDED
 from covey.core.store import one_scan
@@ -64,10 +65,15 @@ SHOWN_CHARS = 120
 # What the turn reads: its words (the schedule's prompt, with the background the owner wrote in), how it started, and that
 # the butler routes it as it routes the owner's messages.
 WAKE = ("[Bridge 周期任务] 到了用户设的周期任务「{title}」（{rule}）的时间。这一轮是 Bridge 按时发起的，不是用户刚说的话，"
-        "用户这会儿不一定在看。{late}\n要做的事（用户设这个周期任务时写下的，背景都在里面；之前的对话可能看不到）：\n{prompt}\n"
+        "用户这会儿不一定在看。{late}\n{quiet}要做的事（用户设这个周期任务时写下的，背景都在里面；之前的对话可能看不到）：\n{prompt}\n"
         "{pinned}交给谁照管家规则自己判断，和用户发来的消息一样：几秒能答完的自己答；要动手做的开新话题（topic_start）；"
         "和已有话题是同一件事的交给它（topic_send）；属于某个专项的交给它的负责人（project_send）。"
         "回复里用一句话说这次怎么处理的。")
+QUIET_WAKE_NOTE = (
+    "这一条开启了静默模式：未向飞书私聊发送提醒，本轮结束时默认静默完成（记录照常留在历史与网页工作台，不刷飞书通知）。"
+    "只有确实有异常、重要结论或必须让用户看到的结果时，才在本任务检查点文件显式写入 {\"notify_user\": true} 触发飞书通知；"
+    "若需要用户拍板，照常写入 questions 与 requires_user: true 出问题卡。常规无事可报时不要写 notify_user，简短收尾即可。\n"
+)
 PINNED = "设这个周期任务时指定过交给 {label}：它还在、也还是这件事，就交给它（topic_send）。\n"
 LATE_NOTE = "本该 {at} 跑，Covey 那时停着，这是补的一次{missed}。"
 MISSED_NOTE = "；之前还错过 {n} 次，没有补"
@@ -76,7 +82,7 @@ BUTLER_OFF = "管家没开，或它的 Harness 用不了"
 SHOWN_CHECK = "⚡ 周期任务「{title}」条件满足了（{rule}）：{prompt}"
 WAKE_CHECK = ("[Bridge 周期任务] 用户设的周期任务「{title}」的条件满足了：{rule}，检查命令 {command}，这次的结果：{said}。"
               "这一轮是 Bridge 按条件发起的，不是用户刚说的话，用户这会儿不一定在看。{pending}\n"
-              "要做的事（用户设这个周期任务时写下的，背景都在里面；之前的对话可能看不到）：\n{prompt}\n"
+              "{quiet}要做的事（用户设这个周期任务时写下的，背景都在里面；之前的对话可能看不到）：\n{prompt}\n"
               "{pinned}交给谁照管家规则自己判断，和用户发来的消息一样：几秒能答完的自己答；要动手做的开新话题（topic_start）；"
               "和已有话题是同一件事的交给它（topic_send）；属于某个专项的交给它的负责人（project_send）。"
               "回复里用一句话说这次怎么处理的。")
@@ -193,6 +199,27 @@ def pinned(state, record) -> str:
     return (label + (f"「{title}」" if title else "")).strip()
 
 
+def silent(delivery) -> bool:
+    """Whether a quiet schedule turn's reply is held back from Feishu: a turn started by a ``quiet=True`` schedule
+    (or its automatic retry), finished ``done`` with a completed verified reply, whose checkpoint did not explicitly
+    set ``"notify_user": true``. Never raises."""
+    job, turn = delivery.job, delivery.turn
+    try:
+        if not records.enabled():
+            return False
+        if (turn.status != "done" or getattr(turn, "verified_delivery", None) is None
+                or getattr(turn.verified_outcome, "status", "") != "completed"):
+            return False
+        state = Path(delivery.ctx.state_dir)
+        if not records.is_quiet_job(state, job):
+            return False
+        checkpoint = read_checkpoint(Path(job.checkpoint_path)) if getattr(job, "checkpoint_path", "") else {}
+        return not records.notify_user(checkpoint)
+    except Exception as exc:  # noqa: BLE001 - the reply goes out as any turn's does
+        delivery.runtime.log(f"quiet schedule reply not held back job=#{job_field(job, 'job_id')}: {type(exc).__name__}")
+        return False
+
+
 def item(state, record, now, runs_limit=RUNS_SHOWN) -> dict:
     """One schedule as the page reads it (docs/web.md 周期任务, data contract v48). ``target`` is the butler's always: a
     page before T991's second round draws it."""
@@ -200,6 +227,7 @@ def item(state, record, now, runs_limit=RUNS_SHOWN) -> dict:
     return {"id": record["id"], "title": str(record.get("title") or ""), "prompt": str(record.get("prompt") or ""),
             "target": {"key": records.BUTLER, "label": BUTLER_LABEL, "gone": False}, "rule": rule,
             "rule_text": records.text(rule), "enabled": bool(record.get("enabled")),
+            "quiet": bool(record.get("quiet")),
             "paused_why": str(record.get("paused_why") or ""),
             "next_at": record.get("next_at") if record.get("enabled") else None,
             "running": bool(unfinished(state, record, now)), "created_at": record.get("created_at"),
@@ -241,7 +269,7 @@ def save(state, chat, payload, *, by, now=None) -> str:
     if not butler.enabled():
         raise ValueError("管家未开启，无法使用周期任务")
     now = time.time() if now is None else now
-    known = {"id", "title", "prompt", "target", "rule", "enabled", "check"}
+    known = {"id", "title", "prompt", "target", "rule", "enabled", "check", "quiet"}
     if not isinstance(payload, dict) or set(payload) - known:
         raise ValueError("包含不支持的字段")
     fields = {}
@@ -266,6 +294,10 @@ def save(state, chat, payload, *, by, now=None) -> str:
         if not isinstance(payload.get("enabled"), bool):
             raise ValueError("启用状态无效")
         fields["enabled"] = payload["enabled"]
+    if "quiet" in payload:
+        if not isinstance(payload.get("quiet"), bool):
+            raise ValueError("静默模式无效")
+        fields["quiet"] = payload["quiet"]
     schedule_id = payload.get("id")
     before = records.read(state, schedule_id) if schedule_id not in (None, "") else {}
     check = check_for(payload, fields.get("rule") or before.get("rule") or {}, before)
@@ -277,7 +309,7 @@ def save(state, chat, payload, *, by, now=None) -> str:
         if len(records.records(state, chat)) >= records.COUNT:
             raise ValueError(f"最多 {records.COUNT} 条周期任务，请先删除不需要的")
         new = records.made(chat, fields["title"], fields["prompt"], fields["rule"], by=by, now=now,
-                           enabled_=fields.get("enabled", True), check=check)
+                           enabled_=fields.get("enabled", True), check=check, quiet=fields.get("quiet", False))
         written = records.change(state, new["id"], lambda data: data or new)
         if written is not new:
             raise ValueError("创建失败，请重试")  # The id was taken (one in four billion): nothing of the other is changed.
@@ -322,6 +354,8 @@ def save(state, chat, payload, *, by, now=None) -> str:
             "，现在先查一次，记下眼下的结果" if fresh else "")
     if set(fields) == {"enabled"}:
         return f"已启用，下一次 {word_at(data['next_at'], now)}" if data["enabled"] else "已停用"
+    if set(fields) == {"quiet"}:
+        return "已开启静默模式" if data.get("quiet") else "已关闭静默模式"
     return f"已保存：{records.text(data['rule'])}" + (f"，下一次 {word_at(data['next_at'], now)}" if data["enabled"] else "，停着")
 
 
@@ -570,16 +604,17 @@ class Schedules:
         rule = records.text(record["rule"])
         note = LATE_NOTE.format(at=word_at(due, now), missed=MISSED_NOTE.format(n=missed) if missed else "") if late else ""
         hint = pinned(state, record)
+        quiet_note = QUIET_WAKE_NOTE if record.get("quiet") else ""
         if event:
             pending = PENDING_NOTE.format(at=word_at(float(event["pending"]), now)) if event.get("pending") else ""
             text = WAKE_CHECK.format(title=record.get("title") or "", rule=rule, command=event.get("command") or "",
-                                     said=event.get("said") or "（没有输出）", pending=pending,
+                                     said=event.get("said") or "（没有输出）", pending=pending, quiet=quiet_note,
                                      prompt=record.get("prompt") or "", pinned=PINNED.format(label=hint) if hint else "")
             shown = SHOWN_CHECK.format(title=record.get("title") or "", rule=rule,
                                        prompt=cut(record.get("prompt") or "", SHOWN_CHARS))
         else:
-            text = WAKE.format(title=record.get("title") or "", rule=rule, late=note, prompt=record.get("prompt") or "",
-                               pinned=PINNED.format(label=hint) if hint else "")
+            text = WAKE.format(title=record.get("title") or "", rule=rule, late=note, quiet=quiet_note,
+                               prompt=record.get("prompt") or "", pinned=PINNED.format(label=hint) if hint else "")
             shown = SHOWN.format(title=record.get("title") or "", rule=rule, prompt=cut(record.get("prompt") or "", SHOWN_CHARS))
         source = turn_source.make(turn_source.SCHEDULE,
                                   asserted_by=turn_source.PARTY_BUTLER if record.get("created_by") == "butler"
@@ -618,10 +653,13 @@ class Schedules:
         app = self.butler.app_for(base, event, True)
         if app is None:
             return "", BUTLER_OFF
-        message = self.messenger.send_text(base.profile, chat, shown, self.voice.safe_key(f"schedule-{record['id']}-{int(due)}"))
-        if not message:
-            failure = last_failure()
-            return "", "提醒消息" + ("可能已发出但没确认，没有再发" if failure is None or failure.ambiguous else "没发出去")
+        if record.get("quiet"):
+            message = records.quiet_message_id(record["id"], due)
+        else:
+            message = self.messenger.send_text(base.profile, chat, shown, self.voice.safe_key(f"schedule-{record['id']}-{int(due)}"))
+            if not message:
+                failure = last_failure()
+                return "", "提醒消息" + ("可能已发出但没确认，没有再发" if failure is None or failure.ambiguous else "没发出去")
         app = self.topics.apps.get(self.butler.keep_topic(base, app, chat)) or app
         topic = butler.butler_topic_id(chat)
         remember_topic_message(state, topic, chat, message)
@@ -666,7 +704,8 @@ def schedules_list(env, request):
                 last = check.get("last") or {}
                 when = ("还没查过" if not last else f"最近一次 {word_at(last['at'], now)}："
                         + {checks.MET: "满足了", checks.ERROR: "出错"}.get(last.get("found"), "还没满足") + f"（{cut(last.get('said'), 60)}）")
-            lines.append(f"{record['id']} · {shown['title']} · {shown['rule_text']} · {when}{said}"
+            quiet_tag = " · 静默" if shown.get("quiet") else ""
+            lines.append(f"{record['id']} · {shown['title']} · {shown['rule_text']}{quiet_tag} · {when}{said}"
                          + (f"\n  检查命令：{check['run_text']}（{'结果变了' if check.get('when') == checks.CHANGED else '退出码 0'}算满足）"
                             if check else "")
                          + (f"\n  原来指定过交给 {hint}" if hint else "") + f"\n  要做的事：{cut(shown['prompt'], 160)}")
@@ -701,6 +740,8 @@ def schedule_set(env, request):
             payload["check"] = {"run": args["run"], "when": args.get("when") or checks.OK, "cwd": arg_text(args.get("cwd"))}
         if isinstance(args.get("enabled"), bool):
             payload["enabled"] = args["enabled"]
+        if "quiet" in args and args.get("quiet") is not None:
+            payload["quiet"] = args["quiet"]
         said = save(state, chat, payload, by="butler")
     except ValueError as exc:
         return reply(False, str(exc))

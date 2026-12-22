@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from covey.core import agent_command, butler, desk_state, projects, topics, turn_source, web_sync
+from covey.core import agent_command, butler, desk_state, projects, schedules, topics, turn_source, web_sync
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.jobs import job_field
 from covey.core.butler import Traits
@@ -193,6 +193,7 @@ def quiet(state_dir, job) -> bool:
             row.task_card == NONE
             or is_owner_direct_message_id(msg)
             or msg.startswith((CONTINUATION, projects.WAKE_PREFIX, web_sync.PREFIX))
+            or schedules.is_quiet_job(state_dir, job)
         )
     except Exception:  # noqa: BLE001 - as before: the card at once
         return False
@@ -200,10 +201,10 @@ def quiet(state_dir, job) -> bool:
 
 def cardless(state_dir, job) -> bool:
     """Whether ``job`` (a job, or its record) never shows a task card (``Row.task_card`` NONE: a project's lead in the
-    话题区 layout), whatever its record says it had (a card an older release sent). Never raises: False when it
-    cannot be told."""
+    话题区 layout, or a quiet schedule's butler turn), whatever its record says it had (a card an older release sent).
+    Never raises: False when it cannot be told."""
     try:
-        return plan(state_dir, job).row.task_card == NONE
+        return plan(state_dir, job).row.task_card == NONE or schedules.is_quiet_job(state_dir, job)
     except Exception:  # noqa: BLE001 - as before: its card
         return False
 

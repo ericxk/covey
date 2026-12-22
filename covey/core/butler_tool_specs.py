@@ -123,6 +123,7 @@ SCHEDULE_TOOLS = (
          "when": {"type": "string", "enum": ["ok", "changed"], "description": "changed 是结果变了就触发"},
          "cwd": {"type": "string", "description": "绝对路径，默认主目录"},
          "enabled": {"type": "boolean"},
+         "quiet": {"type": "boolean", "description": "静默触发，仅异常或显式提醒时通知"},
          "remove": {"type": "boolean"}}}},
 )
 

@@ -36,7 +36,7 @@
     .mq-receipt-undo, .mq-menu-hint, .mq-sreset, .mq-strip-jump, .mq-fold-btn,
     .mq-full-chips, .mq-g-off, .mq-refresh-btn, .mq-link,
     .sw-rec-pill, .sw-gopt-name, .sw-tier-name,
-    .pa-live-pill, .t-chip-tag
+    .pa-live-pill, .t-chip-tag, .sc-quiet-badge
   ) {
     white-space: nowrap;
     flex-shrink: 0;

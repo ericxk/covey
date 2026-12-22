@@ -406,6 +406,24 @@ class PageTest(WebCase):
         with mock.patch.object(butler, "enabled", return_value=False):
             self.assertNotIn("schedule_save", page_ops())  # Each turn is the butler's to route.
 
+    def test_quiet_schedule_round_trips_through_web_op_and_push(self):
+        state, _ = self.save({
+            "title": "网页静默巡检",
+            "prompt": "巡检服务状态",
+            "rule": {"every": "day", "at": "04:00"},
+            "quiet": True,
+        }, "oq1")
+        self.assertEqual(state, "done")
+        self.assertEqual(self.sync.push_schedules(WEB_CHAT), 1)
+        items = self.pushed()[-1]["data"]["items"]
+        item = next(each for each in items if each["title"] == "网页静默巡检")
+        self.assertIs(item["quiet"], True)
+        state2, _ = self.save({"id": item["id"], "quiet": False}, "oq2")
+        self.assertEqual(state2, "done")
+        self.assertEqual(self.sync.push_schedules(WEB_CHAT), 1)
+        item2 = next(each for each in self.pushed()[-1]["data"]["items"] if each["id"] == item["id"])
+        self.assertIs(item2["quiet"], False)
+
 
 class BridgeTest(ButlerUnifiedCase):
     """The Bridge as it runs: its ``schedules`` part sends the line and queues the butler's turn on it."""
@@ -426,6 +444,278 @@ class BridgeTest(ButlerUnifiedCase):
         self.assertIsNotNone(turn)
         self.assertEqual((turn.topic_id, turn_source.kind(turn)), (butler.butler_topic_id(MAIN_CHAT), turn_source.SCHEDULE))
         self.assertEqual(records.read(state, record["id"])["runs"][0]["message"], "om_line")
+
+
+class QuietScheduleTest(Case):
+    """Quiet mode (``quiet=True``): no Feishu trigger line/card and silent completion unless checkpoint marks
+    ``notify_user=True``, or the turn fails or waits on a question card."""
+
+    def _make_delivery(self, job, turn, *, send_text=None, relay=None, questions=None):
+        from support import make_context
+        from covey.app.turns.turn_delivery import TurnDelivery
+
+        cards = mock.Mock()
+        cards.render_stream_final = lambda j, text, **kwargs: "✅ " + text
+        cards.exceeds_stream_card_limit = lambda text: False
+        cards.body_cut.return_value = False
+        cards.streaming = True
+        send_text = send_text if send_text is not None else mock.Mock(return_value="om_sent")
+        relay = relay if relay is not None else mock.Mock()
+        questions = questions if questions is not None else mock.Mock()
+        questions.deliver_checkpoint_questions.return_value = True
+        ctx = make_context(
+            self.state,
+            profile="prof",
+            state_dir=self.state,
+            topic_id=job.topic_id,
+            reply_to_message_id=job.message_id,
+            history_path=self.state / "history.jsonl",
+        )
+        runtime = SimpleNamespace(
+            log=self.logs.append,
+            owner_open_id=OWNER,
+            access=SimpleNamespace(is_owner=lambda oid: oid == OWNER),
+        )
+        delivery = TurnDelivery(
+            job, ctx, turn, prefix="p", cards=cards, runtime=runtime,
+            artifacts=mock.Mock(), questions=questions, steering=mock.Mock(),
+            record_job_state=mock.Mock(), send_text=send_text, relay=relay,
+        )
+        return delivery, send_text, relay, questions
+
+    def _quiet_job(self, message_id, *, job_id=11, checkpoint_data=None, retry_of=""):
+        from support import make_job
+        from covey.core.state import write_json
+
+        cp_path = self.state / "checkpoints" / f"{message_id}-{job_id}.json"
+        cp_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(cp_path, checkpoint_data or {"phase": "完成巡检", "requires_user": False})
+        job = make_job(
+            job_id=job_id,
+            chat_id=CHAT,
+            topic_id=self.root,
+            message_id=message_id,
+            checkpoint_path=str(cp_path),
+        )
+        job.turn_source = turn_source.make(
+            turn_source.SCHEDULE,
+            asserted_by=turn_source.PARTY_OWNER,
+            origin={"chat": CHAT, "topic": self.root},
+        )
+        if retry_of:
+            job.retry_of = retry_of
+        return job
+
+    @staticmethod
+    def _turn(status="done", *, verified=True, outcome_status="completed", text="巡检一切正常。"):
+        return SimpleNamespace(
+            status=status,
+            status_message="" if status == "done" else "执行出错",
+            final_text=text,
+            verified_delivery=SimpleNamespace(text=text, fingerprint="fp1") if verified else None,
+            verified_outcome=SimpleNamespace(
+                status=outcome_status, notice=lambda: "", error_code="" if outcome_status == "completed" else "err"
+            ) if verified else None,
+            outcome=None if status == "done" else SimpleNamespace(error_code="root_failed", policy_event=None),
+            allow_resume=True,
+        )
+
+    def test_quiet_defaults_false_validates_type_and_round_trips_in_save_view_and_tools(self):
+        _, legacy = self.made()
+        self.assertFalse(legacy.get("quiet", False))
+        self.assertFalse(schedules.item(self.state, legacy, at("2026-11-29 12:00"))["quiet"])
+        # Legacy record on disk lacking the ``quiet`` key still defaults to False.
+        records.change(self.state, legacy["id"], lambda data: {k: v for k, v in data.items() if k != "quiet"})
+        self.assertFalse(schedules.item(self.state, self.record(legacy), at("2026-11-29 12:00"))["quiet"])
+
+        with self.assertRaisesRegex(ValueError, "静默"):
+            schedules.save(
+                self.state, CHAT,
+                {"title": "坏值", "prompt": "p", "rule": {"every": "day", "at": "09:00"}, "quiet": "yes"},
+                by="web",
+            )
+
+        said = schedules.save(
+            self.state, CHAT,
+            {"title": "夜间巡检", "prompt": "巡检 GPU 集群", "rule": {"every": "day", "at": "03:00"}, "quiet": True},
+            by="web", now=at("2026-11-29 12:00"),
+        )
+        self.assertIn("已创建", said)
+        quiet_rec = next(r for r in records.records(self.state, CHAT) if r["title"] == "夜间巡检")
+        self.assertTrue(quiet_rec["quiet"])
+        self.assertTrue(schedules.item(self.state, quiet_rec, at("2026-11-29 12:00"))["quiet"])
+
+        env = SimpleNamespace(state_dir=self.state, chat=lambda: CHAT)
+        listed = schedules.TOOLS["schedules_list"](env, SimpleNamespace(args={}))["text"]
+        self.assertIn("静默", listed)
+        toggled = schedules.TOOLS["schedule_set"](env, SimpleNamespace(args={"id": quiet_rec["id"], "quiet": False}))
+        self.assertTrue(toggled["ok"], toggled)
+        self.assertFalse(records.read(self.state, quiet_rec["id"])["quiet"])
+        bad_tool = schedules.TOOLS["schedule_set"](env, SimpleNamespace(args={"id": quiet_rec["id"], "quiet": "yes"}))
+        self.assertFalse(bad_tool["ok"])
+
+    def test_quiet_schedule_fires_without_feishu_reminder_and_is_cardless(self):
+        from covey.core import placement
+
+        schedules.save(
+            self.state, CHAT,
+            {"title": "静默巡检", "prompt": "检查队列堆积", "rule": {"every": "day", "at": "09:00"}, "quiet": True},
+            by="web", now=at("2026-11-29 08:00"),
+        )
+        [record] = records.records(self.state, CHAT)
+        self.tick("2026-11-29 09:00")
+        # Quiet trigger must NOT send any Feishu top-level reminder line.
+        self.send_text.assert_not_called()
+        [(topic, shown, chat, message, kwargs)] = self.enqueued
+        self.assertEqual((topic, chat), (self.root, CHAT))
+        self.assertTrue(records.is_quiet_message(message), message)
+        self.assertIn("静默", kwargs["prompt_content"])
+        self.assertIn("notify_user", kwargs["prompt_content"])
+        self.assertIn("静默巡检", shown)
+        saved = self.record(record)
+        self.assertEqual((saved["current"]["message"], saved["runs"][0]["state"]), (message, records.FIRED))
+        # Placement treats quiet schedule turns as quiet + cardless (never pops initial or >90s process card) and unmarked.
+        job_stub = {"topic_id": self.root, "chat_id": CHAT, "message_id": message, "turn_source": kwargs["source"]}
+        self.assertTrue(placement.quiet(self.state, job_stub))
+        self.assertTrue(placement.cardless(self.state, job_stub))
+        self.assertFalse(placement.marked(self.state, job_stub))
+
+    def test_quiet_delivery_silent_unless_notify_user_or_failure_or_question(self):
+        from covey.app.turns import question_bounce
+        from covey.core import checkpoint_write
+        from covey.core.jobs import job_key
+        from support.records import write_job
+
+        msg = records.quiet_message_id("abcd1234", at("2026-11-29 09:00"))
+        # 1) Normal completion without notify_user -> silent (no Feishu send, no relay, history written).
+        job_silent = self._quiet_job(msg, job_id=11, checkpoint_data={"phase": "完成", "requires_user": False})
+        delivery, send_text, relay, _ = self._make_delivery(job_silent, self._turn("done"))
+        with mock.patch.object(type(delivery), "texts", return_value=("巡检正常。", "巡检正常。", False)), \
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
+            delivery.deliver(None)
+        self.assertTrue(delivery.silent and delivery.quiet_revisit)
+        send_text.assert_not_called()
+        relay.assert_not_called()
+        self.assertIn("巡检正常。", (self.state / "history.jsonl").read_text(encoding="utf-8"))
+        self.assertTrue(question_bounce.silent_wake(
+            SimpleNamespace(state_dir=self.state), job_silent, {"phase": "完成"}, is_lead=False
+        ))
+
+        # 2) Explicit notify_user=True in checkpoint -> delivers to Feishu normally.
+        job_notify = self._quiet_job(
+            msg, job_id=12, checkpoint_data={"phase": "发现异常", "notify_user": True, "requires_user": False}
+        )
+        delivery2, send_text2, _, _ = self._make_delivery(job_notify, self._turn("done", text="发现 2 个失败节点"))
+        with mock.patch.object(type(delivery2), "texts", return_value=("发现 2 个失败节点", "发现 2 个失败节点", False)), \
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
+            delivery2.deliver(None)
+        self.assertFalse(delivery2.silent)
+        self.assertFalse(delivery2.quiet_revisit)
+        send_text2.assert_called()
+        self.assertEqual(send_text2.call_args.args[0].reply_to_message_id, "")
+        self.assertFalse(question_bounce.silent_wake(
+            SimpleNamespace(state_dir=self.state), job_notify, {"notify_user": True}, is_lead=False
+        ))
+
+        # 3) Failure (status="failed", no verified reply) -> NOT silent, sends top-level failure notice.
+        job_fail = self._quiet_job(msg, job_id=13, checkpoint_data={"phase": "出错", "requires_user": False})
+        delivery3, send_text3, _, _ = self._make_delivery(
+            job_fail, self._turn("failed", verified=False, text="连接超时")
+        )
+        with mock.patch.object(type(delivery3), "texts", return_value=("连接超时", "连接超时", False)), \
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
+            delivery3.deliver(None)
+        self.assertFalse(delivery3.silent)
+        send_text3.assert_called()
+
+        # 4) Waiting on question card (status="waiting_user") -> NOT silent, delivers question card.
+        job_ask = self._quiet_job(
+            msg, job_id=14,
+            checkpoint_data={"phase": "待拍板", "requires_user": True, "question": "是否重启？"},
+        )
+        job_ask.checkpoint_question_deferred = True
+        job_ask.paused_question_delivery = None
+        delivery4, send_text4, _, questions4 = self._make_delivery(
+            job_ask, self._turn("waiting_user", text="需要确认是否重启")
+        )
+        with mock.patch.object(type(delivery4), "texts", return_value=("需要确认是否重启", "需要确认是否重启", False)), \
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
+            delivery4.deliver(None)
+        self.assertFalse(delivery4.silent)
+        questions4.deliver_checkpoint_questions.assert_called_once()
+        send_text4.assert_called()
+
+        # 5) Auto-retry lineage: retry job pointing to quiet schedule job stays silent without notify_user.
+        orig_key = job_key(msg, 15)
+        write_job(self.state, orig_key, message_id=msg, job_id=15, topic_id=self.root, chat_id=CHAT,
+                  status="failed", turn_source=job_silent.turn_source)
+        retry_job = self._quiet_job("auto-retry-15-1", job_id=16, retry_of=orig_key,
+                                    checkpoint_data={"phase": "重试完成", "requires_user": False})
+        self.assertTrue(records.is_quiet_job(self.state, retry_job))
+        self.assertTrue(schedules.silent(SimpleNamespace(
+            job=retry_job, turn=self._turn("done"), ctx=SimpleNamespace(state_dir=self.state), runtime=mock.Mock()
+        )))
+
+        # 6) checkpoint_write accepts bool notify_user and rejects non-bool.
+        ok_res = checkpoint_write.merged({}, {"notify_user": True}, "2026-12-23T06:00:00Z")
+        self.assertEqual((ok_res.errors, ok_res.notes, ok_res.data["notify_user"]), ((), (), True))
+        bad_res = checkpoint_write.merged({}, {"notify_user": "yes"}, "2026-12-23T06:00:00Z")
+        self.assertTrue(bad_res.errors)
+
+
+class QuietStorageModeTest(unittest.TestCase):
+    """Quiet schedules and checkpoint ``notify_user`` work identically in file mode and SQLite DB mode."""
+
+    def test_quiet_schedule_and_checkpoint_round_trip_in_file_and_db_modes(self):
+        from support import make_job
+        from support.records import write_job
+        from support.state_db import db_home, file_home
+        from covey.core import checkpoint_write, placement
+        from covey.core.jobs import checkpoint_file, job_key
+
+        for mode_name, factory in (("file", file_home), ("db", db_home)):
+            with self.subTest(mode=mode_name):
+                home = factory(self)
+                state = home.state
+                with mock.patch.dict(os.environ, {records.SWITCH: "1"}), \
+                        mock.patch.object(butler, "enabled", return_value=True):
+                    schedules.save(
+                        state, CHAT,
+                        {"title": "双模式静默", "prompt": "巡检", "rule": {"every": "day", "at": "09:00"}, "quiet": True},
+                        by="web", now=at("2026-11-29 08:00"),
+                    )
+                    [rec] = records.records(state, CHAT)
+                    self.assertTrue(rec["quiet"])
+                    self.assertTrue(schedules.item(state, rec, at("2026-11-29 08:05"))["quiet"])
+                    schedules.save(state, CHAT, {"id": rec["id"], "quiet": False}, by="web", now=at("2026-11-29 08:10"))
+                    self.assertFalse(records.read(state, rec["id"])["quiet"])
+
+                    root = butler.butler_topic_id(CHAT)
+                    msg = records.quiet_message_id(rec["id"], at("2026-11-29 09:00"))
+                    source = turn_source.make(
+                        turn_source.SCHEDULE, asserted_by=turn_source.PARTY_OWNER, origin={"chat": CHAT, "topic": root}
+                    )
+                    orig_key = job_key(msg, 21)
+                    write_job(state, orig_key, message_id=msg, job_id=21, topic_id=root, chat_id=CHAT,
+                              status="failed", turn_source=source)
+                    cp_path = checkpoint_file(state, job_key("auto-retry-21-1", 22))
+                    checkpoint_write.write(cp_path, {"phase": "正常", "requires_user": False})
+                    retry_job = make_job(job_id=22, chat_id=CHAT, topic_id=root, message_id="auto-retry-21-1",
+                                         checkpoint_path=str(cp_path))
+                    retry_job.retry_of = orig_key
+                    retry_job.turn_source = source
+                    self.assertTrue(placement.quiet(state, retry_job))
+                    self.assertTrue(placement.cardless(state, retry_job))
+                    done_turn = SimpleNamespace(
+                        status="done",
+                        verified_delivery=SimpleNamespace(text="正常", fingerprint="f"),
+                        verified_outcome=SimpleNamespace(status="completed"),
+                    )
+                    delivery = SimpleNamespace(job=retry_job, turn=done_turn, ctx=SimpleNamespace(state_dir=state),
+                                               runtime=mock.Mock())
+                    self.assertTrue(schedules.silent(delivery))
+                    checkpoint_write.write(cp_path, {"phase": "异常", "notify_user": True, "requires_user": False})
+                    self.assertFalse(schedules.silent(delivery))
 
 
 if __name__ == "__main__":

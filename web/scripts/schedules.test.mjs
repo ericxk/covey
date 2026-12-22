@@ -103,7 +103,7 @@ test('表单：新建从工作日 09:00 起、不问交给谁（到点管家判�
   assert.deepEqual(P.draftRule({ ...hours, every: 'week' }).days, [1, 5]);
   // 改一条：从它现在的样子起
   const item = { id: 'ab12cd34', title: '周报', prompt: '写周报', target: { key: TOPIC, label: 'T12 看 CI' }, rule: rule({ every: 'week', days: [5], at: '17:00' }), rule_text: '每周五 17:00', enabled: true, paused_why: '', next_at: null, running: false, created_at: 1, updated_at: 1, created_by: 'web', runs: [] };
-  assert.deepEqual(P.draftOf(item), { title: '周报', prompt: '写周报', every: 'week', at: '17:00', days: [5], hours: 2, enabled: true, minutes: 5, run: '', when: 'ok' });
+  assert.deepEqual(P.draftOf(item), { title: '周报', prompt: '写周报', every: 'week', at: '17:00', days: [5], hours: 2, enabled: true, quiet: false, minutes: 5, run: '', when: 'ok' });
   assert.equal('target' in P.savePayload(P.draftOf(item), item.id), false); // 旧数据的 target 不再发回去
 });
 
@@ -305,4 +305,40 @@ test('v63 服务端：推来的检查命令理成页面的形状，发件 schedu
   for (const check of [{}, { run: '' }, { run: 'x'.repeat(1001) }, { run: [] }, { run: [1] }, { run: 'x', when: 'exit' }, { run: 'x', cwd: 'rel' }]) {
     assert.ok('error' in S.scheduleSaveShape({ ...base, check }, '', ''), JSON.stringify(check));
   }
+});
+
+test('静默开关：服务端白名单接受 quiet 布尔值并向后兼容缺省关闭，前端草稿/发件与界面同步支持', () => {
+  const base = { title: '夜间巡检', prompt: '巡检集群', rule: { every: 'day', at: '03:00' } };
+  // 服务端 scheduleSaveShape：新建/修改接受 quiet 布尔，单独改 quiet 放行，非布尔拒收
+  assert.equal(S.scheduleSaveShape({ ...base, quiet: true }, '', '').payload.quiet, true);
+  assert.equal(S.scheduleSaveShape({ ...base, quiet: false }, '', '').payload.quiet, false);
+  assert.deepEqual(S.scheduleSaveShape({ id: 'ab12cd34', quiet: true }, '', ''), { payload: { id: 'ab12cd34', quiet: true } });
+  assert.deepEqual(S.scheduleSaveShape({ id: 'ab12cd34', quiet: false }, '', ''), { payload: { id: 'ab12cd34', quiet: false } });
+  for (const bad of ['yes', 1, null]) {
+    assert.match(S.scheduleSaveShape({ ...base, quiet: bad }, '', '').error, /布尔/u, JSON.stringify(bad));
+  }
+  // 服务端 schedulesOf：有 quiet=true 保留，旧数据缺 quiet 默认 false
+  const shaped = S.schedulesOf({
+    on: true,
+    items: [
+      { id: 'ab12cd34', title: '静默条', prompt: 'p', rule: { every: 'day', at: '03:00' }, rule_text: '每天 03:00', enabled: true, quiet: true },
+      { id: 'ab12cd35', title: '旧条缺字段', prompt: 'p', rule: { every: 'day', at: '09:00' }, rule_text: '每天 09:00', enabled: true },
+    ],
+  });
+  assert.equal(shaped.items[0].quiet, true);
+  assert.equal(shaped.items[1].quiet, false);
+  // 前端 draftOf 与 savePayload：默认 false、编辑静默条目回显 true、关闭时显式发 quiet: false
+  assert.equal(P.draftOf(null).quiet, false);
+  const legacyItem = { id: 'ab12cd35', title: '旧条', prompt: 'p', rule: rule({ every: 'day' }), rule_text: '每天 09:00', enabled: true, paused_why: '', next_at: null, running: false, created_at: 1, updated_at: 1, created_by: 'web', runs: [] };
+  assert.equal(P.draftOf(legacyItem).quiet, false);
+  const quietItem = { ...legacyItem, id: 'ab12cd34', quiet: true };
+  assert.equal(P.draftOf(quietItem).quiet, true);
+  assert.equal(P.savePayload({ ...P.draftOf(null), title: 't', prompt: 'p', quiet: true }).quiet, true);
+  assert.equal('quiet' in P.savePayload({ ...P.draftOf(null), title: 't', prompt: 'p', quiet: false }), false);
+  assert.equal(P.savePayload({ ...P.draftOf(quietItem), quiet: false }, quietItem.id, true).quiet, false);
+  // 页面组件含开关与列表静默状态展示
+  const page = read('SchedulesPage.tsx');
+  assert.match(page, /data-testid="schedule-quiet-toggle"/u);
+  assert.match(page, /data-testid="schedule-quiet-badge"/u);
+  assert.match(page, /静默运行，仅异常或有结论时提醒/u);
 });

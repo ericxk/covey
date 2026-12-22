@@ -61,6 +61,7 @@ export interface Draft {
   days: number[];
   hours: number;
   enabled: boolean;
+  quiet: boolean;
   /** v63：条件满足时的检查间隔（分钟）、命令（一行）、怎么算满足 */
   minutes: number;
   run: string;
@@ -70,7 +71,7 @@ export interface Draft {
 /** 新建从这里起：工作日 09:00；改一条从它现在的样子起。交给谁不选：到点由管家判断（自己答、开话题、交给已有话题或专项负责人） */
 export function draftOf(item: ScheduleItem | null): Draft {
   const fresh = { minutes: CHECK_MINUTES.default, run: '', when: 'ok' as const };
-  if (!item) return { title: '', prompt: '', every: 'workday', at: '09:00', days: [1], hours: 2, enabled: true, ...fresh };
+  if (!item) return { title: '', prompt: '', every: 'workday', at: '09:00', days: [1], hours: 2, enabled: true, quiet: false, ...fresh };
   const r: ScheduleRule | null = item.rule;
   return {
     title: item.title,
@@ -80,6 +81,7 @@ export function draftOf(item: ScheduleItem | null): Draft {
     days: r?.every === 'week' && r.days.length ? r.days : [1],
     hours: r?.every === 'hours' && r.hours ? r.hours : 2,
     enabled: item.enabled,
+    quiet: item.quiet === true,
     minutes: r?.every === 'check' && r.minutes ? r.minutes : fresh.minutes,
     run: item.check?.run_text ?? '',
     when: item.check?.when ?? 'ok',
@@ -110,8 +112,8 @@ export function draftProblem(d: Draft, lim: ScheduleLimits = SCHEDULE_LIMITS): s
   return '';
 }
 
-/** 发件 schedule_save 的 payload：新建带全部，改一条带 id 和表单上的几项（不带 enabled：开关单独点） */
-export function savePayload(d: Draft, id?: string): Record<string, unknown> {
+/** 发件 schedule_save 的 payload：新建带全部，改一条带 id 和表单上的几项（不带 enabled：开关单独点）；静默开关保持关闭时不发 quiet 以兼容旧 Bridge */
+export function savePayload(d: Draft, id?: string, wasQuiet = false): Record<string, unknown> {
   const rule: ScheduleRule | string = draftRule(d);
   return {
     ...(id ? { id } : {}),
@@ -119,6 +121,7 @@ export function savePayload(d: Draft, id?: string): Record<string, unknown> {
     prompt: d.prompt.trim(),
     rule: typeof rule === 'string' ? null : rule,
     ...(d.every === 'check' ? { check: { run: d.run.trim(), when: d.when } } : {}),
+    ...(d.quiet || wasQuiet ? { quiet: d.quiet } : {}),
   };
 }
 

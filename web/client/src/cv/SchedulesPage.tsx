@@ -60,7 +60,7 @@ const Editor: React.FC<{ data: SchedulesData; item: ScheduleItem | null; now: nu
   const save = async (): Promise<void> => {
     setTried(true);
     if (problem || op.busy) return;
-    const r: OpResult = await op.run({ op_id: newOpId(), kind: 'schedule_save', payload: savePayload(d, item?.id) });
+    const r: OpResult = await op.run({ op_id: newOpId(), kind: 'schedule_save', payload: savePayload(d, item?.id, item?.quiet === true) });
     if (r.phase === 'done') onDone(r.message);
   };
   const keys = (e: React.KeyboardEvent): void => {
@@ -150,6 +150,34 @@ const Editor: React.FC<{ data: SchedulesData; item: ScheduleItem | null; now: nu
           <p className="sc-hint">{PROMPT_HINT}</p>
         </div>
       </div>
+      <div className="sc-row top">
+        <span className="sc-lab">静默运行</span>
+        <div className="sc-grow">
+          <div className="sc-quiet-row" data-testid="schedule-quiet-row">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={d.quiet}
+              aria-label="静默运行，仅异常或有结论时提醒"
+              className={`sc-sw${d.quiet ? ' on' : ''}`}
+              disabled={op.busy}
+              data-testid="schedule-quiet-toggle"
+              onClick={() => set({ quiet: !d.quiet })}
+            >
+              <i />
+            </button>
+            <button
+              type="button"
+              className="sc-quiet-label"
+              disabled={op.busy}
+              onClick={() => set({ quiet: !d.quiet })}
+            >
+              静默运行，仅异常或有结论时提醒
+            </button>
+          </div>
+          <p className="sc-hint">开启后不发到点提醒与常规完成卡片，记录照常留在网页工作台；出错、出问题卡或检查点显式提醒时照常通知飞书。</p>
+        </div>
+      </div>
       <div className="mc-ed-foot">
         <span className="mc-why">{tried || d.title || d.prompt ? problem : ''}</span>
         <button type="button" className="mc-btn" onClick={onCancel} disabled={op.busy}>取消</button>
@@ -206,6 +234,15 @@ const Item: React.FC<{ item: ScheduleItem; now: number; butlerKey: string | null
         <div className="sc-main">
           <div className="sc-l1">
             <b className="sc-t" title={item.title}>{item.title}</b>
+            {item.quiet ? (
+              <span
+                className="sc-quiet-badge"
+                title="静默运行，仅异常、待答问题或检查点显式提醒时通知飞书"
+                data-testid="schedule-quiet-badge"
+              >
+                静默
+              </span>
+            ) : null}
             {item.running ? <span title="上一轮仍在运行，下次到点如未完成将跳过"><Pill tone="running" text="在做" /></span> : null}
           </div>
           <div className="sc-l2">

@@ -46,6 +46,9 @@ ID = re.compile(r"[0-9a-f]{8}")
 AT = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
 DAY_NAMES = "一二三四五六日"
 LOOK_DAYS = 8  # Days a search for the next or the last time looks through: every rule has one within a week.
+QUIET_PREFIX = "schedule-quiet-"  # Synthetic message id prefix for quiet schedule turns (no Feishu reminder sent).
+NOTIFY_FIELD = "notify_user"  # Explicit checkpoint boolean opting a quiet schedule turn into Feishu notification.
+QUIET_HOPS = 8  # Maximum retry_of hops traced when resolving whether a job came from a quiet schedule.
 
 
 def enabled() -> bool:
@@ -263,12 +266,63 @@ def check_of(raw, minutes) -> dict | str:
     return {**found, "runs": 0, "errors": 0, "met": None, "base": None, "last": {}, "pending": 0}
 
 
-def made(chat_id, title, prompt, rule, *, by, now, enabled_=True, check=None) -> dict:
+def quiet_message_id(schedule_id: str, occurrence: float) -> str:
+    """Synthetic message id for a ``quiet=True`` schedule turn that sends no Feishu trigger line."""
+    return f"{QUIET_PREFIX}{schedule_id}-{int(occurrence)}"
+
+
+def is_quiet_message(message) -> bool:
+    """Whether ``message`` is a synthetic message id emitted for a quiet schedule turn."""
+    return isinstance(message, str) and message.startswith(QUIET_PREFIX)
+
+
+def notify_user(checkpoint) -> bool:
+    """Whether a quiet schedule turn's checkpoint explicitly opted into Feishu notification (``"notify_user": true``)."""
+    return isinstance(checkpoint, dict) and checkpoint.get(NOTIFY_FIELD) is True
+
+
+def _quiet_source_matches(obj) -> bool:
+    from covey.core import turn_source
+
+    return turn_source.of(obj) is None or turn_source.kind(obj) == turn_source.SCHEDULE
+
+
+def is_quiet_job(state_dir, job) -> bool:
+    """Whether ``job`` (or an ancestor along its ``retry_of`` chain) originated from a ``quiet=True`` schedule turn."""
+    if job is None:
+        return False
+    from covey.core.jobs import find_job_record, job_field
+
+    for field in ("message_id", "reaction_message"):
+        if is_quiet_message(job_field(job, field)) and _quiet_source_matches(job):
+            return True
+    cursor = str(job_field(job, "retry_of") or "").strip()
+    if not cursor or not state_dir:
+        return False
+    state = Path(state_dir)
+    seen: set[str] = set()
+    for _ in range(QUIET_HOPS):
+        if not cursor or cursor in seen:
+            return False
+        seen.add(cursor)
+        if is_quiet_message(cursor):
+            return True
+        rec = find_job_record(state, cursor)
+        if not isinstance(rec, dict):
+            return False
+        for field in ("message_id", "reaction_message"):
+            if is_quiet_message(rec.get(field)) and _quiet_source_matches(rec):
+                return True
+        cursor = str(rec.get("retry_of") or "").strip()
+    return False
+
+
+def made(chat_id, title, prompt, rule, *, by, now, enabled_=True, check=None, quiet=False) -> dict:
     """A new schedule's record, its first time after ``now``; with ``check`` (``check_of``, a rule of CHECK) its first run
     at once, which takes what is there as seen."""
     first = (now if check else next_after(rule, now)) if enabled_ else None
     record = {"id": new_id(), "chat_id": chat_id, "title": title, "prompt": prompt, "rule": rule,
-              "enabled": bool(enabled_), "paused_why": "", "next_at": first,
+              "enabled": bool(enabled_), "quiet": bool(quiet), "paused_why": "", "next_at": first,
               "created_at": now, "created_by": by, "updated_at": now, "current": {}, "runs": []}
     if check:
         record["check"] = check

@@ -30,7 +30,7 @@ from pathlib import Path
 
 from covey.app.project import cross_turn, project_end, project_loop
 from covey.app.turns.leftovers import stop_task_leftovers
-from covey.core import devices, question_gate, state_router, turn_source
+from covey.core import devices, question_gate, schedules, state_router, turn_source
 from covey.core.checkpoint import needs_owner, normalize_questions, question_summary, read_checkpoint
 from covey.core.harness import CONSULT, TOOL_LIMIT, RunInputs, RunRequest, normalize_run_result
 from covey.core.jobs import find_job_record, upsert_job_record
@@ -146,6 +146,8 @@ def silent_wake(ctx, job, cp: dict, is_lead: bool) -> bool:
         if project_end.ended_lead(ctx.state_dir, job.topic_id or ctx.topic_id):
             return True
         return False
+    if schedules.is_quiet_job(ctx.state_dir, job) and not schedules.notify_user(cp):
+        return True
     return turn_source.kind(job) == turn_source.BRIDGE_WAKE and cp.get("unchanged") is True
 
 

@@ -175,6 +175,29 @@ class FireTest(CheckCase):
         self.at(0)
         self.assertEqual(self.read(record)["check"]["runs"], 0)
 
+    def test_quiet_check_schedule_fires_without_feishu_line_but_still_notifies_on_pause(self):
+        _, record = self.set(quiet=True)
+        self.at(0)
+        self.flag.write_text("x")
+        self.at(5)
+        self.send_text.assert_not_called()
+        [(topic, _, _, message, kwargs)] = self.enqueued
+        self.assertEqual(topic, self.root)
+        self.assertTrue(records.is_quiet_message(message), message)
+        self.assertIn("notify_user", kwargs["prompt_content"])
+        # When a quiet check schedule's command errors repeatedly and auto-pauses, the owner is still alerted.
+        schedules.save(
+            self.state, CHAT,
+            {"id": record["id"], "check": {"run": ["covey-no-such-command-quiet"], "when": "ok"}},
+            by="web", now=self.now + 10 * MINUTE,
+        )
+        upsert_job_record(self.state, message, status="done", topic_id=self.root, chat_id=CHAT, message_id=message)
+        for minutes in (10, 15, 20):
+            self.at(minutes)
+        self.assertFalse(self.read(record)["enabled"])
+        self.assertEqual(self.send_text.call_count, 1)
+        self.assertIn("已停用", self.send_text.call_args.args[2])
+
 
 class ToolTest(CheckCase):
     def test_the_butler_sets_one_and_lists_it(self):

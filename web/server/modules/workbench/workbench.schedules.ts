@@ -101,6 +101,7 @@ function itemOf(v: unknown, hoursMax: number): ScheduleItem | null {
     rule_text: cut(d.rule_text, 60) || (rule ? ruleText(rule) : ''),
     ...(check ? { check } : {}),
     enabled,
+    quiet: d.quiet === true,
     paused_why: cut(d.paused_why, 200),
     next_at: enabled && seconds(d.next_at) ? seconds(d.next_at) : null,
     running: d.running === true,
@@ -125,7 +126,7 @@ export function schedulesOf(v: unknown): SchedulesData | undefined {
   return { on: true, limits, items };
 }
 
-const SAVE_KEYS = ['id', 'title', 'prompt', 'target', 'rule', 'enabled', 'check'] as const;
+const SAVE_KEYS = ['id', 'title', 'prompt', 'target', 'rule', 'enabled', 'check', 'quiet'] as const;
 
 /**
  * v48：发件 schedule_save：不带 topic_key、project_key。没有 id 是新建，title、prompt、rule 都要有（enabled 默认开）；不问交给谁
@@ -173,6 +174,10 @@ export function scheduleSaveShape(
   if (has('enabled')) {
     if (typeof payload.enabled !== 'boolean') return { error: 'enabled 要是布尔' };
     out.enabled = payload.enabled;
+  }
+  if (has('quiet')) {
+    if (typeof payload.quiet !== 'boolean') return { error: 'quiet 要是布尔' };
+    out.quiet = payload.quiet;
   }
   if (has('check')) {
     // v63：条件满足时的检查命令：run 是一行命令（Covey 照 shell 的写法拆成参数，不经 shell 跑）或参数列表；能不能跑由 Covey 定

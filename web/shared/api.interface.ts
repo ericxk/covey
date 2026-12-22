@@ -4908,6 +4908,8 @@ export interface ScheduleItem {
   /** v63：条件满足时的检查命令（rule.every 是 check 才有） */
   check?: ScheduleCheck;
   enabled: boolean;
+  /** 静默运行：不发到点提醒与常规完成通知，仅异常、待答问题或检查点显式提醒时通知飞书（旧记录缺省视为 false） */
+  quiet?: boolean;
   /** 不是用户停的原因，用户停的是空串 */
   paused_why: string;
   /** 下一次（秒）；停着是 null */
