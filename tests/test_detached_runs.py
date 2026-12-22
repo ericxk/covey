@@ -380,6 +380,29 @@ class RunnerEnvTests(unittest.TestCase):
                 task_runner.runner_main(["--run-dir", root])  # No handoff here: it stops right after.
             self.assertEqual(os.environ[TASK_DIR_ENV], str(Path(root).absolute()))
 
+    def test_runner_env_stamps_owner_markers_and_outside_turn_strips_them(self):
+        from covey.core.task_processes import OWNER_BG_ENV, OWNER_JOB_ENV, OWNER_TOPIC_ENV
+        from covey.core.topics import topic_file
+        from covey.service import manager
+
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            tfile = topic_file(state, "topic-abc")
+            tfile.parent.mkdir(parents=True, exist_ok=True)
+            tfile.write_text(json.dumps({"topic_id": "topic-abc", "topic_number": 108}), encoding="utf-8")
+            job = SimpleNamespace(job_id=420, topic_id="topic-abc")
+            ctx = SimpleNamespace(state_dir=state, topic_id="topic-abc")
+            with mock.patch.dict(os.environ, {OWNER_BG_ENV: "bg-stale", TASK_DIR_ENV: str(state / "runs" / "r1")}):
+                env = runner_spawn.runner_env(job=job, ctx=ctx)
+            self.assertEqual(env[OWNER_TOPIC_ENV], "T108")
+            self.assertEqual(env[OWNER_JOB_ENV], "#420")
+            self.assertNotIn(OWNER_BG_ENV, env)
+            # Manager / Bridge processes started from a turn shell must never inherit COVEY_OWNER_* markers.
+            cleaned = manager.outside_turn({**env, TASK_DIR_ENV: str(state / "runs" / "r1"), OWNER_BG_ENV: "bg-abc123"})
+            for key in (OWNER_TOPIC_ENV, OWNER_JOB_ENV, OWNER_BG_ENV):
+                self.assertNotIn(key, cleaned)
+                self.assertIn(key, manager.TASK_ENV_KEYS)
+
     def test_a_runner_logs_a_read_hung_on_the_disk_from_its_start(self):
         # A runner once waited 441 s on topic.json before its job started, and its runner.log said nothing in between.
         with tempfile.TemporaryDirectory() as root, mock.patch.object(task_runner.storage_watch, "start") as start:

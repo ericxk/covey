@@ -29,7 +29,8 @@ from covey.core.locks import configure_card_locks
 from covey.app.runtime import print_log
 from covey.core.run_dir import HANDOFF, hold_run_lock, mark_done, mark_exit, read_steady, release_run_lock
 from covey.core.store import directory_store, flush_notes
-from covey.core.task_processes import TASK_DIR_ENV
+from covey.core.task_processes import OWNER_BG_ENV, OWNER_JOB_ENV, OWNER_TOPIC_ENV, TASK_DIR_ENV, format_owner_job
+from covey.core.topics import format_owner_topic
 from covey.feishu.transport import configure_receipts
 
 UPLOAD_GRACE = 30 * 60
@@ -165,6 +166,16 @@ def runner_main(argv=None) -> int:
         return 0  # Another runner runs this job: nothing ran here and nothing of its run directory changed.
     try:
         setup = _build(handoff, early, directory)
+        os.environ.pop(OWNER_BG_ENV, None)
+        owner_updates = {}
+        topic_tag = format_owner_topic(setup.ctx.state_dir, getattr(setup.job, "topic_id", "") or getattr(setup.ctx, "topic_id", ""))
+        if topic_tag:
+            owner_updates[OWNER_TOPIC_ENV] = topic_tag
+        job_tag = format_owner_job(getattr(setup.job, "job_id", None))
+        if job_tag:
+            owner_updates[OWNER_JOB_ENV] = job_tag
+        if owner_updates:
+            os.environ.update(owner_updates)
         export_home(setup.ctx)
         inbox = _serve(setup, directory)
         status = "finished"

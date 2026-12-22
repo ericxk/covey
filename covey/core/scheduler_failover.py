@@ -379,7 +379,7 @@ def should_failover(
     if not fb["harness"]:
         return False, "backup_unconfigured"
     code = str(record.get("failure_code") or "").strip()
-    if code not in ("quota_exhausted", "rate_limited"):
+    if code not in ("quota_exhausted", "rate_limited", "request_hung"):
         return False, f"unsupported_code:{code or 'none'}"
     active_pool = pool_identity(state_dir, harness, model)
     backup_pool = pool_identity(state_dir, fb["harness"], fb["model"])
@@ -392,6 +392,8 @@ def should_failover(
         return False, why
     if code == "quota_exhausted":
         return True, "quota_exhausted"
+    if code == "request_hung":
+        return True, "request_hung"
     raw_key = record["key"] if "key" in record else record.get("message_id", "")
     job_key = str(raw_key or "")
     if _rate_hits_sustained(state_dir, active_pool["key"], job_key, record, now):

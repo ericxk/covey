@@ -37,8 +37,20 @@ EXIT_FILE = "exit.json"
 SEEN_FILE = "seen.json"
 STOP_FILE = "stop.json"
 UNWATCH_FILE = "unwatch.json"
+THROTTLE_FILE = "throttle.json"
 DEFAULT_LOG = "out.log"
 DEFAULT_TIMEOUT_HOOK = 3600  # Default periodic timeout check-in reminder (seconds; 0 disables, never kills).
+DEFAULT_NICE = 10  # Default niceness for managed background subprocesses (never applied to Bridge or state service).
+DEFAULT_THROTTLE_DUTY = 0.2
+DEFAULT_THROTTLE_PERIOD = 1.0
+MIN_THROTTLE_DUTY = 0.05
+MAX_THROTTLE_DUTY = 0.95
+MIN_THROTTLE_PERIOD = 0.1
+MAX_THROTTLE_PERIOD = 10.0
+
+THROTTLE_PAUSED = "paused"
+THROTTLE_ACTIVE = "throttled"
+THROTTLE_MODES = frozenset({THROTTLE_PAUSED, THROTTLE_ACTIVE})
 
 # Wake kinds carried in BgCommand.wake_kind to separate terminal exit wakes from non-terminal timeout reminders.
 WAKE_EXIT = "exit"
@@ -391,6 +403,67 @@ class StopOutcome:
     error: str = ""
 
 
+@dataclass(frozen=True)
+class SignalOutcome:
+    """Result of sending a pause (SIGSTOP) or resume (SIGCONT) signal to a verified command process group."""
+
+    ok: bool
+    already_exited: bool = False
+    permission_denied: bool = False
+    error: str = ""
+
+
+@dataclass(frozen=True)
+class ThrottleState:
+    """Persisted manual pause or duty-cycle throttle state at ``<bg_dir>/throttle.json``."""
+
+    mode: str
+    duty: float = 0.0
+    period: float = DEFAULT_THROTTLE_PERIOD
+    controller_pid: int = 0
+    controller_start_ticks: str = ""
+    controller_boot_id: str = ""
+    updated_at: float = 0.0
+
+    def to_dict(self) -> dict:
+        return {
+            "schema_version": 1,
+            "mode": self.mode,
+            "duty": self.duty,
+            "period": self.period,
+            "controller_pid": self.controller_pid,
+            "controller_start_ticks": self.controller_start_ticks,
+            "controller_boot_id": self.controller_boot_id,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> ThrottleState | None:
+        if not isinstance(data, dict):
+            return None
+        mode = str(data.get("mode") or "")
+        if mode not in THROTTLE_MODES:
+            return None
+        duty = data.get("duty", 0.0)
+        period = data.get("period", DEFAULT_THROTTLE_PERIOD)
+        pid = data.get("controller_pid", 0)
+        updated_at = data.get("updated_at", 0.0)
+        if (isinstance(duty, bool) or not isinstance(duty, (int, float))
+                or isinstance(period, bool) or not isinstance(period, (int, float)) or period <= 0
+                or isinstance(pid, bool) or not isinstance(pid, int) or pid < 0
+                or isinstance(updated_at, bool) or not isinstance(updated_at, (int, float))):
+            return None
+        return cls(
+            mode=mode,
+            duty=float(duty),
+            period=float(period),
+            controller_pid=pid,
+            controller_start_ticks=str(data.get("controller_start_ticks") or "").strip(),
+            controller_boot_id=str(data.get("controller_boot_id") or "").strip(),
+            updated_at=float(updated_at),
+        )
+
+
 def valid_id(value) -> bool:
     """Whether ``value`` is a well-formed 长命令 id (``bg-<hex>``)."""
     return isinstance(value, str) and ID_RE.fullmatch(value) is not None
@@ -641,6 +714,85 @@ def read_unwatch_mark(bg_dir: Path | str) -> UnwatchMark | None:
         LOG.warning("unwatch.json refused (invalid schema): %s", Path(bg_dir).name)
         return None
     return UnwatchMark(id=str(bg_id), unwatched_at=float(unwatched_at))
+
+
+def write_throttle_state(bg_dir: Path | str, state: ThrottleState) -> Path:
+    """Atomically persist manual pause or throttle state into ``<bg_dir>/throttle.json``."""
+    folder = Path(bg_dir)
+    ensure_private_dir(folder)
+    target = folder / THROTTLE_FILE
+    write_json(target, state.to_dict(), ensure_ascii=False)
+    return target
+
+
+def read_throttle_state(bg_dir: Path | str) -> ThrottleState | None:
+    """Safely read ``<bg_dir>/throttle.json``; None when absent or invalid."""
+    status, data, _ = _read_safe_object(Path(bg_dir) / THROTTLE_FILE, MAX_JSON_BYTES, "throttle.json")
+    if status != READ_OK or data is None:
+        return None
+    state = ThrottleState.from_dict(data)
+    if state is None:
+        LOG.warning("throttle.json refused (invalid schema): %s", Path(bg_dir).name)
+    return state
+
+
+def clear_throttle_state(bg_dir: Path | str) -> None:
+    """Remove ``<bg_dir>/throttle.json`` when present."""
+    try:
+        (Path(bg_dir) / THROTTLE_FILE).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        LOG.warning("throttle.json remove failed (%s): %s", type(exc).__name__, Path(bg_dir).name)
+
+
+def throttle_controller_alive(state: ThrottleState | None, current_boot: str | None = None) -> bool:
+    """Whether the detached duty-cycle controller named by ``state`` is still alive on this boot."""
+    if state is None or state.mode != THROTTLE_ACTIVE or state.controller_pid <= 0 or not state.controller_start_ticks:
+        return False
+    try:
+        boot = procfs.boot_id() if current_boot is None else current_boot
+    except OSError:
+        boot = ""
+    if state.controller_boot_id and boot and state.controller_boot_id != boot:
+        return False
+    info = procfs.stat(state.controller_pid)
+    if info is None or info.state == "Z" or str(info.start_ticks) != state.controller_start_ticks:
+        return False
+    try:
+        return os.stat(f"/proc/{state.controller_pid}").st_uid == os.getuid()
+    except OSError:
+        return False
+
+
+def stop_throttle_controller(bg_dir: Path | str, grace: float = 2.0) -> bool:
+    """Stop any live duty-cycle controller recorded in ``<bg_dir>/throttle.json`` after identity verification."""
+    state = read_throttle_state(bg_dir)
+    if not throttle_controller_alive(state):
+        return False
+    assert state is not None
+    pid = state.controller_pid
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return False
+    except OSError as exc:
+        LOG.warning("throttle controller SIGTERM failed pid=%d (%s)", pid, type(exc).__name__)
+        return False
+    deadline = time.monotonic() + max(0.0, float(grace))
+    while time.monotonic() < deadline:
+        if not throttle_controller_alive(state):
+            return True
+        time.sleep(0.05)
+    if throttle_controller_alive(state):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        kill_deadline = time.monotonic() + 1.0
+        while time.monotonic() < kill_deadline and throttle_controller_alive(state):
+            time.sleep(0.05)
+    return True
 
 
 def scan_turn_bg(task_dir: Path | str) -> TurnBgSnapshot:
@@ -1021,8 +1173,69 @@ def verify_stop_target(item: BgCommand) -> StopVerification:
     return StopVerification(ok=True, pgid=pgid)
 
 
+def signal_process_group(pgid: int, session_id: int, sig: int) -> SignalOutcome:
+    """Send ``sig`` (SIGSTOP or SIGCONT) to ``pgid`` after confirming every live member belongs to ``session_id``."""
+    members = _group_members(pgid)
+    if not members:
+        return SignalOutcome(ok=False, already_exited=True, error="命令进程组已结束")
+    if any(info.session != session_id for _, info in members):
+        return SignalOutcome(ok=False, error="目标进程组不属于该长命令会话，拒绝发信号")
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        return SignalOutcome(ok=False, already_exited=True, error="命令进程组已结束")
+    except PermissionError:
+        return SignalOutcome(ok=False, permission_denied=True, error="permission denied")
+    except OSError as exc:
+        return SignalOutcome(ok=False, error=f"{type(exc).__name__}: {exc}")
+    return SignalOutcome(ok=True)
+
+
+def pause_process_group(pgid: int, session_id: int) -> SignalOutcome:
+    """Pause a verified command process group with SIGSTOP without touching its wrapper."""
+    return signal_process_group(pgid, session_id, signal.SIGSTOP)
+
+
+def resume_process_group(pgid: int, session_id: int) -> SignalOutcome:
+    """Resume a verified command process group with SIGCONT."""
+    return signal_process_group(pgid, session_id, signal.SIGCONT)
+
+
+def run_throttle_loop(pgid: int, session_id: int, duty: float, period: float, bg_dir: Path | str | None = None) -> int:
+    """Duty-cycle SIGSTOP / SIGCONT loop for ``pgid`` within ``session_id``; always sends SIGCONT on exit."""
+    import threading
+
+    stop_ev = threading.Event()
+
+    def _handle_stop(_signum, _frame):
+        stop_ev.set()
+
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
+    run_s = max(0.01, float(period) * float(duty))
+    stop_s = max(0.01, float(period) * (1.0 - float(duty)))
+    try:
+        while not stop_ev.is_set():
+            if not signal_process_group(pgid, session_id, signal.SIGSTOP).ok:
+                break
+            if stop_ev.wait(stop_s):
+                break
+            if not signal_process_group(pgid, session_id, signal.SIGCONT).ok:
+                break
+            if stop_ev.wait(run_s):
+                break
+    finally:
+        # Never leave a throttled process group frozen in SIGSTOP when the controller exits or is superseded.
+        signal_process_group(pgid, session_id, signal.SIGCONT)
+        if bg_dir is not None:
+            cur = read_throttle_state(bg_dir)
+            if cur is not None and cur.controller_pid == os.getpid():
+                clear_throttle_state(bg_dir)
+    return 0
+
+
 def stop_process_group(pgid: int, session_id: int, grace: float = STOP_GRACE) -> StopOutcome:
-    """Stop command process group ``pgid`` within ``session_id``: SIGTERM, wait up to ``grace`` s, then SIGKILL."""
+    """Stop command process group ``pgid`` within ``session_id``: SIGTERM (+ SIGCONT if paused), wait ``grace`` s, then SIGKILL."""
     def still_in_session() -> bool:
         return any(info.session == session_id for _, info in _group_members(pgid))
 
@@ -1034,6 +1247,11 @@ def stop_process_group(pgid: int, session_id: int, grace: float = STOP_GRACE) ->
         return StopOutcome(stopped=False, permission_denied=True, error="permission denied")
     except OSError as exc:
         return StopOutcome(stopped=False, error=f"{type(exc).__name__}: {exc}")
+    # Unfreeze a SIGSTOP-paused group so it receives SIGTERM immediately instead of waiting for SIGKILL.
+    try:
+        os.killpg(pgid, signal.SIGCONT)
+    except OSError:
+        pass
 
     deadline = time.monotonic() + max(0.0, float(grace))
     while time.monotonic() < deadline:

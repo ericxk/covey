@@ -12,14 +12,27 @@ import dataclasses
 import fcntl
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-from covey.core import bg, private_home, topic_wake
+from covey.core import bg, env as cenv, private_home, topic_wake
 from covey.core.process import process_identity
-from covey.core.state import ensure_private_dir
-from covey.core.task_processes import short_command
+from covey.core.run_dir import HANDOFF
+from covey.core.state import ensure_private_dir, read_object
+from covey.core.task_processes import (
+    OLD_TASK_DIR_ENV,
+    OWNER_BG_ENV,
+    OWNER_ENVS,
+    OWNER_JOB_ENV,
+    OWNER_TOPIC_ENV,
+    TASK_DIR_ENV,
+    format_owner_job,
+    owner_tags,
+    short_command,
+)
+from covey.core.topics import format_owner_topic
 from covey.core.turn_cli import TurnContext, resolve_turn
 
 BASH_PATH = "/bin/bash"
@@ -39,10 +52,18 @@ WRAPPER_SCRIPT = (
     "shift\n"
     "\"$@\" 1>&3 2>&3 3>&- &\n"
     "child=$!\n"
+    "set +m\n"
     "exec 3>&-\n"
     "printf '%s\\n' \"$child\" > \"$dir/.pgid.tmp.$$\" && mv -f \"$dir/.pgid.tmp.$$\" \"$dir/pgid\"\n"
-    "wait \"$child\"\n"
-    "rc=$?\n"
+    "while true; do\n"
+    "  wait \"$child\"\n"
+    "  rc=$?\n"
+    "  if kill -0 \"$child\" 2>/dev/null; then\n"
+    "    sleep 0.2\n"
+    "    continue\n"
+    "  fi\n"
+    "  break\n"
+    "done\n"
     "now=$(date +%s || echo 0)\n"
     "printf '{\"rc\":%d,\"ended_at\":%s}\\n' \"$rc\" \"$now\" > \"$dir/.exit.tmp.$$\" "
     "&& mv -f \"$dir/.exit.tmp.$$\" \"$dir/exit.json\"\n"
@@ -96,6 +117,34 @@ def build_parser() -> argparse.ArgumentParser:
     unwatch = sub("unwatch", "取消盯住外部进程（只撤监听记录，绝不向外部进程发信号）")
     unwatch.add_argument("target", nargs="?", default="", help="要取消监听的外部长命令编号（如 bg-3f9a2c）")
     unwatch.add_argument("--all", action="store_true", help="取消当前话题所有外部 watch 监听（不发信号）")
+
+    pause = sub("pause", "暂停当前话题的指定托管长命令（发 SIGSTOP，保留现场不杀进程）")
+    pause.add_argument("target", help="要暂停的长命令编号（如 bg-3f9a2c）")
+
+    resume = sub("resume", "恢复被暂停或限速的托管长命令全速运行（发 SIGCONT）")
+    resume.add_argument("target", help="要恢复的长命令编号（如 bg-3f9a2c）")
+
+    throttle = sub("throttle", "对托管长命令启用温和占空比脉冲限速（SIGSTOP/SIGCONT 交替，不杀进程）")
+    throttle.add_argument("target", help="要限速的长命令编号（如 bg-3f9a2c）")
+    throttle.add_argument(
+        "--duty",
+        type=float,
+        default=bg.DEFAULT_THROTTLE_DUTY,
+        help=f"放行占空比（{bg.MIN_THROTTLE_DUTY}–{bg.MAX_THROTTLE_DUTY}，默认 {bg.DEFAULT_THROTTLE_DUTY}，即跑 20%% 停 80%%）",
+    )
+    throttle.add_argument(
+        "--period",
+        type=float,
+        default=bg.DEFAULT_THROTTLE_PERIOD,
+        help=f"脉冲周期秒数（{bg.MIN_THROTTLE_PERIOD}–{bg.MAX_THROTTLE_PERIOD}，默认 {bg.DEFAULT_THROTTLE_PERIOD}）",
+    )
+
+    worker = subs.add_parser("_throttle-worker", help=argparse.SUPPRESS)
+    worker.add_argument("bg_dir")
+    worker.add_argument("pgid", type=int)
+    worker.add_argument("session_id", type=int)
+    worker.add_argument("duty", type=float)
+    worker.add_argument("period", type=float)
     return top
 
 
@@ -129,8 +178,12 @@ def _close_extra_fds(keep_fd: int) -> None:
                 os.close(fd)
 
 
-def spawn_detached(bg_dir: Path, log_path: Path, argv: list[str], cwd: Path, environ=None) -> dict:
-    """Double-fork + setsid + fd cleanup + exec bash wrapper. Returns the grandchild's process identity dict."""
+def spawn_detached(bg_dir: Path, log_path: Path, argv: list[str], cwd: Path, environ=None,
+                   nice: int = bg.DEFAULT_NICE) -> dict:
+    """Double-fork + setsid + default nice downgrade + fd cleanup + exec bash wrapper.
+
+    Returns the grandchild's process identity dict.
+    """
     ensure_private_dir(bg_dir)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
@@ -160,6 +213,11 @@ def spawn_detached(bg_dir: Path, log_path: Path, argv: list[str], cwd: Path, env
             os._exit(0)
         try:
             os.setsid()
+            if nice > 0:
+                with contextlib.suppress(OSError):
+                    target_nice = min(19, int(nice))
+                    if os.getpriority(os.PRIO_PROCESS, 0) < target_nice:
+                        os.setpriority(os.PRIO_PROCESS, 0, target_nice)
             os.chdir(str(cwd))
             ident = process_identity(os.getpid())
             if ident is None:
@@ -305,8 +363,23 @@ def cmd_start(args, turn: TurnContext) -> int:
     log_path = Path(os.path.abspath(os.path.expanduser(args.log))) if args.log else (bg_dir / bg.DEFAULT_LOG).absolute()
     label = str(args.label or "").strip()
 
+    child_env = os.environ.copy()
+    existing_tags = owner_tags(child_env)
+    topic_tag = existing_tags["topic"] or format_owner_topic(turn.state_dir, turn.topic_id)
+    if topic_tag:
+        child_env[OWNER_TOPIC_ENV] = topic_tag
+    job_tag = existing_tags["job"]
+    if not job_tag:
+        handoff = read_object(turn.task_dir / HANDOFF)
+        raw_job = handoff.get("job") if isinstance(handoff, dict) else None
+        fields = raw_job.get("fields") if isinstance(raw_job, dict) and isinstance(raw_job.get("fields"), dict) else {}
+        job_tag = format_owner_job(fields.get("job_id"))
+    if job_tag:
+        child_env[OWNER_JOB_ENV] = job_tag
+    child_env[OWNER_BG_ENV] = bg_id
+
     try:
-        ident = spawn_detached(bg_dir, log_path, argv, cwd)
+        ident = spawn_detached(bg_dir, log_path, argv, cwd, environ=child_env)
     except (OSError, RuntimeError) as exc:
         return _emit_error(as_json, "start", f"启动长命令出错：{exc}", 1)
 
@@ -403,6 +476,19 @@ def cmd_start(args, turn: TurnContext) -> int:
     return 0
 
 
+def _active_throttle(item: bg.BgCommand) -> bg.ThrottleState | None:
+    if item.kind != bg.KIND_MANAGED or item.state != bg.STATE_RUNNING or not item.task_dir:
+        return None
+    state = bg.read_throttle_state(bg.run_bg_dir(item.task_dir, item.id))
+    if state is None:
+        return None
+    if state.mode == bg.THROTTLE_PAUSED:
+        return state
+    if state.mode == bg.THROTTLE_ACTIVE and bg.throttle_controller_alive(state):
+        return state
+    return None
+
+
 def cmd_list(turn: TurnContext, as_json: bool = False) -> int:
     items, stops = _merged_items(turn)
     now = time.time()
@@ -411,12 +497,21 @@ def cmd_list(turn: TurnContext, as_json: bool = False) -> int:
         for item in items:
             mark = stops.get(item.id)
             pending_stop = bool(mark is not None and mark.pending_bridge and not mark.stopped)
-            status = "已请求停掉（轮尾由 Bridge 代停）" if pending_stop else bg.describe_end(item.state, item.end_reason, item.rc)
+            throttle = _active_throttle(item)
+            if pending_stop:
+                status = "已请求停掉（轮尾由 Bridge 代停）"
+            elif throttle is not None and throttle.mode == bg.THROTTLE_PAUSED:
+                status = "已暂停"
+            elif throttle is not None and throttle.mode == bg.THROTTLE_ACTIVE:
+                status = f"已限速（占空比 {int(round(throttle.duty * 100))}%）"
+            else:
+                status = bg.describe_end(item.state, item.end_reason, item.rc)
             act = bg.log_activity(item.log_path, now=now) if item.log_path else None
             rows.append({
                 **item.to_dict(),
                 "status": status,
                 "pending_bridge_stop": pending_stop,
+                "throttle": throttle.to_dict() if throttle is not None else None,
                 "log_activity": (
                     {"exists": act.exists, "size_bytes": act.size_bytes,
                      "mtime": act.mtime, "age_seconds": act.age_seconds}
@@ -432,8 +527,13 @@ def cmd_list(turn: TurnContext, as_json: bool = False) -> int:
         tag = f"「{item.label}」" if item.label else ""
         kind_note = "（外部进程）" if item.kind == bg.KIND_WATCH else ""
         mark = stops.get(item.id)
+        throttle = _active_throttle(item)
         if mark is not None and mark.pending_bridge and not mark.stopped:
             status = "已请求停掉（轮尾由 Bridge 代停）"
+        elif throttle is not None and throttle.mode == bg.THROTTLE_PAUSED:
+            status = "已暂停"
+        elif throttle is not None and throttle.mode == bg.THROTTLE_ACTIVE:
+            status = f"已限速（占空比 {int(round(throttle.duty * 100))}%）"
         else:
             status = bg.describe_end(item.state, item.end_reason, item.rc)
         elapsed = bg.format_age(max(0.0, now - item.started_at))
@@ -461,6 +561,10 @@ def _stop_one(turn: TurnContext, item: bg.BgCommand) -> tuple[bool, str]:
 
     check = bg.verify_stop_target(item)
     if check.already_exited:
+        if item.task_dir:
+            bg_dir = bg.run_bg_dir(item.task_dir, item.id)
+            bg.stop_throttle_controller(bg_dir)
+            bg.clear_throttle_state(bg_dir)
         bg.write_stop_mark(turn.task_dir, item.id, stopped=True, pending_bridge=False, note=check.reason)
         return True, f"{item.id}{tag} 已经结束了，已标记不再叫醒。"
     if check.permission_denied:
@@ -469,6 +573,10 @@ def _stop_one(turn: TurnContext, item: bg.BgCommand) -> tuple[bool, str]:
     if not check.ok:
         return False, f"拒绝停掉 {item.id}{tag}：{check.reason}"
 
+    if item.task_dir:
+        bg_dir = bg.run_bg_dir(item.task_dir, item.id)
+        bg.stop_throttle_controller(bg_dir)
+        bg.clear_throttle_state(bg_dir)
     outcome = bg.stop_process_group(check.pgid, session_id=item.pid, grace=bg.STOP_GRACE)
     if outcome.permission_denied:
         bg.write_stop_mark(turn.task_dir, item.id, stopped=False, pending_bridge=True, note="沙箱权限限制无法发信号")
@@ -674,8 +782,137 @@ def cmd_unwatch(args, turn: TurnContext) -> int:
     return 0
 
 
+def _resolve_control_target(op: str, target_id: str, turn: TurnContext, as_json: bool) -> tuple[bg.BgCommand | None, bg.StopVerification | None, int]:
+    """Find and 4-point verify a managed running 长命令 owned by ``turn`` for pause/resume/throttle."""
+    items, _ = _merged_items(turn)
+    target = next((item for item in items if item.id == target_id), None)
+    if target is None:
+        return None, None, _emit_error(as_json, op, f"当前话题找不到长命令 {target_id}。", 1)
+    tag = f"「{target.label}」" if target.label else ""
+    if target.kind == bg.KIND_WATCH:
+        return None, None, _emit_error(
+            as_json, op, f"{target.id}{tag} 是外部进程（watch），不支持发暂停或限速信号。", REFUSED,
+        )
+    check = bg.verify_stop_target(target)
+    if check.already_exited:
+        return None, None, _emit_error(as_json, op, f"{target.id}{tag} 已经结束了，无法执行 {op}。", 1)
+    if not check.ok:
+        return None, None, _emit_error(as_json, op, f"拒绝操作 {target.id}{tag}：{check.reason}", REFUSED)
+    return target, check, 0
+
+
+def cmd_pause(args, turn: TurnContext) -> int:
+    as_json = bool(getattr(args, "json", False))
+    target, check, err = _resolve_control_target("pause", args.target, turn, as_json)
+    if target is None or check is None:
+        return err
+    tag = f"「{target.label}」" if target.label else ""
+    bg_dir = bg.run_bg_dir(target.task_dir, target.id)
+    bg.stop_throttle_controller(bg_dir)
+    outcome = bg.pause_process_group(check.pgid, session_id=target.pid)
+    if not outcome.ok:
+        return _emit_error(as_json, "pause", f"没能暂停 {target.id}{tag}：{outcome.error}", REFUSED)
+    state = bg.ThrottleState(mode=bg.THROTTLE_PAUSED, updated_at=time.time())
+    bg.write_throttle_state(bg_dir, state)
+    msg = f"已暂停 {target.id}{tag}（pgid {check.pgid}，发 SIGSTOP 保留现场；用 covey bg resume {target.id} 恢复）。"
+    if as_json:
+        print(json.dumps({"ok": True, "op": "pause", "id": target.id, "pgid": check.pgid,
+                          "throttle": state.to_dict(), "message": msg}, ensure_ascii=False))
+    else:
+        print(msg)
+    return 0
+
+
+def cmd_resume(args, turn: TurnContext) -> int:
+    as_json = bool(getattr(args, "json", False))
+    target, check, err = _resolve_control_target("resume", args.target, turn, as_json)
+    if target is None or check is None:
+        return err
+    tag = f"「{target.label}」" if target.label else ""
+    bg_dir = bg.run_bg_dir(target.task_dir, target.id)
+    bg.stop_throttle_controller(bg_dir)
+    outcome = bg.resume_process_group(check.pgid, session_id=target.pid)
+    bg.clear_throttle_state(bg_dir)
+    if not outcome.ok:
+        return _emit_error(as_json, "resume", f"没能恢复 {target.id}{tag}：{outcome.error}", REFUSED)
+    msg = f"已恢复 {target.id}{tag} 全速运行（pgid {check.pgid}，发 SIGCONT）。"
+    if as_json:
+        print(json.dumps({"ok": True, "op": "resume", "id": target.id, "pgid": check.pgid,
+                          "message": msg}, ensure_ascii=False))
+    else:
+        print(msg)
+    return 0
+
+
+def cmd_throttle(args, turn: TurnContext) -> int:
+    as_json = bool(getattr(args, "json", False))
+    duty = float(args.duty)
+    period = float(args.period)
+    if not (bg.MIN_THROTTLE_DUTY <= duty <= bg.MAX_THROTTLE_DUTY):
+        return _emit_error(
+            as_json,
+            "throttle",
+            f"--duty 必须在 {bg.MIN_THROTTLE_DUTY} 到 {bg.MAX_THROTTLE_DUTY} 之间（要完全暂停用 pause，恢复全速用 resume）。",
+            2,
+        )
+    if not (bg.MIN_THROTTLE_PERIOD <= period <= bg.MAX_THROTTLE_PERIOD):
+        return _emit_error(
+            as_json,
+            "throttle",
+            f"--period 必须在 {bg.MIN_THROTTLE_PERIOD} 到 {bg.MAX_THROTTLE_PERIOD} 秒之间。",
+            2,
+        )
+    target, check, err = _resolve_control_target("throttle", args.target, turn, as_json)
+    if target is None or check is None:
+        return err
+    tag = f"「{target.label}」" if target.label else ""
+    bg_dir = bg.run_bg_dir(target.task_dir, target.id)
+    bg.stop_throttle_controller(bg_dir)
+    strip_keys = {TASK_DIR_ENV, OLD_TASK_DIR_ENV, *(spelling for name in OWNER_ENVS for spelling in cenv.spellings(name))}
+    worker_env = {k: v for k, v in os.environ.items() if k not in strip_keys}
+    entry = Path(__file__).resolve().parents[2] / "bin" / "covey_bg.py"
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-B", str(entry), "_throttle-worker",
+             str(bg_dir), str(check.pgid), str(target.pid), f"{duty:.4f}", f"{period:.4f}"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+            env=worker_env,
+        )
+    except OSError as exc:
+        return _emit_error(as_json, "throttle", f"没能启动限速控制器：{exc}", 1)
+    ident = process_identity(proc.pid)
+    if ident is None:
+        return _emit_error(as_json, "throttle", "限速控制器启动后立即退出，请检查目标进程是否仍在运行。", 1)
+    state = bg.ThrottleState(
+        mode=bg.THROTTLE_ACTIVE,
+        duty=duty,
+        period=period,
+        controller_pid=int(ident["pid"]),
+        controller_start_ticks=str(ident["start_ticks"]),
+        controller_boot_id=str(ident["boot_id"]),
+        updated_at=time.time(),
+    )
+    bg.write_throttle_state(bg_dir, state)
+    run_ms = int(round(period * duty * 1000))
+    stop_ms = int(round(period * (1.0 - duty) * 1000))
+    msg = (f"已对 {target.id}{tag}（pgid {check.pgid}）启用占空比限速：放行 {run_ms} ms / 暂停 {stop_ms} ms"
+           f"（占空比 {int(round(duty * 100))}%，保留进度不杀进程；用 covey bg resume {target.id} 解除）。")
+    if as_json:
+        print(json.dumps({"ok": True, "op": "throttle", "id": target.id, "pgid": check.pgid,
+                          "throttle": state.to_dict(), "message": msg}, ensure_ascii=False))
+    else:
+        print(msg)
+    return 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.op == "_throttle-worker":
+        return bg.run_throttle_loop(args.pgid, args.session_id, args.duty, args.period, bg_dir=Path(args.bg_dir))
     as_json = bool(getattr(args, "json", False))
     turn, refusal = resolve_turn("covey bg", topic_wake.bg_refusal)
     if turn is None:
@@ -690,6 +927,12 @@ def main(argv=None) -> int:
         return cmd_watch(args, turn)
     if args.op == "unwatch":
         return cmd_unwatch(args, turn)
+    if args.op == "pause":
+        return cmd_pause(args, turn)
+    if args.op == "resume":
+        return cmd_resume(args, turn)
+    if args.op == "throttle":
+        return cmd_throttle(args, turn)
     return 2
 
 

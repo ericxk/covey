@@ -154,16 +154,39 @@ class UnstickTests(unittest.TestCase):
         self.assertNotIn("停下", self.lines[0][2])
 
     def test_the_stopped_turn_fails_with_its_reason_never_as_the_owners_stop(self):
-        job = SimpleNamespace(job_id=41, topic_id="", chat_id="", cancel_event=threading.Event(), interrupted=False,
-                              hung_stop={"quiet": 725, "waiting": 2})
+        from covey.app.turns.turn_delivery import TurnDelivery
+        from covey.app.turns.turn_settle import TurnResult
+        from covey.core import scheduler_failover as core_failover
+
+        job = SimpleNamespace(job_id=41, topic_id="butler-topic", chat_id="oc_owner", cancel_event=threading.Event(),
+                              interrupted=False, hung_stop={"quiet": 725, "waiting": 2})
         job.cancel_event.set()
         found = _turn_from_exception(JobCancelled("Claude task cancelled"), job, False)
         self.assertEqual(found["status"], "failed")
         self.assertEqual(found["status_message"], unstick.HUNG_STATUS)
+        self.assertEqual(found["outcome"].error_code, "request_hung")
         self.assertIn("（12 分钟没有动静），好让你之后发的 2 条消息先跑", found["final_text"])
-        record = {"status": "failed", "status_message": found["status_message"], "topic_id": "t"}
+
+        turn = TurnResult(allow_resume=False, **found)
+        delivery = TurnDelivery(job, SimpleNamespace(state_dir=self.state), turn, prefix="agy", cards=None,
+                                runtime=None, artifacts=None, questions=None, steering=None,
+                                record_job_state=None, send_text=None)
+        fields = delivery.failure_fields()
+        self.assertEqual(fields["failure_code"], "request_hung")
+
+        record = {"status": "failed", "status_message": found["status_message"], "topic_id": "t",
+                  "backend": "agy", "model": "gemini-4-neon", **fields}
         self.assertEqual(failure_code(record), "request_hung")
-        self.assertIn("模型请求很久没回应", failure_view(record)["title"])
+        view = failure_view(record)
+        self.assertIn("模型请求很久没回应", view["title"])
+        self.assertIn("错误码 request_hung", view["detail"])
+
+        ok, why = core_failover.should_failover(
+            self.state, "agy", "gemini-4-neon", record,
+            {"harness": "codex", "model": "gpt-6-astra", "effort": "high"},
+        )
+        self.assertEqual((ok, why), (True, "request_hung"))
+
         del job.hung_stop
         self.assertEqual(_turn_from_exception(JobCancelled("x"), job, False)["status"], "cancelled")  # The owner's.
 

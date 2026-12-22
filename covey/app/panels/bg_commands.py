@@ -296,11 +296,19 @@ def _stop_verified_item(item: bg.BgCommand, log=None, label: str = "bg") -> tupl
     """
     check = bg.verify_stop_target(item)
     if check.already_exited:
+        if item.task_dir:
+            bg_dir = bg.run_bg_dir(item.task_dir, item.id)
+            bg.stop_throttle_controller(bg_dir)
+            bg.clear_throttle_state(bg_dir)
         return True, True, False, check.reason or "进程已结束"
     if not check.ok:
         if log is not None:
             log(f"{label} stop refused id={item.id}: {check.reason}")
         return False, False, False, check.reason
+    if item.task_dir:
+        bg_dir = bg.run_bg_dir(item.task_dir, item.id)
+        bg.stop_throttle_controller(bg_dir)
+        bg.clear_throttle_state(bg_dir)
     outcome = bg.stop_process_group(check.pgid, session_id=item.pid, grace=bg.STOP_GRACE)
     if outcome.stopped:
         if log is not None:

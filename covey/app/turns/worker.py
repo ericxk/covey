@@ -483,7 +483,8 @@ def _turn_from_exception(exc, job, settling) -> dict:
         # Stopped by the Bridge, not the owner: its model request hung while his next words waited (app/butler/unstick.py).
         text = unstick.stopped_text(job)
         return {"status": "failed", "status_message": unstick.HUNG_STATUS,
-                "final_text": worded(f"任务 #{job.job_id}：{text}", job)}
+                "final_text": worded(f"任务 #{job.job_id}：{text}", job),
+                "outcome": ExecutionOutcome("failed", "request_hung")}
     if getattr(job, "loop_stop", None) and (isinstance(exc, JobCancelled) or (stopped and not settling)):
         # Stopped by the Bridge, not the owner: rapid auto-compactions or repeated identical failed steps (core/loop_guard.py).
         text = loop_guard.stopped_text(job)

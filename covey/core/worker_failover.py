@@ -43,7 +43,7 @@ LIMITS = ("rate_limited", "quota_exhausted", "server_fault")
 REFUSALS = ("policy", "policy_refusal")  # core/failure.py failure_code of a safety refusal: Claude Code's stop, a backend's error.
 FAULT_STREAK = 2  # Server faults in a row on one route before a topic moves off it.
 # How long a route rests after a topic moved off it, when its limit said no reset time.
-REST_SECONDS = {"rate_limited": 15 * 60, "server_fault": 10 * 60, "quota_exhausted": 60 * 60}
+REST_SECONDS = {"rate_limited": 15 * 60, "server_fault": 10 * 60, "request_hung": 10 * 60, "quota_exhausted": 60 * 60}
 CHAIN_STEPS = 40  # Of a round's turns (``chain``), at most these are read back.
 STATUS_SECONDS = 5  # One ``git status`` of a repository a topic writes.
 REASONS = {"rate_limited": "限流", "quota_exhausted": "额度用完", "server_fault": "上游连续出错",

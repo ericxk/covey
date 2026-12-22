@@ -784,6 +784,117 @@ class BgCliEndToEndTest(unittest.TestCase):
         after_all = {row["id"] for row in json.loads(_run_bg_cli(["list", "--json"], self._env()).stdout)["items"]}
         self.assertEqual(after_all, {m_id})
 
+    def test_start_injects_owner_env_and_applies_default_nice_10(self):
+        _seed_local_topic(self.state, self.topic_id, workdir=str(self.state), extra={"topic_number": 108})
+        custom_log = Path(self.tmp.name) / "owner-nice.log"
+        cmd = (
+            "import os, time; "
+            "print('OWNER_TOPIC=' + os.environ.get('COVEY_OWNER_TOPIC', ''), flush=True); "
+            "print('OWNER_BG=' + os.environ.get('COVEY_OWNER_BG', ''), flush=True); "
+            "print('OWNER_JOB=' + os.environ.get('COVEY_OWNER_JOB', ''), flush=True); "
+            "print('NICE=' + str(os.getpriority(os.PRIO_PROCESS, 0)), flush=True); "
+            "time.sleep(20)"
+        )
+        caller_nice_before = os.getpriority(os.PRIO_PROCESS, 0)
+        res = _run_bg_cli(
+            ["start", "--label", "nice-check", "--log", str(custom_log), "--json", "--",
+             sys.executable, "-c", cmd],
+            self._env(),
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        payload = json.loads(res.stdout)
+        item = bg.scan_turn_bg(self.task_dir).started[0]
+        self._register_cleanup(item)
+        self.assertEqual(os.getpriority(os.PRIO_PROCESS, 0), caller_nice_before)
+
+        log_text = custom_log.read_text(encoding="utf-8")
+        self.assertIn("OWNER_TOPIC=T108", log_text)
+        self.assertIn(f"OWNER_BG={payload['id']}", log_text)
+        self.assertIn("OWNER_JOB=#1", log_text)
+        self.assertIn(f"NICE={max(caller_nice_before, bg.DEFAULT_NICE)}", log_text)
+
+    def test_pause_resume_throttle_and_stop_paused_managed_command(self):
+        tick_file = Path(self.tmp.name) / "ticks.txt"
+        cmd = (
+            "import pathlib, time; p = pathlib.Path(" + repr(str(tick_file)) + "); n = 0\n"
+            "while True:\n"
+            "    n += 1; p.write_text(str(n)); time.sleep(0.03)\n"
+        )
+        start = _run_bg_cli(["start", "--label", "pulse-target", "--json", "--", sys.executable, "-c", cmd], self._env())
+        self.assertEqual(start.returncode, 0, start.stderr)
+        bg_id = json.loads(start.stdout)["id"]
+        item = [entry for entry in bg.scan_turn_bg(self.task_dir).started if entry.id == bg_id][0]
+        self._register_cleanup(item)
+        bg_dir = bg.run_bg_dir(self.task_dir, bg_id)
+
+        # 1. Pause puts the command's process group into stopped ('T') state while keeping it alive.
+        paused = _run_bg_cli(["pause", bg_id, "--json"], self._env())
+        self.assertEqual(paused.returncode, 0, paused.stderr)
+        self.assertTrue(json.loads(paused.stdout)["ok"])
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            members = bg._group_members(item.pgid)
+            if members and all(info.state == "T" for _, info in members):
+                break
+            time.sleep(0.03)
+        members = bg._group_members(item.pgid)
+        self.assertTrue(members and all(info.state == "T" for _, info in members))
+        listed_paused = {row["id"]: row for row in json.loads(_run_bg_cli(["list", "--json"], self._env()).stdout)["items"]}
+        self.assertEqual(listed_paused[bg_id]["status"], "已暂停")
+
+        # 2. Resume restores running state and the process advances again.
+        before_resume = int(tick_file.read_text() or "0")
+        resumed = _run_bg_cli(["resume", bg_id, "--json"], self._env())
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertTrue(json.loads(resumed.stdout)["ok"])
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and int(tick_file.read_text() or "0") <= before_resume:
+            time.sleep(0.03)
+        self.assertGreater(int(tick_file.read_text() or "0"), before_resume)
+        self.assertIsNone(bg.read_throttle_state(bg_dir))
+
+        # 3. Throttle starts a detached duty-cycle controller without COVEY_TASK_DIR, shown in list, and resume stops it.
+        bad_duty = _run_bg_cli(["throttle", bg_id, "--duty", "1.5", "--json"], self._env())
+        self.assertEqual(bad_duty.returncode, 2)
+        throttled = _run_bg_cli(["throttle", bg_id, "--duty", "0.25", "--period", "0.2", "--json"], self._env())
+        self.assertEqual(throttled.returncode, 0, throttled.stderr)
+        t_data = json.loads(throttled.stdout)
+        ctrl_pid = t_data["throttle"]["controller_pid"]
+        self.spawned_pids.append(ctrl_pid)
+        self.assertTrue(bg.throttle_controller_alive(bg.read_throttle_state(bg_dir)))
+        ctrl_env = Path(f"/proc/{ctrl_pid}/environ").read_bytes()
+        self.assertNotIn(b"COVEY_TASK_DIR=", ctrl_env)
+        listed_thr = {row["id"]: row for row in json.loads(_run_bg_cli(["list", "--json"], self._env()).stdout)["items"]}
+        self.assertIn("已限速（占空比 25%）", listed_thr[bg_id]["status"])
+
+        # Let at least one duty cycle run and confirm target is still alive and making progress.
+        before_thr = int(tick_file.read_text() or "0")
+        time.sleep(0.35)
+        self.assertGreater(int(tick_file.read_text() or "0"), before_thr)
+
+        # Resume stops controller cleanly and restores full speed.
+        unthr = _run_bg_cli(["resume", bg_id, "--json"], self._env())
+        self.assertEqual(unthr.returncode, 0, unthr.stderr)
+        self.assertIsNone(bg.read_throttle_state(bg_dir))
+        self.assertFalse(bg.throttle_controller_alive(bg.ThrottleState.from_dict(t_data["throttle"])))
+
+        # 4. Stopping a paused process unfreezes it with SIGCONT so SIGTERM exits promptly (< 3 s, never 10 s SIGKILL wait).
+        self.assertEqual(_run_bg_cli(["pause", bg_id], self._env()).returncode, 0)
+        t0 = time.monotonic()
+        stopped = _run_bg_cli(["stop", bg_id, "--json"], self._env())
+        self.assertEqual(stopped.returncode, 0, stopped.stderr)
+        self.assertLess(time.monotonic() - t0, 4.0)
+
+        # 5. External watch refuses pause/resume/throttle without touching the process.
+        ext = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(lambda: (ext.kill() if ext.poll() is None else None, ext.wait(timeout=5)))
+        w_res = _run_bg_cli(["watch", str(ext.pid), "--json"], self._env())
+        w_id = json.loads(w_res.stdout)["id"]
+        for op in ("pause", "resume", "throttle"):
+            refused = _run_bg_cli([op, w_id, "--json"], self._env())
+            self.assertEqual(refused.returncode, bg_cli.REFUSED)
+        self.assertIsNone(ext.poll())
+
 
 if __name__ == "__main__":
     unittest.main()

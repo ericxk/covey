@@ -150,6 +150,21 @@ def load_topic(state_dir: Path, topic_id: str) -> dict:
     return read_json(topic_file(state_dir, topic_id))
 
 
+def format_owner_topic(state_dir: Path | str | None, topic_id: str) -> str:
+    """Human-readable topic ownership tag: ``T<number>`` when numbered, else ``topic_id``."""
+    tid = str(topic_id or "").strip()
+    if not tid:
+        return ""
+    if state_dir:
+        try:
+            num = load_topic(Path(state_dir), tid).get("topic_number")
+            if type(num) is int and num > 0:
+                return f"T{num}"
+        except (OSError, ValueError):
+            pass
+    return tid
+
+
 def topic_origin(state_dir: Path, topic_id: str) -> dict:
     """The ``origin`` of the topic's topic.json (where it came from: the butler's request for it, ``kind`` "main", or the
     web page's, "web"; app/butler/butler_topics.py bind_topic, app/web/web_launch.py), {} for a topic without one or one whose

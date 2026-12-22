@@ -35,7 +35,7 @@ from covey.core.process import (cleanup_group, instance_lock, is_owned, log_to, 
                                 service_key, terminate_owned)
 from covey.core.state import ensure_private_dir, read_json, write_durable_json as save
 from covey.core.logs import LOG_BYTES, LOG_KEEP, rotate_live, rotate_stream_log
-from covey.core.task_processes import OLD_TASK_DIR_ENV, TASK_DIR_ENV
+from covey.core.task_processes import OLD_TASK_DIR_ENV, OWNER_ENVS, TASK_DIR_ENV
 
 
 RUNTIME_ENV_KEYS = frozenset({"PATH", "LANG", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME"})
@@ -47,8 +47,11 @@ MANAGER_ENV_KEYS = frozenset({"LARK_BRIDGE_MANAGED", "LARK_BRIDGE_SERVICE_ROOT",
 # What a task runner sets for its own process and the Harness's (core/task_processes.py, core/home.py env): never a service's
 # setting, so a shell of a task that registers or deploys the service carries none of them into its manifest (T872:
 # after the home's turn variables came, a deploy run from a task stopped at env_extra and PATH's env_value_diff).
-TASK_ENV_KEYS = frozenset({TASK_DIR_ENV, *cenv.spellings(TASK_DIR_ENV), *(spelling for name in home.TURN_ENV
-                                                                          for spelling in cenv.spellings(name))})
+TASK_ENV_KEYS = frozenset({
+    TASK_DIR_ENV,
+    *cenv.spellings(TASK_DIR_ENV),
+    *(spelling for name in (*home.TURN_ENV, *OWNER_ENVS) for spelling in cenv.spellings(name)),
+})
 SECRET_NAME = re.compile(r"SECRET|TOKEN|PASSWORD|CREDENTIAL|(^|_)KEY($|_)")
 # File paths whose name ends in _KEY (TLS private-key file path, never the key material itself).
 NON_SECRET_PATH_KEYS = frozenset({
@@ -873,7 +876,7 @@ def parse_settings(words, unset=False):
 
 # What a turn's environment has for that turn alone (app/turns/runner.py, core/home.py, backends/claude/bridge.py and
 # turn_relay.py): its markers and the per-turn knobs of its Claude Code; agy's gateway relay (AGY_LLM_GATEWAY_*) too.
-TURN_ONLY_ENV = frozenset({TASK_DIR_ENV, OLD_TASK_DIR_ENV, "CLAUDECODE", "COVEY_TOPIC",
+TURN_ONLY_ENV = frozenset({TASK_DIR_ENV, OLD_TASK_DIR_ENV, *OWNER_ENVS, "CLAUDECODE", "COVEY_TOPIC",
                            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "COVEY_CLAUDE_RELAY_ENDPOINT",
                            "COVEY_CLAUDE_RELAY_UPSTREAM"})
 # A Claude turn through a gateway: its relay's address on this machine and the placeholder keys set beside it.

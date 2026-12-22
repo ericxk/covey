@@ -16,6 +16,8 @@ from operator import attrgetter
 READERS = {
     ("core/migrate.py", "_desk_topics"): "older releases' front-desk registry: files without .json, never imported",
     ("core/bg.py", "scan_turn_bg"): "runs/<key>/bg, the turn's own folder: not the state directory's bg/",
+    ("service/memguard.py", "Guard._lookup_attribution_files"):
+        "runs/<key>/bg, the turn's own folder: not the state directory's bg/",
     ("core/topic_repos.py", "_requests_file"): "runs/<key>/repos.json, the turn's request: not the state directory's",
     ("core/maintenance_rules.py", "TrackSessions.select"):
         "CLAUDE_CONFIG_DIR/projects, Claude Code's transcripts: not the state directory's projects/",

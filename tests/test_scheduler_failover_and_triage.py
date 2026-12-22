@@ -443,6 +443,24 @@ class SchedulerFailoverOrchestrationTests(UnifiedCase):
         self.assertEqual((restored["harness_id"], restored["model"]), ("claude", "claude-opus-4-6"))
         self.assertNotIn("failover_active", restored)
 
+    def test_butler_request_hung_triggers_auto_failover_and_requeues_on_backup(self):
+        tid = butler_contract.butler_topic_id("oc_dm")
+        self._seed_topic(tid, "oc_dm", {"main_thread": True})
+        job, _ = self._seed_failed_job(tid, "oc_dm", "om_butler_hung", failure_code="request_hung")
+
+        enqueued = []
+        with mock.patch.object(self.codex_app.controls, "requeue",
+                               side_effect=lambda *a, **kw: enqueued.append((a, kw)) or (True, "ok")), \
+                mock.patch.object(quota_failure, "own_login", return_value=False):
+            switched = turn_failover.after_turn(self.gateway, self.claude_app, job, self.ctx)
+
+        self.assertTrue(switched)
+        self.assertEqual(len(enqueued), 1)
+        self.assertEqual(enqueued[0][1]["model_override"], ("gpt-5.4", "high"))
+        saved = load_topic(self.ctx.state_dir, tid)
+        self.assertEqual((saved["harness_id"], saved["model"], saved.get("failover_active")),
+                         ("codex", "gpt-5.4", True))
+
     def test_ordinary_topic_and_project_member_topic_never_auto_failover(self):
         # Ordinary working topic
         self._seed_topic("om_work_1", "oc_dm")

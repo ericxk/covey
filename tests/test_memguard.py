@@ -348,6 +348,10 @@ class CopyTests(unittest.TestCase):
         import shlex
         from covey.core import task_processes
         self.assertEqual(set(memguard.SEARCH_NAMES), task_processes.SEARCH_TOOLS)
+        self.assertEqual(memguard.OWNER_ENVS, task_processes.OWNER_ENVS)
+        self.assertIn('bfs', memguard.SEARCH_NAMES)
+        self.assertIn('bfs', memguard.GROUP_TARGET_COMMS)
+        self.assertIn('bfs', task_processes.SEARCH_TOOLS)
         self.assertEqual(set(memguard.FIND_ACTIONS), task_processes.FIND_ACTIONS)
         for mine, core in ((memguard.SECRET_KV, task_processes.SECRET_VALUE),
                            (memguard.SECRET_FLAG, task_processes.SECRET_FLAG), (memguard.LONG, task_processes.LONG_RUN)):
@@ -424,6 +428,332 @@ class StatusDaemonScanTests(unittest.TestCase):
         self.assertFalse(orphan_report['running'])
         self.assertEqual(orphan_report['extra_daemon_pids'], [202])
         self.assertIn('202', orphan_report['warning'])
+
+
+class SharedDiskWatchdogTests(GuardCase):
+    def _make_guard(self, probe_path, **overrides):
+        config, data = self.config(
+            disk_probe_enabled=True,
+            disk_probe_path=str(probe_path),
+            disk_probe_interval_seconds=0.5,
+            disk_yellow_ms=20.0,
+            disk_yellow_hold_seconds=30.0,
+            disk_red_ms=50.0,
+            disk_red_hold_seconds=10.0,
+            disk_recover_ms=5.0,
+            disk_recover_hold_seconds=60.0,
+            disk_alert_cooldown_seconds=180.0,
+            disk_throttle_enabled=True,
+            disk_throttle_min_d_procs=8,
+            disk_throttle_stop_seconds=0.06,
+            disk_throttle_run_seconds=0.04,
+            container_alert_ratio=2.0,
+            **overrides,
+        )
+        guard = memguard.Guard(memguard.load_config(config))
+        self.addCleanup(guard.shutdown)
+        return guard, data
+
+    def _wait_outbox(self, data, rule, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            found = []
+            outbox = data / 'outbox'
+            if outbox.is_dir():
+                for path in sorted(outbox.glob('*.json')):
+                    try:
+                        item = json.loads(path.read_text())
+                    except (OSError, ValueError):
+                        continue
+                    if item.get('rule') == rule:
+                        found.append(item)
+            if found:
+                return found
+            time.sleep(0.05)
+        return []
+
+    def test_bfs_orphan_reaping_and_enable_merges_builtin_defaults(self):
+        import contextlib
+        import io
+        # 1. Default thresholds match the shared-disk watchdog specification.
+        self.assertEqual(memguard.DEFAULTS['disk_probe_interval_seconds'], 5.0)
+        self.assertEqual(memguard.DEFAULTS['disk_yellow_ms'], 20.0)
+        self.assertEqual(memguard.DEFAULTS['disk_yellow_hold_seconds'], 30.0)
+        self.assertEqual(memguard.DEFAULTS['disk_red_ms'], 50.0)
+        self.assertEqual(memguard.DEFAULTS['disk_recover_ms'], 5.0)
+        self.assertEqual(memguard.DEFAULTS['disk_recover_hold_seconds'], 60.0)
+        self.assertEqual(memguard.DEFAULTS['disk_throttle_stop_seconds'], 0.8)
+        self.assertEqual(memguard.DEFAULTS['disk_throttle_run_seconds'], 0.2)
+        self.assertEqual(memguard.DEFAULTS['disk_throttle_min_d_procs'], 8)
+
+        # 2. cmd_enable merges newly added built-ins (bfs, core daemons) into an older memguard.json.
+        old_cfg = self.run_dir / 'legacy-memguard.json'
+        old_cfg.write_text(json.dumps({
+            'owner': memguard.OWNER,
+            'enabled': True,
+            'data_dir': str(self.run_dir / 'data'),
+            'search_names': ['rg', 'find'],
+            'group_target_comms': ['git', 'find'],
+            'group_protected_cmd_patterns': ['covey_bridge.py', 'custom_watchdog.py'],
+        }))
+        buf = io.StringIO()
+        args = SimpleNamespace(
+            data_dir=str(self.run_dir / 'data'), default_data_dir=None, kill=None,
+            search_kill_mib=None, group_kill_mib=None, group_protect=None,
+            alert_levels_mib=None, rg_guard=None, dry_run=True,
+        )
+        with mock.patch.object(memguard, 'CONFIG', old_cfg), contextlib.redirect_stdout(buf):
+            self.assertEqual(memguard.cmd_enable(args), 0)
+        merged = json.loads(buf.getvalue())['config']
+        self.assertIn('bfs', merged['search_names'])
+        self.assertIn('bfs', merged['group_target_comms'])
+        self.assertIn('covey_state.py', merged['group_protected_cmd_patterns'])
+        self.assertIn('custom_watchdog.py', merged['group_protected_cmd_patterns'])
+
+        # 3. Orphaned bfs adopted by PID 1 with no pipe reader is killed.
+        bfs_bin = Path(self.bin.name) / 'mgt-bfs'
+        bfs_bin.symlink_to(sys.executable)
+        config, data = self.config(
+            search_names=['mgt-bfs'],
+            only_comms=['mgt-bfs'],
+            container_alert_ratio=2.0,
+        )
+        orphan = self.spawn('pipe', str(bfs_bin), SLEEP)
+        time.sleep(0.5)
+        self.assertEqual(memguard.proc_stat(orphan['pid'])['ppid'], 1)
+        beat = self.run_worker(config, 4)
+        self.assertEqual(beat['errors'], 0, beat.get('last_error'))
+        self.assertFalse(alive(orphan['pid']))
+        self.assertTrue(any(e['rule'] == 'orphan' and e['pid'] == orphan['pid'] for e in read_jsonl(data / 'events.jsonl')))
+
+    def test_yellow_alert_attributes_culprit_and_never_throttles(self):
+        probe_file = self.run_dir / 'probe.dat'
+        probe_file.write_bytes(b'ok\n')
+        real_ms = memguard.probe_shared_disk_once(probe_file)
+        self.assertIsNotNone(real_ms)
+        self.assertGreaterEqual(real_ms, 0.0)
+
+        # Spawn a real process in its own session carrying COVEY_OWNER_* markers.
+        state = self.run_dir / 'state'
+        tdir = state / 'runs' / 'om_scan1'
+        tdir.mkdir(parents=True)
+        env = {
+            **os.environ,
+            memguard.TASK_DIR_ENV: str(tdir),
+            memguard.OWNER_TOPIC_ENV: 'T3237',
+            memguard.OWNER_BG_ENV: 'bg-e9eae8',
+            memguard.OWNER_JOB_ENV: '#23237',
+        }
+        proc = subprocess.Popen(
+            [self.prog('mgt-bigpy'), '-c', SLEEP],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env,
+        )
+        self.children.append(proc)
+        time.sleep(0.2)
+        st = memguard.proc_stat(proc.pid)
+        self.assertIsNotNone(st)
+        d_proc = {**st, 'state': 'D', 'age': 5.0}
+
+        # Also test fallback attribution via handoff.json + topic.json + bg.json when COVEY_OWNER_* are absent.
+        tdir_fb = state / 'runs' / 'om_fallback'
+        (tdir_fb / 'bg' / 'bg-abc123').mkdir(parents=True)
+        (state / 'topics' / 'tid-99').mkdir(parents=True)
+        (tdir_fb / 'handoff.json').write_text(json.dumps({'job': {'fields': {'job_id': 9001, 'topic_id': 'tid-99'}}}))
+        (state / 'topics' / 'tid-99' / 'topic.json').write_text(json.dumps({'topic_id': 'tid-99', 'topic_number': 4001}))
+        proc_fb = subprocess.Popen(
+            [self.prog('mgt-bigpy'), '-c', SLEEP],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            env={'PATH': os.environ.get('PATH', ''), memguard.TASK_DIR_ENV: str(tdir_fb)},
+        )
+        self.children.append(proc_fb)
+        time.sleep(0.2)
+        st_fb = memguard.proc_stat(proc_fb.pid)
+        (tdir_fb / 'bg' / 'bg-abc123' / 'bg.json').write_text(json.dumps({'id': 'bg-abc123', 'pgid': st_fb['pgrp'], 'pid': proc_fb.pid}))
+
+        guard, data = self._make_guard(probe_file, only_comms=['mgt-bigpy'])
+        fb_attr = guard.attribute_pgrp(st_fb['pgrp'], [st_fb])
+        self.assertEqual(fb_attr['label'], 'T4001 / bg-abc123 / job-#9001')
+
+        orig_read_text = memguard.read_text
+
+        def fake_read_text(path, limit=65536):
+            if path == f'/proc/{proc.pid}/wchan':
+                return 'lookup_slow'
+            return orig_read_text(path, limit)
+
+        with mock.patch.object(guard.disk_probe, 'poll', return_value=(25.0, False)), \
+                mock.patch.object(memguard, 'read_text', side_effect=fake_read_text):
+            guard.check_shared_disk([d_proc], now=100.0)
+            guard.check_shared_disk([d_proc], now=120.0)  # 20 s < 30 s: no alert yet.
+            self.assertEqual(self._wait_outbox(data, 'disk_slow', timeout=0.2), [])
+            guard.check_shared_disk([d_proc], now=131.0)  # 31 s >= 30 s: yellow alert fires.
+
+        alerts = self._wait_outbox(data, 'disk_slow')
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]['task_dir'], str(tdir))
+        self.assertIn('黄灯', alerts[0]['text'])
+        self.assertIn('T3237 / bg-e9eae8 / job-#23237', alerts[0]['text'])
+        self.assertIn('lookup_slow', alerts[0]['text'])
+        self.assertEqual(guard.throttler.active_pgrps(), {})
+
+    def test_red_light_auto_pulse_throttles_and_auto_recovers_after_60s_below_5ms(self):
+        probe_file = self.run_dir / 'probe-red.dat'
+        probe_file.write_bytes(b'ok\n')
+        tick_file = self.run_dir / 'counter.txt'
+        loop_code = (
+            'import pathlib, time; p = pathlib.Path(' + repr(str(tick_file)) + '); n = 0\n'
+            'while True:\n'
+            '    n += 1; p.write_text(str(n)); time.sleep(0.02)\n'
+        )
+        tdir = self.run_dir / 'state' / 'runs' / 'om_red'
+        tdir.mkdir(parents=True)
+        env = {
+            **os.environ,
+            memguard.TASK_DIR_ENV: str(tdir),
+            memguard.OWNER_TOPIC_ENV: 'T3237',
+            memguard.OWNER_BG_ENV: 'bg-e9eae8',
+            memguard.OWNER_JOB_ENV: '#23237',
+        }
+        proc = subprocess.Popen(
+            [self.prog('mgt-bigpy'), '-c', loop_code],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env,
+        )
+        self.children.append(proc)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not tick_file.exists():
+            time.sleep(0.02)
+        st = memguard.proc_stat(proc.pid)
+        self.assertIsNotNone(st)
+        d_proc = {**st, 'state': 'D', 'age': 5.0}
+
+        guard, data = self._make_guard(probe_file, only_comms=['mgt-bigpy'])
+        orig_read_text = memguard.read_text
+
+        def fake_read_text(path, limit=65536):
+            if path == f'/proc/{proc.pid}/wchan':
+                return 'nfs_lookup'
+            return orig_read_text(path, limit)
+
+        # 1. Sustained red (>50 ms for >= 10 s) engages pulse throttling without killing the process.
+        with mock.patch.object(guard.disk_probe, 'poll', return_value=(68.0, False)), \
+                mock.patch.object(memguard, 'read_text', side_effect=fake_read_text):
+            guard.check_shared_disk([d_proc], now=200.0)  # Starts red hold window.
+            self.assertEqual(guard.throttler.active_pgrps(), {})
+            guard.check_shared_disk([d_proc], now=211.0)  # >= 10 s: red fires and engages pulse throttle!
+
+        self.assertIn(st['pgrp'], guard.throttler.active_pgrps())
+        red_alerts = self._wait_outbox(data, 'disk_throttle')
+        self.assertEqual(len(red_alerts), 1)
+        self.assertIn('红灯', red_alerts[0]['text'])
+        self.assertIn('T3237 / bg-e9eae8 / job-#23237', red_alerts[0]['text'])
+        self.assertIn('SIGSTOP', red_alerts[0]['text'])
+
+        # Wait for at least one pulse cycle; verify progress is preserved and process stays alive.
+        before_pulse = int(tick_file.read_text() or '0')
+        time.sleep(0.28)
+        active = guard.throttler.active_pgrps()
+        self.assertIn(st['pgrp'], active)
+        self.assertGreaterEqual(active[st['pgrp']]['pulses'], 1)
+        self.assertIsNone(proc.poll())
+        self.assertGreater(int(tick_file.read_text() or '0'), before_pulse)
+
+        # 2. Recovery requires < 5 ms for an unbroken 60 s window; any spike resets the timer.
+        with mock.patch.object(guard.disk_probe, 'poll', return_value=(3.0, False)):
+            guard.check_shared_disk([d_proc], now=220.0)
+            guard.check_shared_disk([d_proc], now=260.0)  # 40 s < 60 s -> still throttled.
+        self.assertIn(st['pgrp'], guard.throttler.active_pgrps())
+
+        with mock.patch.object(guard.disk_probe, 'poll', return_value=(12.0, False)):
+            guard.check_shared_disk([d_proc], now=270.0)  # Spike >= 5 ms resets recovery countdown.
+        self.assertIn(st['pgrp'], guard.throttler.active_pgrps())
+
+        with mock.patch.object(guard.disk_probe, 'poll', return_value=(2.0, False)):
+            guard.check_shared_disk([d_proc], now=275.0)  # Restart countdown at 275.
+            guard.check_shared_disk([d_proc], now=325.0)  # 50 s < 60 s -> still throttled.
+            self.assertIn(st['pgrp'], guard.throttler.active_pgrps())
+            guard.check_shared_disk([d_proc], now=336.0)  # 61 s >= 60 s -> auto-released!
+
+        self.assertEqual(guard.throttler.active_pgrps(), {})
+        rec_alerts = self._wait_outbox(data, 'disk_recovered')
+        self.assertEqual(len(rec_alerts), 1)
+        self.assertIn('自动解除脉冲限速', rec_alerts[0]['text'])
+        self.assertIn('T3237 / bg-e9eae8 / job-#23237', rec_alerts[0]['text'])
+
+        # Process resumes full speed and is not left stopped in 'T' state.
+        after_release = int(tick_file.read_text() or '0')
+        time.sleep(0.15)
+        self.assertGreater(int(tick_file.read_text() or '0'), after_release)
+        self.assertNotEqual((memguard.proc_stat(proc.pid) or {}).get('state'), 'T')
+
+    def test_whitelist_protects_core_daemons_and_8_d_state_swarm_qualifies_and_shutdown_resumes(self):
+        probe_file = self.run_dir / 'probe-wl.dat'
+        probe_file.write_bytes(b'ok\n')
+        guard, _ = self._make_guard(
+            probe_file,
+            only_comms=['mgt-bigpy', 'python3', 'systemd', 'bash'],
+            group_protected_cmd_patterns=[*memguard.GROUP_PROTECTED_CMD_PATTERNS, 'custom_daemon.py'],
+        )
+
+        # 1. Core daemons & whitelisted cmdline patterns are ALWAYS protected even with >= 8 D-state or COVEY_OWNER_BG.
+        protected_cases = [
+            ('bridge', 'python3', ['python3', 'bin/covey_bridge.py'], True),
+            ('state', 'python3', ['python3', 'bin/covey_state.py'], True),
+            ('manager', 'python3', ['python3', 'bin/covey_service.py'], True),
+            ('memguard', 'python3', ['python3', 'memguard.py', 'run'], True),
+            ('custom', 'python3', ['python3', 'custom_daemon.py'], True),
+            ('systemd', 'systemd', ['systemd'], False),
+            ('plain_shell', 'bash', ['bash', '-l'], False),
+        ]
+        for idx, (label, comm, argv, has_bg) in enumerate(protected_cases, start=1):
+            pgrp = 90000 + idx
+            members = [{'pid': pgrp + j, 'comm': comm, 'state': 'D', 'ppid': 1, 'pgrp': pgrp,
+                        'starttime': 100 + j, 'rss': 1024, 'age': 10.0} for j in range(10 if label != 'plain_shell' else 1)]
+            with mock.patch.object(guard, 'cmdline', return_value=argv):
+                self.assertTrue(guard.is_pgrp_protected(pgrp, members, has_owner_bg=has_bg), label)
+
+        # Interactive bash inside a COVEY_OWNER_BG command (no daemon inside) IS allowed to be throttled.
+        bg_shell = [{'pid': 91000, 'comm': 'bash', 'state': 'S', 'ppid': 1, 'pgrp': 91000, 'starttime': 1, 'rss': 1024, 'age': 5.0}]
+        with mock.patch.object(guard, 'cmdline', return_value=['bash', '-c', 'python3 scan.py']):
+            self.assertFalse(guard.is_pgrp_protected(91000, bg_shell, has_owner_bg=True))
+
+        # 2. A non-protected swarm with >= 8 D-state workers qualifies even without COVEY_OWNER_BG; protected pgrp does not.
+        swarm_pgrp = 92000
+        protected_pgrp = 93000
+        swarm_procs = [{'pid': swarm_pgrp + i, 'comm': 'mgt-bigpy', 'state': 'D', 'ppid': 1, 'pgrp': swarm_pgrp,
+                        'starttime': 200 + i, 'rss': 1024, 'age': 10.0} for i in range(8)]
+        prot_procs = [{'pid': protected_pgrp + i, 'comm': 'python3', 'state': 'D', 'ppid': 1, 'pgrp': protected_pgrp,
+                       'starttime': 300 + i, 'rss': 1024, 'age': 10.0} for i in range(8)]
+
+        def fake_cmd(pid):
+            if pid >= protected_pgrp:
+                return ['python3', 'bin/covey_state.py']
+            return ['python3', 'scan_overlap.py', '--workers', '8']
+
+        empty_marks = {'task_dir': None, 'topic': None, 'bg': None, 'job': None, 'topic_id': None}
+        with mock.patch.object(guard, 'cmdline', side_effect=fake_cmd), \
+                mock.patch.object(guard, 'env_markers', return_value=empty_marks), \
+                mock.patch.object(guard, '_sample_proc_io_rates', return_value={}), \
+                mock.patch.object(memguard, 'read_text', return_value='path_openat'):
+            culprits = {c['pgrp']: c for c in guard.analyze_disk_culprits(swarm_procs + prot_procs, now=100.0)}
+        self.assertTrue(culprits[swarm_pgrp]['throttle_eligible'])
+        self.assertFalse(culprits[swarm_pgrp]['protected'])
+        self.assertTrue(culprits[protected_pgrp]['protected'])
+        self.assertFalse(culprits[protected_pgrp]['throttle_eligible'])
+
+        # 3. Worker shutdown immediately sends SIGCONT and never leaves a throttled child frozen in 'T'.
+        child = subprocess.Popen(
+            [self.prog('mgt-bigpy'), '-c', SLEEP],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        self.children.append(child)
+        time.sleep(0.15)
+        cst = memguard.proc_stat(child.pid)
+        guard.throttler.engage(cst['pgrp'], {(cst['pid'], cst['starttime'])}, 'T999 / bg-test', has_owner_bg=True)
+        time.sleep(0.12)
+        guard.shutdown()
+        time.sleep(0.05)
+        self.assertEqual(guard.throttler.active_pgrps(), {})
+        self.assertNotEqual((memguard.proc_stat(child.pid) or {}).get('state'), 'T')
 
 
 if __name__ == '__main__':

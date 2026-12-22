@@ -25,6 +25,8 @@ from covey.core.jobs import BridgeReplyJob
 from covey.core.process import open_log_fd, process_identity, signal_group
 from covey.core.run_dir import (ACKS, DONE, EXIT, HANDOFF, INBOX, LOG, REPLIES, REQUESTS, RUNNER, WAKE,
                                          queued_path, read_steady, run_dir, runner_here as here, runner_info)
+from covey.core.task_processes import OWNER_BG_ENV, OWNER_JOB_ENV, OWNER_TOPIC_ENV, format_owner_job
+from covey.core.topics import format_owner_topic
 
 RUNNER_PYTHONPATH = "COVEY_RUNNER_PYTHONPATH"
 # A runner started before its handoff (prestart_runner) waits this long for it, then exits having run
@@ -145,12 +147,15 @@ def registered(directory: Path, pid: int, release: Path, job_id, key: str, harne
             and info.get("harness") == harness)
 
 
-def runner_env() -> dict:
+def runner_env(job=None, ctx=None) -> dict:
     """The bridge's environment for a task runner, without PYTHONPATH entries resolved against the cwd.
 
     An empty or relative entry makes the interpreter read its cwd before it runs any code, and a
     NAS cwd that cannot be read at that moment ends the runner at startup. The runner puts the
-    original back, so the commands its task runs see the bridge's PYTHONPATH."""
+    original back, so the commands its task runs see the bridge's PYTHONPATH. When ``job`` is supplied,
+    stamps internal process-ownership markers (``COVEY_OWNER_TOPIC`` / ``COVEY_OWNER_JOB``) and clears any
+    inherited ``COVEY_OWNER_BG`` so background tools spawned by the turn carry accurate attribution.
+    """
     env = os.environ.copy()
     if "PYTHONPATH" in env:
         entries = env["PYTHONPATH"].split(os.pathsep)
@@ -158,6 +163,20 @@ def runner_env() -> dict:
         if kept != entries:
             cenv.put(env, RUNNER_PYTHONPATH, env["PYTHONPATH"])
             env["PYTHONPATH"] = os.pathsep.join(kept)
+    env.pop(OWNER_BG_ENV, None)
+    if job is not None:
+        state_dir = getattr(ctx, "state_dir", None) if ctx is not None else None
+        topic_id = str(getattr(job, "topic_id", "") or (getattr(ctx, "topic_id", "") if ctx is not None else "") or "")
+        topic_tag = format_owner_topic(state_dir, topic_id)
+        if topic_tag:
+            env[OWNER_TOPIC_ENV] = topic_tag
+        else:
+            env.pop(OWNER_TOPIC_ENV, None)
+        job_tag = format_owner_job(getattr(job, "job_id", None))
+        if job_tag:
+            env[OWNER_JOB_ENV] = job_tag
+        else:
+            env.pop(OWNER_JOB_ENV, None)
     return env
 
 
@@ -182,7 +201,7 @@ def runner_argv(argv, ctx) -> list:
     return [*out, "--state-dir", str(ctx.state_dir), "--workdir", str(ctx.default_workdir)]
 
 
-def _spawn(runtime, directory: Path, *args, log_file: Path | None = None):
+def _spawn(runtime, directory: Path, *args, log_file: Path | None = None, job=None, ctx=None):
     """A task runner of the bridge's own release in ``directory``: (process, release)."""
     # The runner is the bridge's own release: the same code from start to delivery.
     release = Path(runtime.script_path).resolve().parents[1]
@@ -192,7 +211,7 @@ def _spawn(runtime, directory: Path, *args, log_file: Path | None = None):
         # Its own session: stopping the bridge's process group never reaches it. Its cwd is its run
         # directory, which exists: the bridge's (a NAS checkout) once failed to read at interpreter start.
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, cwd=directory,
-                                   start_new_session=True, env=runner_env())
+                                   start_new_session=True, env=runner_env(job=job, ctx=ctx))
     try:
         threading.Thread(target=process.wait, daemon=True, name="task-runner-reaper").start()
     except BaseException:
@@ -226,7 +245,7 @@ def prestart_runner(runtime, job, ctx) -> None:
     log_file = runner_log_path(ctx.state_dir, directory)
     try:
         ensure_private_dir(directory)
-        process, _ = _spawn(runtime, directory, "--await-handoff", nonce, log_file=log_file)
+        process, _ = _spawn(runtime, directory, "--await-handoff", nonce, log_file=log_file, job=job, ctx=ctx)
     except Exception as exc:  # noqa: BLE001 - never the submission's failure: the dispatch starts one as before
         runtime.log(f"task runner prestart unavailable: {type(exc).__name__}")
         return
@@ -273,7 +292,7 @@ def start_runner(runtime, name: str, job, ctx) -> Path:
     else:
         write_json(directory / HANDOFF, handoff, ensure_ascii=False)
         log_file = runner_log_path(ctx.state_dir, directory)
-        process, release = _spawn(runtime, directory, log_file=log_file)
+        process, release = _spawn(runtime, directory, log_file=log_file, job=job, ctx=ctx)
         try:
             _register(directory, process, release, job, name, log_path=log_file)
         except BaseException:
@@ -334,6 +353,7 @@ def compaction_launch(runtime, app, job, ctx) -> SimpleNamespace:
     return SimpleNamespace(
         handoff=handoff,
         spawn=lambda directory: _spawn(
-            runtime, directory, idle_compaction.ARG, log_file=runner_log_path(ctx.state_dir, directory)
+            runtime, directory, idle_compaction.ARG, log_file=runner_log_path(ctx.state_dir, directory),
+            job=job, ctx=ctx,
         )[0],
     )
