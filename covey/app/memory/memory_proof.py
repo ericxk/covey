@@ -22,6 +22,9 @@ from covey.core.memory_gate import Proof, Proven
 from covey.core.message_ref import EDIT_HEAD
 
 _SENTENCE = re.compile(r"[^。！？!?；;\n]*(?:[。！？!?；;]+|\n|$)")
+# What a text with other people's words in it says of them: a merged forward's whole (feishu/forward.py; the short form
+# 「[合并转发 3 条]」 has none), and a group's messages taken as one (app/app.py).
+_OTHERS_TOO = re.compile(r"合并转发消息，共 \d+ 条记录|收到一条合并转发消息|同话题串连续消息（合并判定）")
 
 
 def by_click(access, open_id: str, via: str, *, question: str = "") -> Proven | None:
@@ -67,12 +70,12 @@ def old_words(job, state_dir=None) -> str:
     """The words of who sent the turn of ``job`` (a job or its record) of a release before ``spoken``, out of its
     ``user_text``: of an answer's turn what he answered and added, once its question record (under ``state_dir``) tells them
     from the questions exactly; of a feedback the feedback. '' where his words cannot be told from the Bridge's or a model's:
-    a hand-on, an edited message, an answer whose questions are not found."""
+    a hand-on, an edited message, a merged forward, an answer whose questions are not found."""
     from covey.app.answers import ANSWER_START, FEEDBACK_START, answer_parts
     from covey.app.turns.answer_cards import asked_questions
 
     said = str(job_field(job, "user_text"))
-    if turn_source.kind(job) == turn_source.HANDOVER or said.lstrip().startswith(EDIT_HEAD):
+    if turn_source.kind(job) == turn_source.HANDOVER or said.lstrip().startswith(EDIT_HEAD) or _OTHERS_TOO.search(said):
         return ""
     if said.startswith(FEEDBACK_START):
         return said[len(FEEDBACK_START):]

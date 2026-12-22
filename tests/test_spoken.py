@@ -289,6 +289,9 @@ class DatabaseModeTest(Entries, ButlerUnifiedCase):
     home = staticmethod(db_home)
 
 
+OLD_FORWARD = f"合并转发消息，共 2 条记录。\n\n[1] 发送者：同事甲\n{THEIRS}\n\n[2] 发送者：同事乙\n收到"
+
+
 class OldRecordTest(unittest.TestCase):
     """A record of a release before the field: proved only where nothing but his words can be in its text."""
 
@@ -306,6 +309,10 @@ class OldRecordTest(unittest.TestCase):
                                                                               origin={"message_id": "om_0"})), []),
                 ("an-edit", dict(user_text=EDIT_HEAD + "\n\n" + HIS), []),
                 ("an-answer-whose-question-is-gone", dict(user_text=answer, message_id="retry-1", turn_source=source), []),
+                ("a-merged-forward", dict(user_text=OLD_FORWARD), []),
+                ("one-in-a-group-of-his", dict(user_text="【发送人：用户本人】\n\n" + OLD_FORWARD), []),
+                ("a-groups-messages-taken-as-one", dict(user_text="同话题串连续消息（合并判定）：\n同事甲：" + THEIRS + "\n\n" + HIS), []),
+                ("a-forward-in-short-with-his-words", dict(user_text="[合并转发 2 条]\n" + HIS), ["[合并转发 2 条]\n" + HIS]),
                 ("nobody-said", dict(user_text=HIS, spoken=[]), [])):
             with self.subTest(name):
                 self.assertEqual(self.rows(**record), his)
