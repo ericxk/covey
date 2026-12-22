@@ -18,7 +18,7 @@ from covey.app import availability
 from covey.app.harnesses import enabled_names
 from covey.app.unified import UnifiedBridgeApp
 from covey.app.questions.native_questions import NativeQuestions
-from covey.backends.acp import bridge, client, control as acp_control, errors, offer as offers
+from covey.backends.acp import bridge, client, control as acp_control, errors, events, offer as offers
 from covey.backends.acp.bridge import AcpBackend, ERROR_REPLY, permission_outcome
 from covey.backends.acp.events import AcpEventAdapter
 from covey.core import acp_agents, providers
@@ -1234,6 +1234,92 @@ class AdapterTests(unittest.TestCase):
                        {"sessionUpdate": "tool_call", "toolCallId": ""}, {"sessionUpdate": "tool_call_update"}, {}):
             adapter.accept(update)
         self.assertEqual((self.events, adapter.final()), ([], ""))
+
+    def shown(self, *updates):
+        """The name and detail of the step of one call after ``updates``, the first of which announces it."""
+        adapter = self.adapter()
+        for n, update in enumerate(updates):
+            adapter.accept({"sessionUpdate": "tool_call_update" if n else "tool_call", "toolCallId": "t", **update})
+        step = [data for kind, data in self.events if kind == "tool"][-1]
+        return step["name"], step["detail"]
+
+    def test_a_step_shows_its_command_or_its_file_whatever_shape_the_agent_gives_its_parameters(self):
+        run = {"command": "python3 -m pytest tests -q"}
+        for kind, raw, shown in (
+                ("execute", run, "python3 -m pytest tests -q"),
+                ("execute", json.dumps(run), "python3 -m pytest tests -q"),  # JSON as text.
+                ("execute", json.dumps(json.dumps(run)), "python3 -m pytest tests -q"),
+                ("execute", "python3 -m pytest tests -q", "python3 -m pytest tests -q"),  # Bare words, by the kind.
+                ("execute", '[ -f a.py ] && ls "a b"', '[ -f a.py ] && ls "a b"'),
+                ("execute", "true", "true"),
+                ("execute", {"cmd": "ls -la", "workdir": "/repo"}, "ls -la"),
+                ("execute", {"cmd": ["bash", "-lc", "pytest -q"]}, "bash -lc 'pytest -q'"),
+                ("execute", ["git", "status"], "git status"),
+                ("execute", {"arguments": json.dumps(run)}, "python3 -m pytest tests -q"),  # One level down.
+                ("execute", {"input": {"args": run}}, "python3 -m pytest tests -q"),
+                ("execute", {"command": "ls", "description": "列目录"}, "列目录 · ls"),
+                ("read", '{"file_path": "src/a.py", "limit": 5}', "src/a.py"),
+                ("read", "src/a.py", "src/a.py"),
+                ("edit", {"target_file": "src/b.py"}, "src/b.py"),
+                ("search", "[a-z]+_id", "[a-z]+_id"),
+                ("search", {"query": "怎么部署"}, "怎么部署"),
+                ("search", {"workdir": "/repo"}, "/repo")):
+            with self.subTest(kind=kind, raw=raw):
+                self.assertEqual(self.shown({"kind": kind, "title": "工具名", "rawInput": raw})[1], shown)
+
+    def test_parameters_cut_short_still_say_the_command_or_the_file(self):
+        for kind, raw, shown in (
+                ("execute", '{"command": "cd /repo\\npython3 -m pytest tes', "cd /repo\npython3 -m pytest tes…"),
+                ("edit", '{"path": "src/a.py", "content": "见 \\"path\\": \\"no.py\\" 和 \\u4e', "src/a.py"),
+                ("edit", {"raw": '{"path": "src/a.py", "content": "' + "x" * 9000}, "src/a.py"),
+                ("edit", '{"content": "没有路径', "write_file")):
+            with self.subTest(kind=kind, shown=shown):
+                self.assertEqual(self.shown({"kind": kind, "title": "write_file", "rawInput": raw})[1], shown)
+
+    def test_a_call_without_parameters_shows_its_title_or_its_file(self):
+        gone = {"rawInput": {"truncated": True}, "locations": {"truncated": True}}
+        self.assertEqual(self.shown({"kind": "execute", "title": "run_command: python3 -m pytest…", **gone})[1],
+                         "run_command: python3 -m pytest…")
+        at = {"rawInput": {"truncated": True}, "locations": [{"path": "docs/a.md"}]}
+        self.assertEqual(self.shown({"kind": "edit", "title": "edit_file", **at})[1], "docs/a.md")
+        self.assertEqual(self.shown({"kind": "execute", "title": "exec: run_command, read_file", **at})[1],
+                         "exec: run_command, read_file")  # A command is not the file it reads.
+        self.assertEqual(self.shown({"kind": "execute", **at})[1], "docs/a.md")
+        for raw in (None, "", 7, [], {}, {"limit": 3}):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.shown({"kind": "read", "title": "read_file", "rawInput": raw})[1], "read_file")
+        self.shown({"kind": "read", "title": "read_file", "rawInput": "[" * 100000})  # Too deep to parse: no failure.
+
+    def test_parameters_that_come_after_the_call_are_shown_and_what_comes_after_them_does_not_hide_them(self):
+        """An agent may announce a call before it knows its parameters, and say a title or a file of it later."""
+        call = {"kind": "execute", "title": "run_command", "rawInput": {}}
+        self.assertEqual(self.shown(call), ("bash", "run_command"))
+        late = {"rawInput": json.dumps({"command": "make test"}), "status": "in_progress"}
+        self.assertEqual(self.shown(call, late), ("bash", "make test"))
+        self.assertEqual(self.shown(call, {"rawInput": "make test"}), ("bash", "make test"))  # The kind is the call's.
+        for after in ({"status": "completed"}, {"title": "跑完了", "status": "completed"}, {"locations": [{"path": "Makefile"}]}):
+            with self.subTest(after=after):
+                self.assertEqual(self.shown(call, late, after)[1], "make test")
+
+    def test_a_web_address_loses_what_may_carry_a_token_wherever_the_agent_puts_it(self):
+        address, bare = "https://user:pw@example.com/a/b?ticket=PRIVATE#frag", "https://example.com/a/b"
+        for update in ({"rawInput": {"url": address}}, {"rawInput": json.dumps({"url": address})}, {"rawInput": address},
+                       {"rawInput": {"path": address}}, {"rawInput": '{"url": "' + address}, {"title": address},
+                       {"locations": [{"path": address}]}):
+            for kind in ("fetch", "read", "other"):
+                with self.subTest(update=update, kind=kind):
+                    shown = self.shown({"kind": kind, "title": "web_fetch: " + address, **update})[1]
+                    self.assertIn(bare, shown)
+                    self.assertNotIn("PRIVATE", shown)
+                    self.assertNotIn("pw", shown)
+        self.assertEqual(self.shown({"kind": "fetch", "title": f"打开 {address}，再看"})[1][:len("打开 " + bare)], "打开 " + bare)
+
+    def test_a_long_command_is_kept_to_its_tests_and_a_cut_one_says_so(self):
+        script = "\n".join(f"export V{n}=1" for n in range(60)) + "\npython3 -m pytest tests -q"
+        self.assertGreater(len(script), 500)
+        self.assertEqual(self.shown({"kind": "execute", "rawInput": {"command": script}})[1], script)
+        cut = self.shown({"kind": "execute", "rawInput": {"command": "x" * 9000}})[1]
+        self.assertEqual((len(cut), cut[-1]), (events.TOOL_CHARS, "…"))
 
     def test_a_step_still_running_at_the_end_ends_with_the_turn(self):
         adapter = self.adapter()

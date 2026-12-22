@@ -451,13 +451,23 @@ def shown_command(detail):
     return safe_text(text, None)
 
 
+def bare_url(value):
+    """The address ``value`` without its login, port, query and fragment, which may carry a token; "网页地址" for one that
+    cannot be read."""
+    try:
+        url = urlsplit(value)
+        return urlunsplit((url.scheme, url.hostname or "", url.path, "", ""))
+    except ValueError:
+        return "网页地址"
+
+
 def tool_detail(inputs, keys, fallback="", said=""):
     """A tool step's one-line detail: the first of ``keys`` that ``inputs`` has (each backend keeps its own
     order: Claude shows Grep's pattern, dsh its path), else ``fallback``. ``said``: what the model said
     the call is for beside its parameters (Antigravity's toolSummary, backends/agy/trajectory.py), which leads the
     detail ("<purpose> · <parameter>"). A command leads with the model's own one-line purpose: ``said``, its
     description (Claude Code's), else a comment it began the command with (``command_purpose``); a URL loses its
-    query and fragment, which may carry a token (dsh showed ``?token=…`` on the card and in traces/)."""
+    query and fragment (``bare_url``: dsh showed ``?token=…`` on the card and in traces/)."""
     if not isinstance(inputs, dict):
         return fallback
     key = next((k for k in keys if inputs.get(k)), None)
@@ -466,13 +476,7 @@ def tool_detail(inputs, keys, fallback="", said=""):
     if key == "command":
         purpose = said or inputs.get("description") or command_purpose(inputs[key])
         return f"{purpose} · {inputs[key]}" if purpose else str(inputs[key])
-    value = str(inputs[key])
-    if key == "url":
-        try:
-            url = urlsplit(value)
-            value = urlunsplit((url.scheme, url.hostname or "", url.path, "", ""))
-        except ValueError:
-            value = "网页地址"
+    value = bare_url(str(inputs[key])) if key == "url" else str(inputs[key])
     return f"{said} · {value}" if said else value
 
 

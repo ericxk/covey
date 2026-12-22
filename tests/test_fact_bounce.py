@@ -17,6 +17,7 @@ from support import make_job
 from support.world import UnifiedCase
 from test_question_bounce import choice, finished
 from covey.app.turns import fact_bounce, question_bounce, runner, worker
+from covey.backends.acp.events import AcpEventAdapter
 from covey.core import background, fact_check, health_scan, turn_source
 from covey.core.harness import RunCallbacks
 from covey.core.jobs import find_job_record
@@ -34,6 +35,17 @@ def traced(*steps):
     trace = ToolTrace()
     for n, (name, detail) in enumerate(steps, 1):
         step(trace, name, detail, n)
+    return trace
+
+
+def acp_traced(*calls):
+    """The trace of an ACP turn: each call ``(kind, rawInput)`` announced by its tool's name alone, its parameters after it."""
+    trace = ToolTrace()
+    adapter = AcpEventAdapter(trace.accept, time.time)
+    for n, (kind, raw) in enumerate(calls):
+        call = {"toolCallId": f"c{n}"}
+        adapter.accept({"sessionUpdate": "tool_call", "kind": kind, "title": "tool", "rawInput": {}, **call})
+        adapter.accept({"sessionUpdate": "tool_call_update", "rawInput": raw, "status": "completed", **call})
     return trace
 
 
@@ -205,6 +217,18 @@ class SendBackTest(unittest.TestCase):
         self.assertIn("fact send-back job=#9 reasons=tests files=[]", self.logs)
         step(self.job.tool_trace, "bash", "python3 -B scripts/test_map.py run --why x", 2)
         self.assertIsNone(self.sent(CLAIM))
+
+    def test_an_acp_agents_tests_are_seen_whatever_shape_it_gives_its_command_and_a_turn_that_ran_none_goes_back(self):
+        command = "python3 -B scripts/test_map.py run --why x"
+        for raw in ({"command": command}, json.dumps({"command": command}), command, '{"command": "' + command,
+                    {"raw": json.dumps({"cmd": command})}):
+            with self.subTest(raw=raw):
+                self.job.tool_trace = acp_traced(("edit", {"path": str(self.root / "pkg" / "core" / "real.py")}), ("execute", raw))
+                self.assertIsNone(self.sent(CLAIM))
+        for raw in ({"command": "git status"}, json.dumps({"command": "git status"}), "git status"):
+            with self.subTest(raw=raw):
+                self.job.tool_trace = acp_traced(("edit", str(self.root / "pkg" / "core" / "real.py")), ("execute", raw))
+                self.assertEqual(self.sent(CLAIM).reasons, (fact_check.TESTS,))
 
     def test_a_plan_a_condition_or_a_failure_is_no_claim(self):
         for reply in ("测试通过后再合并。", "若单测失败则回退。", "如果测试全部通过就部署。", "测试没有通过，还在查。",
