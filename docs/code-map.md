@@ -276,6 +276,7 @@
 
 | 文件 | 管什么 |
 | --- | --- |
+| `app/steer/lost_notice.py` | The line that says a supplement (补充) was lost: whether it is said, where, and in what words |
 | `app/steer/quick_ask.py` | 忙时快问: the owner asks how a topic stands in its thread while it runs a long turn, and a read-only look answers … |
 | `app/steer/source_watch.py` | The owner recalled or edited a message the Bridge acts on: its task stops, or takes the new words |
 | `app/steer/steer_forms.py` | The 补充 forms of a task: a 补充 click, the form (steer_form_card), a submitted form (submit_steer_form |

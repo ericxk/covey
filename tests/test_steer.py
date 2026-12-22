@@ -1535,7 +1535,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         delivery = self.delivery("om_next")
         self.assertEqual(delivery["status"], "uncertain")
         self.assertNotIn("om_next", self.drawn)
-        self.assertEqual(self.said(), ["这条补充送达没有确认，不会自动重发。需要的话再说一次。"])
+        self.assertEqual(self.said(), ["有一条补充不确定有没有送到任务 #1，没有重发（「x」）；没看到回应的话再说一次。"])
         self.assertIn("未确认", self.line_on_task())
         self.ended()
         self.assertEqual(self.others(), [])  # Rule 6: it may have arrived, so it is never queued by itself.
@@ -1564,7 +1564,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.running.cancel_event.set()  # The owner stopped the turn and what came with it.
         self.ended()
         self.assertEqual(self.others(), [])  # Nothing queued by itself.
-        self.assertEqual(self.said(), ["这条补充没有送到：任务已结束，模型没有读到。需要的话再说一次。"])
+        self.assertEqual(self.said(), ["有一条补充没赶上任务 #1：在它读到之前任务就结束了，没有自动接着做（「等一下」）；需要的话再说一次。"])
         self.assertNotIn("requeue_next", self.delivery("om_next"))
 
     def test_one_held_until_the_task_could_take_it_becomes_the_next_round_when_it_ends_first(self):

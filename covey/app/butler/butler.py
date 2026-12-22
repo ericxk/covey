@@ -57,6 +57,7 @@ from covey.core import progress as turn_progress
 from covey.core.board_read import ended_at, topic_label as topic_words
 from covey.core.attachments import message_words
 from covey.core.checkpoint import checkpoint_steps
+from covey.core.deliveries import delivery_path, read_delivery
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import context_for_job, harness_of, job_key, job_path, read_job_record, upsert_job_record
 from covey.core.locks import LOCK, shared_file_lock
@@ -95,8 +96,6 @@ GOOD_ENDS = frozenset({"done", "waiting_user", "continued"})  # The turn saw the
 GROUPS = (("waiting", turn_words.GROUP_NAMES["waiting"]), ("result", turn_words.GROUP_NAMES["result"]),
           ("running", turn_words.GROUP_NAMES["running"]), ("opened", "管家开的话题"))
 NO_RECEIPTS = "最近有结果（没有已读记录，不知道用户看没看）"
-SUPPLEMENT_UNCERTAIN = "这条补充不确定送到了没有，没有重发。没看到回应的话再发一次。"
-SUPPLEMENT_LOST = "这条补充这一轮没有读到，也没有重发。还需要的话再发一次。"
 # Messages with no words of the owner's own: what Feishu forwards, shares or uploads. Text and post count by their text.
 WORDLESS_TYPES = frozenset({"interactive", "merge_forward", "image", "file", "media", "video", "audio", "sticker",
                             "share_chat", "share_user", "share_calendar_event", "location", "folder"})
@@ -616,7 +615,7 @@ class Butler:
         except SteerUncertain:
             self.runtime.log(f"main thread supplement uncertain job=#{job.job_id} message={message[-10:]}")
             inbound_ledger.note(ctx.state_dir, message, "supplement", topic_id=job.topic_id, job_id=job.job_id)
-            app.reply(ctx, chat, SUPPLEMENT_UNCERTAIN, app.key("main-supplement", message))
+            steering.tell_lost(ctx, read_delivery(delivery_path(ctx.state_dir, job.topic_id, message)))
             return True
         except SteerRefused as exc:
             self.runtime.log(f"main thread supplement queued instead job=#{job.job_id}: {exc}")

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -16,8 +18,9 @@ from support.world import TopicFixture
 
 from covey.app.turns import detached
 from covey.core import butler, collab, projects, turn_source
-from covey.core.deliveries import delivery_path, on_arrival, read_delivery, update_delivery
-from covey.core.jobs import context_for_job
+from covey.core.deliveries import delivery_path, on_arrival, read_delivery, save_delivery, update_delivery
+from covey.core.jobs import context_for_job, upsert_job_record
+from covey.core.spaces import save_space
 
 
 SOURCE = {"kind": "relay", "asserted_by": "owner", "origin": {"message_id": "om_owner"}, "via": "butler"}
@@ -179,8 +182,8 @@ class HandedSteerTest(TopicFixture, unittest.TestCase):
             self.app.steering.settle_steer(context_for_job(self.ctx, self.running), self.running, "main-abc",
                                            status="uncertain", error="后端没有确认收到")
         self.assertEqual(self.others(), [])
-        line, = [line for line in self.lines() if "没赶上" in line]
-        self.assertIn("可能没有送到", line)
+        line, = self.lines()
+        self.assertIn("不确定有没有送到", line)
 
     def test_a_task_runner_marks_them_and_its_bridge_queues_them_whatever_the_topic_steer_switch(self):
         self.hand()
@@ -218,7 +221,7 @@ class HandedSteerTest(TopicFixture, unittest.TestCase):
             self.app.steering.queue_lost(context_for_job(self.ctx, self.running), self.running)
         rec = read_delivery(self.path("main-transient"))
         self.assertFalse(rec["requeue_next"])
-        self.assertTrue(any("未能自动重新排队" in line for line in self.lines()), self.lines())
+        self.assertTrue(any("没能自动重新排队" in line for line in self.lines()), self.lines())
 
     def test_requeue_persists_queued_state_before_post_enqueue_reaction_failure(self):
         self.hand("main-reactfail")
@@ -289,11 +292,16 @@ class HandedSteerTest(TopicFixture, unittest.TestCase):
         self.assertEqual(user_rows[0].get("source_op"), op_id)
 
 
-class CoordinatorLostTest(TopicFixture, unittest.TestCase):
-    """The butler and a project's lead have no thread of their own: what their turn did not take is said at the chat's top
-    level by name, or under his own message; never under an older message their context still answers."""
+class LostNoticeTest(TopicFixture, unittest.TestCase):
+    """app/steer/lost_notice.py: every way a supplement is lost says so through the one line, its place and words the same
+    whichever way it was. Its words are the owner's: never at the top level of a chat others read."""
 
     PID = "b1c2d3e4f5a6"
+    CHAT = "oc_chat"
+    WORDS = "把漏掉的补跑完"
+    # How it is lost: it may have arrived, the owner stopped its turn, it could not be queued, queuing it raised.
+    MAYBE = ("uncertain", "maybe-queued")  # These two may run already.
+    WAYS = ("uncertain", "stopped", "not-queued", "maybe-queued")
 
     def setUp(self):
         super().setUp()
@@ -302,50 +310,143 @@ class CoordinatorLostTest(TopicFixture, unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.state = self.ctx.state_dir
-        self.lead = projects.lead_topic_id("oc_chat", self.PID)
-        write_topic(self.state, topic_id=self.lead, chat_id="oc_chat", project=projects.project_field(self.PID, projects.LEAD))
-        projects.create(self.state, projects.new_record(chat_id="oc_chat", name="集成交付", goal="交付", project_id=self.PID, now=1.0))
-        projects.update(self.state, self.PID, lambda record: record.update(lead_topic_id=self.lead))
-        self.reply = self.app.messenger.reply = mock.Mock(return_value=True)
+        self.app.harness.context = self.ctx
+        self.butler = butler.butler_topic_id(self.CHAT)
+        self.lead = self.a_lead(self.CHAT, self.PID)
+        self.sent = self.app.messenger.send_message = mock.Mock(return_value=True)
 
-    def lost(self, topic, mid, status="uncertain"):
-        """Both ways a coordinator's words are lost: (where it was said, what) of each."""
-        ctx = dataclasses.replace(self.ctx, topic_id=topic, reply_to_message_id="om_older")
-        record = {"mid": mid, "topic_id": topic, "status": status, "shown": "把漏掉的补跑完"}
-        self.reply.reset_mock()
-        self.app.steering.tell_topic_lost(ctx, SimpleNamespace(job_id=88, topic_id=topic, chat_id="oc_chat"), record)
-        self.app.steering._tell_handed_requeue_issue(ctx, "oc_chat", record)
-        return [(call.args[0].reply_to_message_id, call.args[2]) for call in self.reply.call_args_list]
+    def a_lead(self, chat, pid, **fields):
+        lead = projects.lead_topic_id(chat, pid)
+        write_topic(self.state, topic_id=lead, chat_id=chat, harness_id="claude", workdir=str(self.root),
+                    workspace_name="unit", project=projects.project_field(pid, projects.LEAD))
+        projects.create(self.state, projects.new_record(chat_id=chat, name="集成交付", goal="交付", project_id=pid, now=1.0))
+        projects.update(self.state, pid, lambda record: record.update(lead_topic_id=lead, **fields))
+        return lead
 
-    def test_a_leads_and_the_butlers_are_said_at_the_top_level_by_name(self):
-        for topic, who in ((self.lead, "专项「集成交付」负责人"), (butler.butler_topic_id("oc_chat"), "管家")):
-            for mid in ("web-op-99", "edit-web-99", "edit-web-op-99-1796458598020", "requeue-1f2e", "main-abc"):
-                with self.subTest(who=who, mid=mid):
-                    late, unqueued = self.lost(topic, mid)
-                    self.assertEqual((late[0], unqueued[0]), ("", ""))
-                    self.assertTrue(late[1].startswith(f"{who}有一条补充没赶上任务 #88：可能没有送到"), late[1])
-                    self.assertTrue(unqueued[1].startswith(f"{who}有一条补充未能自动重新排队"), unqueued[1])
-                    self.assertIn("把漏掉的补跑完", late[1])
+    def a_topic(self, root, chat=CHAT, **fields):
+        topic = f"topic-{root or 'none'}-{chat}"
+        write_topic(self.state, topic_id=topic, chat_id=chat, harness_id="claude", workdir=str(self.root),
+                    workspace_name="unit", root_id=root, **fields)
+        return topic
+
+    def lost(self, topic, mid, how="uncertain", chat=CHAT, reply_to="", job=None):
+        """The supplement ``mid`` of ``topic`` lost as ``how`` says, the way the Bridge loses one: [(where it was said, the
+        line)]. ``reply_to``: what the turn's own context answers."""
+        path = delivery_path(self.state, topic, mid)
+        key = f"om_run_{how}:88"
+        thread = butler.traits_at(self.state, topic, chat).has_thread
+        save_delivery(path, {"schema_version": 1, "token": path.stem, "mid": mid, "topic_id": topic, "chat_id": chat,
+                             "job_id": 88, "job_key": key, "status": "held", "shown": self.WORDS, "saved_at": time.time(),
+                             "requeue": {"text": self.WORDS, "prompt": self.WORDS, **({"topic": True} if thread else {})}})
+        upsert_job_record(self.state, key, topic_id=topic, chat_id=chat, status="done", **(job or {}))
+        ctx = dataclasses.replace(self.ctx, topic_id=topic, reply_to_message_id=reply_to)
+        turn = SimpleNamespace(job_id=88, topic_id=topic, chat_id=chat, message_id=key, timings={}, cancel_event=threading.Event())
+        steering = self.app.steering
+        raised = {"not-queued": ValueError("没有排上"), "maybe-queued": RuntimeError("写到一半")}.get(how)
+        self.sent.reset_mock()
+        with mock.patch("covey.app.steer.steering.background.start", side_effect=lambda _, fn, *a: fn(*a)), \
+                mock.patch.object(steering, "_requeue", side_effect=raised), \
+                mock.patch.object(steering, "_requeue_target_state", return_value=(ctx, "")):
+            if how == "stopped":
+                turn.cancel_event.set()
+            steering.settle_steer(ctx, turn, mid, status="uncertain" if how == "uncertain" else "refused", error="没有送到")
+        return [(call.kwargs.get("reply_to_message_id"), call.args[2]) for call in self.sent.call_args_list]
+
+    def test_the_butlers_and_a_leads_from_the_page_are_said_at_the_top_level_by_name(self):
+        for topic, who in ((self.lead, "专项「集成交付」负责人"), (self.butler, "管家")):
+            for how in self.WAYS:
+                for mid in ("web-op-99", "edit-web-99", "edit-web-op-99-1796458598020", "requeue-1f2e", "main-abc"):
+                    with self.subTest(who=who, how=how, mid=mid):
+                        (where, line), = self.lost(topic, mid, how, reply_to="om_older")
+                        self.assertEqual(where, "")  # Never under the older message its turn answers.
+                        self.assertTrue(line.startswith(f"{who}有一条补充"), line)
+                        self.assertIn(f"（「{self.WORDS}」）", line)
 
     def test_one_he_sent_in_feishu_is_said_under_that_message(self):
-        self.assertEqual([where for where, _ in self.lost(self.lead, "om_his")], ["om_his", "om_his"])
-        self.assertEqual([where for where, _ in self.lost(self.lead, "edit-om_his-1796458598020")], ["om_his", "om_his"])
+        for topic in (self.lead, self.butler):
+            for how in self.WAYS:
+                for mid in ("om_his", "edit-om_his-1796458598020"):
+                    with self.subTest(how=how, mid=mid):
+                        (where, line), = self.lost(topic, mid, how, reply_to="om_older")
+                        self.assertEqual(where, "om_his")
+                        self.assertTrue(line.startswith("这条补充"), line)
+
+    def test_a_topics_is_said_in_its_thread(self):
+        topic = self.a_topic("om_root")
+        for how in self.WAYS:
+            for reply_to in ("om_root", "", "web-topic-root"):  # The turn's context lost it: its topic.json still has it.
+                with self.subTest(how=how, reply_to=reply_to):
+                    (where, line), = self.lost(topic, "web-op-1", how, reply_to=reply_to)
+                    self.assertEqual(where, "om_root")
+                    self.assertTrue(line.startswith("有一条补充"), line)
+
+    def test_with_no_real_message_of_its_thread_nothing_reaches_the_groups_top_level(self):
+        team = "oc_team_group"
+        for root in ("", "web-topic-root"):
+            topic = self.a_topic(root, team)
+            for how in self.WAYS:
+                for reply_to in ("", root):
+                    with self.subTest(root=root, how=how, reply_to=reply_to):
+                        self.assertEqual(self.lost(topic, "web-op-1", how, chat=team, reply_to=reply_to), [])
+
+    def test_a_coordinators_is_never_said_at_the_top_level_of_a_chat_others_read(self):
+        team = "oc_team_group"
+        save_space(self.state, team, "team")
+        lead = self.a_lead(team, "c1c2c3c4c5c6")
+        for how in self.WAYS:
+            with self.subTest(how=how):
+                self.assertEqual(self.lost(lead, "web-op-1", how, chat=team), [])
+                self.assertEqual([where for where, _ in self.lost(lead, "om_his", how, chat=team)], ["om_his"])
+
+    def test_a_lead_whose_project_is_over_or_gone_says_nothing(self):
+        for number, fields in enumerate(({"state": projects.DONE}, {"state": projects.CANCELLED, "state_reason": projects.DOWNGRADED},
+                                         {"state": projects.CANCELLED, "state_reason": projects.MERGED})):
+            lead = self.a_lead(self.CHAT, f"d1d2d3d4d5d{number}", **fields)
+            for how in self.WAYS:
+                with self.subTest(fields=fields, how=how):
+                    self.assertEqual(self.lost(lead, "web-op-1", how), [])
+        gone = projects.lead_topic_id(self.CHAT, "e1e2e3e4e5e6")
+        write_topic(self.state, topic_id=gone, chat_id=self.CHAT, project=projects.project_field("e1e2e3e4e5e6", projects.LEAD))
+        self.assertEqual([line for how in self.WAYS for line in self.lost(gone, "web-op-1", how)], [])
+
+    def test_a_lead_with_no_name_is_called_the_projects_lead(self):
+        projects.update(self.state, self.PID, lambda record: record.update(name=" "))
+        (_, line), = self.lost(self.lead, "web-op-1")
+        self.assertTrue(line.startswith("专项负责人有一条补充"), line)
 
     def test_nothing_is_said_where_nobody_reads_it(self):
-        self.assertEqual(self.lost(collab.channel_id("c1", "helper-1"), "web-op-1"), [])
-        with mock.patch.dict(os.environ, {projects.ENV: "0"}):  # The lead is sealed (core/butler.py LEAD_SEALED).
-            self.assertEqual(self.lost(self.lead, "web-op-1"), [])
-        butler_topic = butler.butler_topic_id("oc_chat")
-        job = SimpleNamespace(job_id=88, topic_id=butler_topic, chat_id="oc_chat")
-        with mock.patch.object(self.app.runtime.access, "feishu_deliverable", return_value=False):  # The web page's alone.
-            self.assertEqual(self.lost(self.lead, "web-op-1") + self.lost(butler_topic, "web-op-1"), [])
-            ctx = dataclasses.replace(self.ctx, topic_id=butler_topic)
-            self.app.steering.tell_butler_lost(ctx, job, {"mid": "web-op-1"})
-            self.app.steering._tell_butler_requeue_failed(ctx, "oc_chat", "web-op-1")
-            self.app.steering.tell_requeue_unsure(ctx, "oc_chat", "web-op-1")
-            self.reply.assert_not_called()
-        self.app.steering.tell_butler_lost(dataclasses.replace(self.ctx, topic_id=butler_topic), job, {"mid": "om_his"})
-        self.assertEqual(self.reply.call_args.args[0].reply_to_message_id, "om_his")
+        helper = collab.channel_id("c1", "helper-1")
+        write_topic(self.state, topic_id=helper, chat_id=self.CHAT, root_id="om_root")
+        contact = self.a_topic("om_contact", proxy={"contact": "ou_friend"})
+        page = self.a_topic("om_page")
+        for how in self.WAYS:
+            with self.subTest(how=how):
+                self.assertEqual(self.lost(helper, "web-op-1", how), [])
+                self.assertEqual(self.lost(contact, "web-op-1", how, reply_to="om_contact"), [])  # The contact would read it.
+                self.assertEqual(self.lost(page, "web-op-1", how, reply_to="om_page", job={"web_reply": "page"}), [])
+                with mock.patch.dict(os.environ, {projects.ENV: "0"}):  # The lead is sealed (core/butler.py LEAD_SEALED).
+                    self.assertEqual(self.lost(self.lead, "web-op-1", how), [])
+                with mock.patch.dict(os.environ, {butler.ENV: "0"}):
+                    self.assertEqual(self.lost(self.lead, "web-op-1", how) + self.lost(self.butler, "web-op-1", how), [])
+                with mock.patch.object(self.app.runtime.access, "feishu_deliverable", return_value=False):  # The page's alone.
+                    self.assertEqual(self.lost(self.lead, "web-op-1", how) + self.lost(self.butler, "web-op-1", how), [])
+
+    def test_one_that_may_run_already_is_not_asked_for_again_outright(self):
+        """A second copy of what may have arrived, or may be queued, would run twice."""
+        topic = self.a_topic("om_root")
+        for how in self.WAYS:
+            for where, mid in ((topic, "web-op-1"), (self.lead, "web-op-1"), (self.butler, "web-op-1"), (self.butler, "om_his"),
+                               (self.lead, "om_his")):
+                with self.subTest(how=how, where=where, mid=mid):
+                    (_, line), = self.lost(where, mid, how)
+                    self.assertEqual("没看到回应的话" in line, how in self.MAYBE, line)
+
+    def test_two_topics_that_lost_one_edit_each_say_so(self):
+        keys = set()
+        for root in ("om_one", "om_two"):
+            self.lost(self.a_topic(root), "edit-om_his-1796458598020")
+            keys.add(self.sent.call_args.args[3])
+        self.assertEqual(len(keys), 2)  # One message id, passed on to both (app/steer/source_watch.py).
 
 
 if __name__ == "__main__":

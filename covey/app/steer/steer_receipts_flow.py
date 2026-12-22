@@ -19,6 +19,7 @@ from covey.core.statuses import RUNNING
 from covey.core.locks import resource_lock
 from covey.app import butler_reactions
 from covey.app.card_lanes import after_ack
+from covey.app.steer.lost_notice import MAYBE_QUEUED
 from covey.app.submission import HarnessChanged
 
 REQUEUE_UNCONFIRMED = "重新排队已提交，结果未确认；不会重复排队，需要时请直接在本话题再发送一次"
@@ -65,17 +66,7 @@ class SteerReceiptFlow:
                                                       and not record.get("merged"))
         if not lost or record.get("requeued_job_id") or requeuing(record):
             return True
-        from covey.app.access import topic_feishu_deliverable
-        if not topic_feishu_deliverable(
-            getattr(self.runtime, "access", None), ctx.state_dir, record.get("chat_id", ""),
-            str(record.get("topic_id") or getattr(ctx, "topic_id", "")),
-        ):
-            return True  # Quiet branch or non-Feishu chat: the delivery record says it on the page.
-        said = ("这条补充送达没有确认，不会自动重发" if status == "uncertain"
-                else f"这条补充没有送到：{stage_line(record)}")
-        self.messenger.reply(ctx, record.get("chat_id", ""), f"{said}。需要的话再说一次。",
-                             self.voice.key("steer-cardless", f"{record.get('token') or ''}-{status}"),
-                             voice=self.voice)
+        self.tell_lost(ctx, record, MAYBE_QUEUED if record.get("requeue_state") == "uncertain" else "")
         return True
 
     def withdraw_steer(self, ctx, chat, raw, mid):

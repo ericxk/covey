@@ -23,6 +23,7 @@ from covey.app import butler_harness
 from covey.app.turns import detached, runner_spawn
 from covey.app.butler import compact_runner, idle_compaction
 from covey.app.butler import butler as session
+from covey.app.steer import lost_notice
 from covey.backends.claude.compaction import command as compaction_command
 from covey.backends.claude.argv import stream_argv, turn_env
 from covey.core import butler, butler_settings, inbound_ledger, principles
@@ -548,7 +549,7 @@ class SupplementTest(ButlerUnifiedCase):
         self.assertEqual(len(self.butler_jobs()), 1)
         self.app.messenger.send_message.assert_called_once()
         args, kwargs = self.app.messenger.send_message.call_args
-        self.assertEqual(args[2], session.SUPPLEMENT_UNCERTAIN)
+        self.assertEqual(args[2], lost_notice.SUPPLEMENT_UNCERTAIN)
         self.assertEqual(kwargs['reply_to_message_id'], 'om_2')
 
     def test_a_queued_turn_takes_it_with_its_request(self):
@@ -602,7 +603,7 @@ class SupplementTest(ButlerUnifiedCase):
         self.assertEqual((again.message_id, again.reply_to_message_id, again.topic_id), ('om_2', 'om_2', BUTLER))
         self.assertEqual((again.user_text, again.prompt_text, again.sender_id), ('more om_2', 'more om_2', 'owner'))
         self.assertEqual([j.message_id for j in self.butler_jobs()], ['om_2'])
-        self.assertNotIn(session.SUPPLEMENT_LOST, [text for text, _ in self.lines()])
+        self.assertNotIn(lost_notice.SUPPLEMENT_LOST, [text for text, _ in self.lines()])
         # Placed as a new message is: no card yet in the 话题区 layout, OnIt on the owner's message itself.
         self.assertEqual((again.card_deferred, job.card_deferred), (True, True))
         self.assertIn(('om_2', 'OnIt'), [call.args[1:3] for call in self.app.messenger.react.call_args_list])
@@ -764,12 +765,12 @@ class SupplementTest(ButlerUnifiedCase):
             claude.steering.drop_held_steers(self.target('om_1'), job)
         self.assertIsNone(self.job_of('om_2'))
         self.assertEqual(self.delivery('om_2')['requeue_state'], 'uncertain')
-        self.assertEqual(self.lines(), [(session.SUPPLEMENT_UNCERTAIN, 'om_2')])
+        self.assertEqual(self.lines(), [(lost_notice.SUPPLEMENT_UNCERTAIN, 'om_2')])
         with self.synchronous():
             detached.queue_lost(claude, job, self.target('om_1'))
             self.app.notify_stale_jobs(self.ctx)
         self.assertIsNone(self.job_of('om_2'))
-        self.assertEqual(self.lines(), [(session.SUPPLEMENT_UNCERTAIN, 'om_2')])
+        self.assertEqual(self.lines(), [(lost_notice.SUPPLEMENT_UNCERTAIN, 'om_2')])
 
     def test_one_queued_as_its_own_turn_is_not_asked_by_the_turn_that_ended(self):
         # Review ra P2 (r4): its own turn's "你问" has it; the ended turn's, read again later, does not.
@@ -789,7 +790,7 @@ class SupplementTest(ButlerUnifiedCase):
         with self.synchronous():
             self.app.apps['claude'].steering.settle_steer(self.target('om_1'), job, 'om_2', status='uncertain',
                                                           error='后端没有确认收到')
-        self.assertEqual(self.lines(), [(session.SUPPLEMENT_LOST, 'om_2')])
+        self.assertEqual(self.lines(), [(lost_notice.SUPPLEMENT_UNCERTAIN, 'om_2')])
         self.assertIsNone(self.job_of('om_2'))
 
     def test_after_a_stop_it_is_said_not_queued(self):
@@ -799,7 +800,7 @@ class SupplementTest(ButlerUnifiedCase):
         self.done(job)
         with self.synchronous():
             self.app.apps['claude'].steering.drop_held_steers(self.target('om_1'), job)
-        self.assertEqual(self.lines(), [(session.SUPPLEMENT_LOST, 'om_2')])
+        self.assertEqual(self.lines(), [(lost_notice.SUPPLEMENT_LOST, 'om_2')])
         self.assertIsNone(self.job_of('om_2'))
 
     def test_a_record_from_before_is_said_as_before(self):
@@ -814,7 +815,7 @@ class SupplementTest(ButlerUnifiedCase):
         job.timings['backend_requested'] = 0
         with self.synchronous():
             self.app.apps['claude'].steering.end_unread_steers(self.target('om_1'), job)
-        self.assertEqual(self.lines(), [(session.SUPPLEMENT_LOST, 'om_2')])
+        self.assertEqual(self.lines(), [(lost_notice.SUPPLEMENT_LOST, 'om_2')])
         self.assertIsNone(self.job_of('om_2'))
 
     def test_a_supplement_its_stopped_card_listed_gets_no_line_of_its_own(self):
@@ -1115,7 +1116,7 @@ class BridgeToolNudgeTest(ButlerUnifiedCase):
         inline = SimpleNamespace(CARD_UPDATES='card-updates', start=lambda _, fn, *a: fn(*a))
         with mock.patch('covey.app.steer.steering.background', inline), mock.patch.object(steering, 'reports_reads', return_value=True):
             steering.end_unread_steers(ctx, job)
-            steering.tell_butler_lost(ctx, job, self.delivery(job))
+            steering.tell_lost(ctx, self.delivery(job))
             self.assertEqual(steering.requeue_lost(ctx, job, [self.delivery(job)]), [])
         self.app.messenger.send_message.assert_not_called()
         self.assertEqual(len(self.butler_jobs()), 1)

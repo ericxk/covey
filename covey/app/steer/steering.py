@@ -23,8 +23,8 @@ from covey.core.deliveries import (QUEUED_STEER, REQUEUE, delivery_path, deliver
                                    shown_preview, update_delivery)
 from covey.cards.steer_form import closed_card, latest_request
 from covey.core.jobs import upsert_job_record, find_job_record
-from covey.core import agent_command, background, desk_state, projects, timing
-from covey.core.butler import ROLE_LEAD, traits_at, traits_of
+from covey.core import agent_command, background, desk_state, timing
+from covey.core.butler import traits_of
 from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.locks import resource_lock
@@ -37,10 +37,10 @@ from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
 from covey.app.nodes import device_files
 from covey.app import butler_reactions
 from covey.app.butler_reactions import DONE
-from covey.app.butler.butler import SUPPLEMENT_LOST, SUPPLEMENT_UNCERTAIN
 from covey.app.runtime import job_stage
 from covey.app.submission import HarnessChanged, queue_hint, queued_line, queued_status
 from covey.app.turns.detached import update_queued
+from covey.app.steer import lost_notice
 from covey.app.steer.steer_forms import SteerForms
 from covey.app.steer.steer_receipts_flow import SteerReceiptFlow
 from covey.app.steer.steer_interrupt import SteerInterrupt
@@ -390,7 +390,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         ``internal``: the Bridge's own words to the model (app/clicks/interaction.py's tool reminder, W2-A), never the owner's:
         its record says ``internal``, it goes only into a running task (never held, merged or queued), the turn is not
         taken to have him in it (no mark), the task card does not name it, and it never becomes a turn of its own, a
-        line under his message or a word the butler hands on (``requeue_lost``, ``tell_butler_lost``,
+        line under his message or a word the butler hands on (``requeue_lost``, ``tell_lost``,
         ``end_unread_steers``, app/butler/butler_handoff.py, app/butler/butler_reply.py)."""
         marked = False if (internal or not owner_steer) else self._owner_in(ctx, job)
         try:
@@ -624,15 +624,11 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             background.start(background.CARD_UPDATES, self.show_steer_receipt, ctx, record)
         elif not record or internal(record):
             return  # The Bridge's own reminder: nobody's words, nothing to queue or say.
-        elif record.get("status") in {"refused", "uncertain"} and (handed(record) or not traits_of(job).lists_supplements):
-            # Words handed to the topic, refused late (held, then never sent): its next turn, as the turn's end has it
-            # (``end_unread_steers``). Uncertain may have arrived (rule 6), and one with nothing to queue: a line in its thread.
+        elif record.get("status") in {"refused", "uncertain"}:
+            # Refused was never sent: a turn of its own, as the turn's end has it (``end_unread_steers``). Uncertain may have
+            # arrived (rule 6), and one with nothing to queue: only said.
             if not (record.get("status") == "refused" and self.requeue_lost(ctx, job, [record])):
-                background.start(background.CARD_UPDATES, self.tell_topic_lost, ctx, job, record)
-        elif record.get("status") in {"refused", "uncertain"} and traits_of(job).lists_supplements:
-            # Refused was never sent: a turn of its own. Uncertain may have arrived (rule 6): only said.
-            if not (record.get("status") == "refused" and self.requeue_lost(ctx, job, [record])):
-                background.start(background.CARD_UPDATES, self.tell_butler_lost, ctx, job, record)
+                background.start(background.CARD_UPDATES, self.tell_lost, ctx, record, "", job.chat_id)
 
     def requeue_lost(self, ctx, job, records):
         """Butler supplements the turn ``job`` certainly never took (refused: never sent; or ended unread on a
@@ -743,10 +739,10 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
 
     def _queue_marked(self, ctx, found, chat, after):
         """Queue each (path, record) of ``found`` still marked and not tried, in order. An error may have queued it
-        (``_requeue``: requeue_state uncertain): never queued again (rule 6), and said once under the owner's
-        message, after the queuing. A topic's message that went in as it arrived (``on_arrival``) is queued as
+        (``_requeue``: requeue_state uncertain): never queued again (rule 6), and said once (``tell_lost``), after the
+        queuing. A topic's message that went in as it arrived (``on_arrival``) is queued as
         重新排队 queues it (a message id of its own, ``requeue-…``, the topic's thread), and its receipt says so."""
-        queued, unsure, failed_butler = [], [], []
+        queued, unqueued = [], []  # Job ids; (context, record, how it was lost).
         with self.queuing_lost:
             for path, _ in found:
                 with resource_lock("question", path):
@@ -790,84 +786,49 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                     if topic:  # Its receipt offers 重新排队 again; cardless handed records notify the thread.
                         if (current or {}).get("receipt"):
                             self._show_safely(target or ctx, current)
-                        elif handed(current) and not internal(current):
-                            self._tell_handed_requeue_issue(target or ctx, chat_id, current, uncertain=False)
-                    elif not internal(current):
-                        failed_butler.append((chat_id, mid))
+                        else:
+                            unqueued.append((target or ctx, current, lost_notice.NOT_QUEUED))
+                    else:
+                        unqueued.append((ctx, current, lost_notice.NOT_QUEUED))
                     self.runtime.log(f"{'topic' if topic else 'main thread'} supplement not queued "
                                      f"message={mid[-10:]}: {exc}")
                     continue
                 except Exception as exc:  # noqa: BLE001 - it may be queued: requeue_state uncertain, never again
                     self.runtime.log(f"{'topic' if topic else 'main thread'} supplement queue unconfirmed "
                                      f"message={mid[-10:]}: {type(exc).__name__}")
-                    if not topic:  # A topic's receipt says it (``_requeue`` repainted it); no message to say it under.
-                        unsure.append((chat_id, mid))
-                    elif handed(record) and not internal(record):
-                        self._tell_handed_requeue_issue(target or ctx, chat_id, record, uncertain=True)
+                    if not record.get("receipt"):  # A receipt says it itself (``_requeue`` repainted it).
+                        unqueued.append((target or ctx, record, lost_notice.MAYBE_QUEUED))
                     continue
                 queued.append(record.get("requeued_job_id"))
                 self.runtime.log(f"{'topic' if topic else 'main thread'} supplement queued as its own turn "
                                  f"message={mid[-10:]} job=#{record.get('requeued_job_id')} after={after}")
                 if topic:
                     self._show_safely(target, record)
-        for chat_id, mid in unsure:
-            self.tell_requeue_unsure(ctx, chat_id, mid)
-        for chat_id, mid in failed_butler:
-            self._tell_butler_requeue_failed(ctx, chat_id, mid)
+        for where, record, how in unqueued:
+            self.tell_lost(where, record, how, chat)
         return queued
 
-    def _deliverable(self, ctx, chat, topic_id="") -> bool:
-        """Whether a line about a lost supplement goes to Feishu: not in a chat no Feishu message goes to (the web page's
-        alone, a 直答话题 opened outside, data contract v106), whose record says it there."""
-        from covey.app.access import topic_feishu_deliverable
-        return bool(chat) and topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat,
-                                                       topic_id or getattr(ctx, "topic_id", ""))
-
-    def _lost_place(self, ctx, chat, topic_id, record):
-        """(the context a line about the lost supplement ``record`` is said in, whose supplement it says it was), or None when
-        it is said nowhere: a topic's in its thread, which says whose; the butler's and a project's lead's, which have none, under
-        his message when it is Feishu's, else at the chat's top level by name, never under the older message ``ctx`` answers.
-        Not a 协作 channel's nor a sealed lead's, which nothing reaches, nor one ``_deliverable`` rules out."""
-        row = traits_at(ctx.state_dir, topic_id, chat)
-        if not (row.has_thread or (row.coordinator and row.live)) or not self._deliverable(ctx, chat, topic_id):
-            return None
-        if row.has_thread:
-            return ctx, ""
-        who = "管家"
-        if row.role == ROLE_LEAD:
-            found = projects.topic_project(ctx.state_dir, topic_id)
-            who = f"专项「{projects.read_record(ctx.state_dir, found.id).get('name') or ''}」负责人" if found else "专项负责人"
-        return dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(record.get("mid"))), who
-
-    def _tell_handed_requeue_issue(self, ctx, chat, record, uncertain: bool = False) -> None:
-        """Say where ``_lost_place`` has it that a cardless handed/web supplement could not be auto-requeued."""
-        preview = " ".join(shown_preview(record).split())
-        preview = preview[:40] + ("…" if len(preview) > 40 else "")
-        state = "自动重新排队结果未确认（不会重发）" if uncertain else "未能自动重新排队"
-        try:
-            place = self._lost_place(ctx, chat, str(record.get("topic_id") or getattr(ctx, "topic_id", "")), record)
-            if place is None:
-                return
-            said_in, who = place
-            if not who and not getattr(ctx, "reply_to_message_id", ""):
-                return  # A topic's, with no message of its thread at hand to say it under.
-            self.messenger.reply(said_in, chat, f"{who}有一条补充{state}"
-                                 + (f"（「{literal(preview)}」）" if preview else "")
-                                 + f"；需要的话请{'' if who else '在本话题'}再说一次。",
-                                 self.voice.key("topic-supplement-requeue", f"{record.get('mid') or ''}-{'u' if uncertain else 'f'}"),
-                                 voice=self.voice)
-        except Exception as exc:  # noqa: BLE001 - the record already records the failure
-            self.runtime.log(f"handed supplement requeue notice not sent: {type(exc).__name__}")
-
-    def _tell_butler_requeue_failed(self, ctx, chat, mid) -> None:
-        if not mid or not self._deliverable(ctx, chat):
+    def tell_lost(self, ctx, record, how="", chat=""):
+        """Say once that the supplement ``record`` was lost, where and in what words app/steer/lost_notice.py has it (``how``:
+        its NOT_QUEUED, MAYBE_QUEUED, or "" its turn did not take it). Never sent again by itself (rule 6). ``ctx``: of the
+        topic, or of what lost it; ``chat``: for a record that does not name its own. The Bridge's own words (``internal``)
+        are nobody's to hear of. Never raises: the record says it already."""
+        if not record or internal(record):
             return
+        mid, chat = str(record.get("mid") or ""), str(record.get("chat_id") or chat)
+        topic_id = str(record.get("topic_id") or getattr(ctx, "topic_id", ""))
         try:
-            self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)), chat,
-                                 SUPPLEMENT_LOST, self.voice.key("main-supplement-requeue-failed", mid),
+            where, why = lost_notice.place(getattr(self.runtime, "access", None), ctx, record, chat, topic_id)
+            if where is None:
+                self.runtime.log(f"lost supplement not said ({why}) message={mid[-10:]}")
+                return
+            # The topic is in the key: an edit passed on to two topics has one message id (app/steer/source_watch.py).
+            key = f"{topic_id[:16]}-{mid}-{how or record.get('status') or ''}"
+            self.messenger.reply(dataclasses.replace(ctx, topic_id=topic_id, reply_to_message_id=where.reply_to), chat,
+                                 lost_notice.words(where, record, how), self.voice.key("supplement-lost", key),
                                  voice=self.voice)
-        except Exception as exc:  # noqa: BLE001 - the record already cleared requeue_auto
-            self.runtime.log(f"main thread supplement failed notice not sent message={mid[-10:]}: {type(exc).__name__}")
+        except Exception as exc:  # noqa: BLE001 - the delivery record says what became of it
+            self.runtime.log(f"lost supplement notice not sent message={mid[-10:]}: {type(exc).__name__}")
 
     def _show_safely(self, ctx, record):
         """``show_steer_receipt`` that only logs what fails: the record says where the supplement is."""
@@ -877,46 +838,6 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             self.show_steer_receipt(ctx, record)
         except Exception as exc:  # noqa: BLE001 - the next paint of the receipt shows it
             self.runtime.log(f"steer receipt not repainted: {type(exc).__name__}")
-
-    def tell_requeue_unsure(self, ctx, chat, mid):
-        """A lost supplement whose queuing raised may be a turn of its own already: never queued again (rule 6), so
-        the owner hears it once under the message, as one the turn may have taken (app/butler/butler.py), where Feishu has it
-        (``_deliverable``)."""
-        if not mid or not self._deliverable(ctx, chat):
-            return
-        try:
-            self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)), chat,
-                                 SUPPLEMENT_UNCERTAIN, self.voice.key("main-supplement-requeue", mid),
-                                 voice=self.voice)
-        except Exception as exc:  # noqa: BLE001 - the record says uncertain; nothing is queued again
-            self.runtime.log(f"main thread supplement notice not sent message={mid[-10:]}: {type(exc).__name__}")
-
-    def tell_topic_lost(self, ctx, job, record):
-        """A supplement with no receipt card that its turn did not take and that is not queued again (words handed with nothing
-        to queue them as, the owner's stop, one that may have arrived: rule 6): said in a line where ``_lost_place`` has it,
-        never sent again by itself."""
-        place = self._lost_place(ctx, job.chat_id, getattr(job, "topic_id", "") or getattr(ctx, "topic_id", ""), record)
-        if place is None:
-            return
-        said_in, who = place
-        preview = " ".join(shown_preview(record).split())
-        preview = preview[:40] + ("…" if len(preview) > 40 else "")
-        state = ("可能没有送到（送达没确认，不会重发）" if record.get("status") == "uncertain"
-                 else "在它读到之前任务就结束了，没有自动接着做")
-        self.messenger.reply(said_in, job.chat_id, f"{who}有一条补充没赶上任务 #{job.job_id}：{state}"
-                             + (f"（「{literal(preview)}」）" if preview else "") + "；需要的话再说一次。",
-                             self.voice.key("topic-supplement-lost", str(record.get("mid") or "")), voice=self.voice)
-
-    def tell_butler_lost(self, ctx, job, record):
-        """The butler's supplements have no receipt card (app/butler/butler.py): one the turn did not take is
-        said in a line under the owner's message, which is never sent again by itself (rule 6)."""
-        mid = str(record.get("mid") or "")
-        if not mid or internal(record):  # The Bridge's own reminder (W2-A): no message of his to answer under.
-            return
-        if not self._deliverable(ctx, job.chat_id, getattr(job, "topic_id", "")):
-            return
-        self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)), job.chat_id,
-                             SUPPLEMENT_LOST, self.voice.key("main-supplement-lost", mid), voice=self.voice)
 
     def stops_commands(self, ctx):
         """Whether this Harness's tasks can have the command they wait on stopped for a supplement (its run handle's
@@ -935,7 +856,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         messages that went in as they arrived (``on_arrival``), their receipts saying it. The fourth way (WAVE12
         W2-B): words handed to a topic (``handed``: the butler's, a lead's, an edit's) become its next turn with the
         轮次来源 they came with, held for a question it waits on instead (``held_for_question``); a topic's other
-        supplements with no receipt get a line in its thread (``tell_topic_lost``). The Bridge's own (``internal``)
+        supplements with no receipt are only said (``tell_lost``). The Bridge's own (``internal``)
         neither. ``listed``: a stopped or refused butler turn's card listed its supplements (app/butler/butler_reply.py), so
         they get neither a turn nor a line of their own under the owner's message."""
         since = (getattr(job, "timings", None) or {}).get("backend_requested", 0)
@@ -964,10 +885,10 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         requeued = {record.get("mid") for record in self.requeue_lost(ctx, job, main)} if main else set()
         for record in main:
             if record.get("mid") not in requeued:
-                background.start(background.CARD_UPDATES, self.tell_butler_lost, ctx, job, record)
+                background.start(background.CARD_UPDATES, self.tell_lost, ctx, record, "", job.chat_id)
         requeued = {record.get("mid") for record in self.requeue_lost(ctx, job, passed)} if passed else set()
         for record in [*(record for record in passed if record.get("mid") not in requeued), *untold]:
-            background.start(background.CARD_UPDATES, self.tell_topic_lost, ctx, job, record)
+            background.start(background.CARD_UPDATES, self.tell_lost, ctx, record, "", job.chat_id)
 
     def settle_held_at_end(self, ctx, job):
         """The task ``job`` left the registry (app/app.py process_reply_job; a task runner's end once more after its
