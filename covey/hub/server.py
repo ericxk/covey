@@ -46,6 +46,7 @@ DEFAULT_DRAIN_TIMEOUT = 2.5
 CTRL_LINE_MAX = 64 * 1024
 MAX_CONNECTIONS = 256
 BRIDGE_LIVENESS_INTERVAL = 5.0
+CODE_HASH_RETRY_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -183,6 +184,9 @@ class HubServer:
         self._default_api_routers: tuple = (read_views.ReadViewsRouter(), page_inbox.PageInboxRouter())
         self._loop: asyncio.AbstractEventLoop | None = None
         self._code_hash: str = ""
+        self._code_hash_state: str = "pending"
+        self._code_hash_error: str = ""
+        self._code_hash_attempts: int = 0
         self._code_hash_task: asyncio.Task | None = None
         self._bridge_liveness_task: asyncio.Task | None = None
         self._http_server: asyncio.AbstractServer | None = None
@@ -228,12 +232,32 @@ class HubServer:
             self._api_routers.append(router)
 
     async def _compute_code_hash(self, hash_fn) -> None:
-        try:
-            self._code_hash = await asyncio.to_thread(hash_fn)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - background release hash never crashes hub
-            _LOG.warning("hub background code_hash failed: %s", exc)
+        while not self.draining:
+            try:
+                computed = await asyncio.to_thread(hash_fn)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - retry background release hash without crashing hub
+                self._code_hash_attempts += 1
+                self._code_hash_state = "failed"
+                self._code_hash_error = f"{type(exc).__name__}: {exc}"
+                _LOG.warning(
+                    "hub background code_hash failed (attempt %d): %s",
+                    self._code_hash_attempts,
+                    self._code_hash_error,
+                )
+            else:
+                if isinstance(computed, str) and computed:
+                    self._code_hash = computed
+                    self._code_hash_state = "ready"
+                    self._code_hash_error = ""
+                    return
+                self._code_hash_attempts += 1
+                self._code_hash_state = "failed"
+                self._code_hash_error = "empty code_hash"
+                _LOG.warning("hub background code_hash returned empty string (attempt %d)", self._code_hash_attempts)
+            delay = CODE_HASH_RETRY_DELAYS[min(self._code_hash_attempts - 1, len(CODE_HASH_RETRY_DELAYS) - 1)]
+            await asyncio.sleep(delay)
 
     async def _bridge_liveness_loop(self) -> None:
         while not self.draining:
@@ -299,6 +323,10 @@ class HubServer:
         )
         # Hash release sources off the event loop AFTER sockets are listening so a slow shared disk
         # never delays port binding or hot handover.
+        self._code_hash = ""
+        self._code_hash_state = "pending"
+        self._code_hash_error = ""
+        self._code_hash_attempts = 0
         hash_fn = hub_version.code_hash
         self._code_hash_task = asyncio.create_task(self._compute_code_hash(hash_fn), name="hub-code-hash")
         self._bridge_liveness_task = asyncio.create_task(self._bridge_liveness_loop(), name="hub-bridge-liveness")
@@ -364,6 +392,9 @@ class HubServer:
             "version": hub_version.HUB_VERSION,
             "api_version": hub_version.API_VERSION,
             "code_hash": self._code_hash,
+            "code_hash_state": self._code_hash_state,
+            "code_hash_error": self._code_hash_error,
+            "code_hash_attempts": self._code_hash_attempts,
             "data_home": str(self.data_home),
             "data_key": self.data_key,
             "port": self.bound_port,
@@ -657,6 +688,7 @@ class HubServer:
                     "version": hub_version.HUB_VERSION,
                     "api_version": hub_version.API_VERSION,
                     "code_hash": self._code_hash,
+                    "code_hash_state": self._code_hash_state,
                     "draining": self.draining,
                 },
             )

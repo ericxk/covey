@@ -40,6 +40,9 @@ _DELTA_TABLE_MAP: dict[str, tuple[str, str]] = {
 _SINGULAR_ENTITIES = frozenset(protocol.WS_ENTITY_TYPES)
 
 
+_VISIBLE_QUESTIONS_LIMIT = 4096
+
+
 @dataclasses.dataclass
 class _BotCursor:
     """Isolated per-bot cursor state, bridge heartbeat cache and bounded replay buffer inside ``WsHub``."""
@@ -50,7 +53,10 @@ class _BotCursor:
     last_delta_seq: int = 0
     min_seq: int = 0
     evicted_max_seq: int = 0
+    blocked_seq: int | None = None
+    blocked_generation: str = ""
     replay: deque[dict] = dataclasses.field(default_factory=deque)
+    visible_questions: dict[str, None] = dataclasses.field(default_factory=dict)
     bridge_enabled: bool = False
     bridge_doc: dict[str, object] | None = None
     bridge_last_key: tuple[object, ...] | None = None
@@ -471,10 +477,13 @@ class WsHub:
         if new_gen != cursor.generation:
             cursor.replay.clear()
             cursor.evicted_max_seq = 0
+            cursor.visible_questions.clear()
         cursor.generation = new_gen
         cursor.head_seq = int(head_seq)
         cursor.last_delta_seq = int(head_seq) if last_delta_seq is None else int(last_delta_seq)
         cursor.min_seq = int(min_seq)
+        cursor.blocked_seq = None
+        cursor.blocked_generation = ""
         if evicted_max_seq is not None:
             cursor.evicted_max_seq = int(evicted_max_seq)
 
@@ -638,9 +647,52 @@ class WsHub:
             return ("kv_settings", {"namespace": "page", "key": "bridge"})
         return None
 
+    @staticmethod
+    def _is_required_delta_key(table: str, entity_id: str) -> bool:
+        return table in _DELTA_TABLE_MAP or (table == "workflows" and entity_id.startswith("page_op:"))
+
+    def _invalidate_cursor_and_resync(
+        self,
+        bot_id: str,
+        *,
+        reason: str,
+        generation: str,
+        min_seq: int,
+        head_seq: int,
+        last_delta_seq: int,
+    ) -> None:
+        cursor = self._cursor_for(bot_id, create=True)
+        cursor.replay.clear()
+        cursor.blocked_seq = None
+        cursor.blocked_generation = ""
+        self.set_cursor(
+            generation,
+            head_seq,
+            min_seq,
+            bot_id=bot_id,
+            last_delta_seq=last_delta_seq,
+            evicted_max_seq=last_delta_seq,
+        )
+        notice: dict[str, object] = {
+            "t": "resync_required",
+            "reason": reason,
+            "generation": generation,
+            "head_seq": last_delta_seq,
+        }
+        if bot_id:
+            notice["bot_id"] = bot_id
+        for session in list(self.sessions):
+            if session.hello_received and session.wants_bot(bot_id):
+                session.enqueue_json(notice)
+
     async def handle_state_event(
         self,
-        event: state_bridge.ChangeBatch | state_bridge.CursorReady | state_bridge.ResyncNotice,
+        event: (
+            state_bridge.ChangeBatch
+            | state_bridge.CursorReady
+            | state_bridge.ResyncNotice
+            | state_bridge.BridgeReconnected
+        ),
     ) -> None:
         """Async state-bridge listener that hydrates page-DB rows and fans out singular deltas / steps / bridge."""
         bot_id = str(event.bot_id or "")
@@ -648,13 +700,44 @@ class WsHub:
         if isinstance(event, state_bridge.CursorReady):
             self.on_state_event(event)
             if bridge is not None:
-                await self._load_initial_bridge(bot_id, bridge)
+                await self._refresh_bridge_status(bot_id, bridge, broadcast=False)
             return
         if isinstance(event, state_bridge.ResyncNotice):
             self.on_state_event(event)
+            if bridge is not None:
+                await self._refresh_bridge_status(bot_id, bridge, broadcast=True)
+            return
+        if isinstance(event, state_bridge.BridgeReconnected):
+            if bridge is not None:
+                await self._refresh_bridge_status(bot_id, bridge, broadcast=True)
             return
 
+        cursor = self._cursor_for(bot_id, create=True)
+        if cursor.blocked_seq is not None and (
+            not event.generation
+            or event.generation == cursor.blocked_generation
+            or event.generation == cursor.generation
+        ):
+            non_quiet_seqs = [int(row.get("seq") or 0) for row in event.rows if int(row.get("quiet") or 0) == 0]
+            if non_quiet_seqs and min(non_quiet_seqs) > cursor.blocked_seq:
+                target_head = max(cursor.head_seq, event.head_seq)
+                target_delta = max(
+                    cursor.last_delta_seq,
+                    event.last_delta_seq if event.last_delta_seq is not None else event.head_seq,
+                )
+                self._invalidate_cursor_and_resync(
+                    bot_id,
+                    reason="cursor_expired",
+                    generation=event.generation or cursor.generation,
+                    min_seq=event.min_seq,
+                    head_seq=target_head,
+                    last_delta_seq=target_delta,
+                )
+                return
+
         hydrated: dict[tuple[str, str], dict | None] = {}
+        enriched_topics: dict[str, dict[str, object]] = {}
+        failed_required: dict[tuple[str, str], str] = {}
         if bridge is not None:
             needed: dict[tuple[str, str], tuple[str, dict[str, object]]] = {}
             for row in event.rows:
@@ -671,16 +754,61 @@ class WsHub:
                     ),
                     return_exceptions=True,
                 )
+                topic_rows_to_enrich: list[tuple[str, dict]] = []
                 for cache_key, res in zip(keys, results):
+                    if isinstance(res, asyncio.CancelledError):
+                        raise res
                     if isinstance(res, dict) and res.get("found") and isinstance(res.get("row"), dict):
                         hydrated[cache_key] = res["row"]
+                        if cache_key[0] == "topics":
+                            topic_rows_to_enrich.append((cache_key[1], res["row"]))
                     elif isinstance(res, dict):
                         hydrated[cache_key] = None
                     else:
                         _LOG.warning("ws_hub hydration failed for %s %s: %s", bot_id, cache_key, res)
-        self._apply_change_batch(event, hydrated)
+                        if self._is_required_delta_key(cache_key[0], cache_key[1]):
+                            failed_required[cache_key] = str(res)
 
-    async def _load_initial_bridge(self, bot_id: str, bridge: state_bridge.BotStateBridge) -> None:
+                if topic_rows_to_enrich and not failed_required:
+                    topic_results = await asyncio.gather(
+                        *(read_views.enrich_topic_row(trow, bridge) for _, trow in topic_rows_to_enrich),
+                        return_exceptions=True,
+                    )
+                    for (tid, _), tres in zip(topic_rows_to_enrich, topic_results):
+                        if isinstance(tres, asyncio.CancelledError):
+                            raise tres
+                        if isinstance(tres, dict):
+                            enriched_topics[tid] = tres
+                        else:
+                            _LOG.warning("ws_hub topic enrich failed for %s %s: %s", bot_id, tid, tres)
+                            failed_required[("topics", tid)] = str(tres)
+
+        if failed_required:
+            failed_seqs = [
+                int(row.get("seq") or 0)
+                for row in event.rows
+                if int(row.get("quiet") or 0) == 0
+                and (str(row.get("entity_type") or ""), str(row.get("entity_id") or "")) in failed_required
+            ]
+            failed_seq = min(failed_seqs) if failed_seqs else event.head_seq
+            failed_gen = event.generation or cursor.generation
+            if cursor.blocked_seq is None or cursor.blocked_generation != failed_gen or failed_seq < cursor.blocked_seq:
+                cursor.blocked_seq = failed_seq
+                cursor.blocked_generation = failed_gen
+            raise state_bridge.ListenerRetryError(
+                f"ws_hub hydration failed for {bot_id} seq={failed_seq}: {next(iter(failed_required.values()))}"
+            )
+
+        cursor.blocked_seq = None
+        cursor.blocked_generation = ""
+        self._apply_change_batch(event, hydrated, enriched_topics)
+
+    async def _refresh_bridge_status(
+        self,
+        bot_id: str,
+        bridge: state_bridge.BotStateBridge,
+        broadcast: bool = False,
+    ) -> None:
         try:
             res = await bridge.query(
                 "table.get",
@@ -689,34 +817,41 @@ class WsHub:
         except state_bridge.StateBridgeError as exc:
             if exc.code == "unknown_op":
                 return
-            _LOG.debug("ws_hub initial bridge probe failed for %s: %s", bot_id, exc)
+            _LOG.debug("ws_hub bridge refresh failed for %s: %s", bot_id, exc)
             return
         except (OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
-            _LOG.debug("ws_hub initial bridge probe failed for %s: %s", bot_id, exc)
+            _LOG.debug("ws_hub bridge refresh failed for %s: %s", bot_id, exc)
             return
         cursor = self._cursor_for(bot_id, create=True)
+        was_enabled = cursor.bridge_enabled
         cursor.bridge_enabled = True
         row = res.get("row") if res.get("found") and isinstance(res.get("row"), dict) else None
         cursor.bridge_doc = read_views.parse_json_dict(row.get("value_json")) if row else None
-        _, health_key = self._bridge_frame(cursor)
-        cursor.bridge_last_key = health_key
+        if broadcast or was_enabled:
+            self._maybe_broadcast_bridge(cursor)
+        else:
+            _, health_key = self._bridge_frame(cursor)
+            cursor.bridge_last_key = health_key
 
     def _apply_change_batch(
         self,
         event: state_bridge.ChangeBatch,
         hydrated: dict[tuple[str, str], dict | None],
+        enriched_topics: dict[str, dict[str, object]] | None = None,
     ) -> None:
         bot_id = str(event.bot_id or "")
         cursor = self._cursor_for(bot_id, create=True)
         if event.generation and event.generation != cursor.generation:
             cursor.replay.clear()
             cursor.evicted_max_seq = 0
+            cursor.visible_questions.clear()
             cursor.generation = event.generation
             cursor.head_seq = 0
             cursor.last_delta_seq = 0
             cursor.min_seq = 0
         cursor.min_seq = event.min_seq
         cursor.head_seq = max(cursor.head_seq, event.head_seq)
+        topic_patches = enriched_topics or {}
 
         for row in event.rows:
             if int(row.get("quiet") or 0) != 0:
@@ -731,6 +866,8 @@ class WsHub:
             if table in _DELTA_TABLE_MAP:
                 entity = _DELTA_TABLE_MAP[table][0]
                 if op == "delete":
+                    if table == "questions":
+                        cursor.visible_questions.pop(entity_id, None)
                     frame: dict[str, object] = {
                         "t": "delta",
                         "generation": cursor.generation,
@@ -752,9 +889,23 @@ class WsHub:
                 elif table == "checkpoints":
                     patch = read_views.checkpoint_object(full_row)
                 elif table == "topics":
-                    patch = read_views.topic_object(full_row)
+                    patch = topic_patches.get(entity_id)
+                    if patch is None:
+                        continue
                 else:
-                    patch = read_views.question_object(full_row)
+                    q_status = read_views.question_status(full_row)
+                    if q_status == "held":
+                        q_rev = int(full_row.get("revision") or 0)
+                        was_visible = (entity_id in cursor.visible_questions) or (q_rev > 1)
+                        cursor.visible_questions.pop(entity_id, None)
+                        if not was_visible:
+                            continue
+                        patch = read_views.question_hidden_patch(full_row)
+                    else:
+                        if entity_id not in cursor.visible_questions and len(cursor.visible_questions) >= _VISIBLE_QUESTIONS_LIMIT:
+                            cursor.visible_questions.pop(next(iter(cursor.visible_questions)))
+                        cursor.visible_questions[entity_id] = None
+                        patch = read_views.question_object(full_row)
                 frame = {
                     "t": "delta",
                     "generation": cursor.generation,
@@ -842,9 +993,19 @@ class WsHub:
         if event.last_delta_seq is not None and event.last_delta_seq > cursor.last_delta_seq:
             cursor.last_delta_seq = event.last_delta_seq
 
-    def on_state_event(self, event: state_bridge.ChangeBatch | state_bridge.CursorReady | state_bridge.ResyncNotice) -> None:
-        """Handle a ``ChangeBatch``, ``CursorReady`` or ``ResyncNotice`` in strict per-bot isolation."""
+    def on_state_event(
+        self,
+        event: (
+            state_bridge.ChangeBatch
+            | state_bridge.CursorReady
+            | state_bridge.ResyncNotice
+            | state_bridge.BridgeReconnected
+        ),
+    ) -> None:
+        """Handle a ``ChangeBatch``, ``CursorReady``, ``ResyncNotice`` or ``BridgeReconnected`` in strict per-bot isolation."""
         bot_id = str(event.bot_id or "")
+        if isinstance(event, state_bridge.BridgeReconnected):
+            return
         if isinstance(event, state_bridge.CursorReady):
             effective_delta = event.head_seq if event.last_delta_seq is None else event.last_delta_seq
             self.set_cursor(
@@ -858,25 +1019,14 @@ class WsHub:
             return
         if isinstance(event, state_bridge.ResyncNotice):
             effective_delta = event.head_seq if event.last_delta_seq is None else event.last_delta_seq
-            self.set_cursor(
-                event.generation,
-                event.head_seq,
-                event.min_seq,
-                bot_id=bot_id,
+            self._invalidate_cursor_and_resync(
+                bot_id,
+                reason=event.reason,
+                generation=event.generation,
+                min_seq=event.min_seq,
+                head_seq=event.head_seq,
                 last_delta_seq=effective_delta,
-                evicted_max_seq=effective_delta,
             )
-            notice: dict[str, object] = {
-                "t": "resync_required",
-                "reason": event.reason,
-                "generation": event.generation,
-                "head_seq": effective_delta,
-            }
-            if bot_id:
-                notice["bot_id"] = bot_id
-            for session in list(self.sessions):
-                if session.hello_received and session.wants_bot(bot_id):
-                    session.enqueue_json(notice)
             return
 
         self._apply_change_batch(event, {})

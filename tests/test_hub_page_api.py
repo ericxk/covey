@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -22,11 +23,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from covey.core import browser_client, desk_state
 from covey.hub import (
     config as hub_config,
     http_proto,
     page_inbox,
     protocol,
+    read_views,
     server as hub_server,
     state_bridge,
     version as hub_version,
@@ -1338,11 +1341,12 @@ class HubPageApiE2ETest(unittest.TestCase):
                     gate.wait(timeout=3.0)
                     return "deadbeef01234567"
 
+                sock_dir = _short_lock_root(base)
                 srv = hub_server.HubServer(
                     data_home=base / "data",
                     cfg=hub_config.HubConfig(host="127.0.0.1", port=0),
-                    ctrl_sock_path=base / "ctrl.sock",
-                    tunnel_sock_path=base / "tunnel.sock",
+                    ctrl_sock_path=sock_dir / "ctrl.sock",
+                    tunnel_sock_path=sock_dir / "tunnel.sock",
                 )
                 try:
                     with mock.patch.object(hub_version, "code_hash", side_effect=slow_hash):
@@ -1368,6 +1372,7 @@ class HubPageApiE2ETest(unittest.TestCase):
                 finally:
                     gate.set()
                     await srv.stop(drain_timeout=0.3)
+                    shutil.rmtree(sock_dir, ignore_errors=True)
 
             # 4) Ambiguous unanswered page_op.put probes table.get before answering 200/409/503.
             router = page_inbox.PageInboxRouter()
@@ -1451,6 +1456,864 @@ class HubPageApiE2ETest(unittest.TestCase):
             self.assertEqual(json.loads(resp_409.body)["code"], "op_id_conflict")
 
         asyncio.run(async_checks())
+
+    def test_regression_1_hydration_failure_never_advances_cursor_retries_or_resyncs(self):
+        async def scenario() -> None:
+            # Part A: direct WsHub handle_state_event (matches review probe seq=101 timeout / seq=102 ok).
+            class _CapSession:
+                hello_received = True
+
+                def __init__(self) -> None:
+                    self.frames: list[dict] = []
+
+                def wants_bot(self, bot_id: str) -> bool:
+                    return bot_id == "bot_a"
+
+                def wants_delta(self, bot_id: str, _frame: dict) -> bool:
+                    return bot_id == "bot_a"
+
+                def enqueue_json(self, frame: dict) -> bool:
+                    self.frames.append(frame)
+                    return True
+
+            class _MockReg:
+                def __init__(self, handler) -> None:
+                    self._handler = handler
+
+                def get(self, bot_id: str):
+                    return self if bot_id == "bot_a" else None
+
+                async def query(self, op: str, args: dict | None = None, timeout: float | None = None) -> dict:
+                    return await self._handler(op, args or {})
+
+            def _change(seq: int, table: str, entity_id: str) -> state_bridge.ChangeBatch:
+                return state_bridge.ChangeBatch(
+                    bot_id="bot_a",
+                    generation="g1",
+                    min_seq=1,
+                    head_seq=seq,
+                    last_delta_seq=seq,
+                    rows=({"seq": seq, "entity_type": table, "entity_id": entity_id, "op": "upsert", "revision": seq, "quiet": 0},),
+                )
+
+            def _turn_row(job_key: str, job_id: int) -> dict:
+                return {
+                    "job_key": job_key,
+                    "job_id": job_id,
+                    "topic_id": "topic-1",
+                    "track": 0,
+                    "status": "running",
+                    "execution_status": "",
+                    "revision": job_id,
+                    "created_at": float(job_id),
+                    "updated_at": float(job_id),
+                    "payload_json": "{}",
+                }
+
+            hub = ws_hub.WsHub()
+            hub.set_cursor("g1", 100, min_seq=1, bot_id="bot_a", last_delta_seq=100, evicted_max_seq=0)
+            sess = _CapSession()
+            hub.sessions.add(sess)  # type: ignore[arg-type]
+
+            async def flaky_query(_op: str, args: dict) -> dict:
+                if args.get("key", {}).get("job_key") == "job-101":
+                    raise TimeoutError("constructed read timeout")
+                return {"found": True, "row": _turn_row("job-102", 102)}
+
+            hub.bind_bridges(_MockReg(flaky_query))  # type: ignore[arg-type]
+            with self.assertRaises(state_bridge.ListenerRetryError):
+                await hub.handle_state_event(_change(101, "turns", "job-101"))
+            self.assertEqual(hub.head_seq, 100)
+            self.assertEqual([f for f in sess.frames if f.get("t") == "delta"], [])
+
+            # Feeding seq=102 while seq=101 remains blocked must invalidate replay and send resync_required,
+            # never delivering seq=102 past the missing seq=101.
+            await hub.handle_state_event(_change(102, "turns", "job-102"))
+            self.assertEqual([f for f in sess.frames if f.get("t") == "delta"], [])
+            self.assertTrue(any(f.get("t") == "resync_required" and f.get("reason") == "cursor_expired" for f in sess.frames))
+            reconnect_100 = _CapSession()
+            self.assertFalse(hub.answer_hello(reconnect_100, "g1", 100, bot_id="bot_a"))  # type: ignore[arg-type]
+            self.assertEqual(reconnect_100.frames[0]["t"], "resync_required")
+            reconnect_101 = _CapSession()
+            self.assertFalse(hub.answer_hello(reconnect_101, "g1", 101, bot_id="bot_a"))  # type: ignore[arg-type]
+            self.assertEqual(reconnect_101.frames[0]["t"], "resync_required")
+
+            # Also verify cold uninitialized WsHub (no prior CursorReady, default generation != event generation).
+            cold_hub = ws_hub.WsHub()
+            cold_sess = _CapSession()
+            cold_hub.sessions.add(cold_sess)  # type: ignore[arg-type]
+            cold_hub.bind_bridges(_MockReg(flaky_query))  # type: ignore[arg-type]
+            with self.assertRaises(state_bridge.ListenerRetryError):
+                await cold_hub.handle_state_event(_change(101, "turns", "job-101"))
+            await cold_hub.handle_state_event(_change(102, "turns", "job-102"))
+            self.assertEqual([f for f in cold_sess.frames if f.get("t") == "delta"], [])
+            self.assertTrue(any(f.get("t") == "resync_required" for f in cold_sess.frames))
+            cold_re = _CapSession()
+            self.assertFalse(cold_hub.answer_hello(cold_re, "g1", 101, bot_id="bot_a"))  # type: ignore[arg-type]
+            self.assertEqual(cold_re.frames[0]["t"], "resync_required")
+
+            # Part B: Real BotStateBridge._watch_loop retries seq=101 without advancing after_seq until recovery,
+            # then delivers both seq=101 and seq=102 in order; persistent failure triggers ResyncNotice.
+            from covey.state import wire as state_wire
+
+            for recover_on_second_try in (True, False):
+                with tempfile.TemporaryDirectory() as tmp:
+                    sock_dir = _short_lock_root(Path(tmp))
+                    sock = sock_dir / "watch-retry.sock"
+                    watch_after_seqs: list[int] = []
+                    get_101_calls = 0
+
+                    async def mock_state_server(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                        nonlocal get_101_calls
+                        try:
+                            while True:
+                                raw_head = await reader.readexactly(state_wire.HEADER.size)
+                                (size,) = state_wire.HEADER.unpack(raw_head)
+                                req = json.loads((await reader.readexactly(size)).decode("utf-8"))
+                                rid, op, args = req["id"], req["op"], req.get("args") or {}
+                                if op == "hello":
+                                    ans = {"id": rid, "ok": True, "epoch": 1, "generation": "g-retry", "mode": "db",
+                                           "result": {"proto": 3, "generation": "g-retry", "warm": True, "busy": False}}
+                                elif op == "changes.since":
+                                    ans = {"id": rid, "ok": True, "epoch": 1, "generation": "g-retry", "mode": "db",
+                                           "result": {"rows": [], "more": False, "generation": "g-retry",
+                                                      "min_changes_seq": 1, "latest_seq": 100, "last_delta_seq": 100}}
+                                elif op == "changes.watch":
+                                    after = int(args.get("after_seq") or 0)
+                                    watch_after_seqs.append(after)
+                                    if after == 100:
+                                        rows = [
+                                            {"seq": 101, "entity_type": "turns", "entity_id": "job-101", "op": "upsert", "revision": 1, "quiet": 0},
+                                            {"seq": 102, "entity_type": "turns", "entity_id": "job-102", "op": "upsert", "revision": 1, "quiet": 0},
+                                        ]
+                                        ans = {"id": rid, "ok": True, "epoch": 1, "generation": "g-retry", "mode": "db",
+                                               "result": {"rows": rows, "more": False, "generation": "g-retry",
+                                                          "min_changes_seq": 1, "latest_seq": 102, "last_delta_seq": 102}}
+                                    else:
+                                        await asyncio.sleep(0.3)
+                                        ans = {"id": rid, "ok": True, "epoch": 1, "generation": "g-retry", "mode": "db",
+                                               "result": {"rows": [], "more": False, "generation": "g-retry",
+                                                          "min_changes_seq": 1, "latest_seq": 102, "last_delta_seq": 102}}
+                                elif op == "table.get":
+                                    tbl = args.get("table")
+                                    key = args.get("key") or {}
+                                    if tbl == "kv_settings":
+                                        ans = {"id": rid, "ok": True, "epoch": 1, "generation": "g-retry", "mode": "db",
+                                               "result": {"found": False, "row": None}}
+                                    elif key.get("job_key") == "job-101":
+                                        get_101_calls += 1
+                                        if not recover_on_second_try or get_101_calls == 1:
+                                            ans = {"id": rid, "ok": False, "epoch": 1, "generation": "g-retry", "mode": "db",
+                                                   "error": {"code": "busy", "message": "temporary hydration failure"}}
+                                        else:
+                                            ans = {"id": rid, "ok": True, "epoch": 1, "generation": "g-retry", "mode": "db",
+                                                   "result": {"found": True, "row": _turn_row("job-101", 101)}}
+                                    else:
+                                        ans = {"id": rid, "ok": True, "epoch": 1, "generation": "g-retry", "mode": "db",
+                                               "result": {"found": True, "row": _turn_row("job-102", 102)}}
+                                else:
+                                    ans = {"id": rid, "ok": True, "epoch": 1, "generation": "g-retry", "mode": "db", "result": {}}
+                                writer.write(state_wire.encode(ans))
+                                await writer.drain()
+                        except (asyncio.IncompleteReadError, ConnectionError, OSError):
+                            pass
+                        finally:
+                            with contextlib.suppress(OSError):
+                                writer.close()
+
+                    with browser_client.short(sock) as addr:
+                        srv = await asyncio.start_unix_server(mock_state_server, path=addr)
+                    reg = state_bridge.StateBridgeRegistry(Path(tmp))
+                    loop_hub = ws_hub.WsHub()
+                    loop_hub.bind_bridges(reg)
+                    reg.add_listener(loop_hub.handle_state_event)
+                    bridge = state_bridge.BotStateBridge(
+                        "bot_a", sock, watch_wait_ms=200, pool_size=2, backoff_min=0.02, backoff_max=0.05
+                    )
+                    bridge.add_listener(loop_hub.handle_state_event)
+                    reg._bots["bot_a"] = bridge
+                    client_sess = _CapSession()
+                    loop_hub.sessions.add(client_sess)  # type: ignore[arg-type]
+                    bridge.start()
+                    try:
+                        deadline = time.monotonic() + 3.0
+                        while time.monotonic() < deadline:
+                            if recover_on_second_try:
+                                if [f.get("seq") for f in client_sess.frames if f.get("t") == "delta"] == [101, 102]:
+                                    break
+                            else:
+                                if any(f.get("t") == "resync_required" for f in client_sess.frames):
+                                    break
+                            await asyncio.sleep(0.02)
+                    finally:
+                        await bridge.stop()
+                        srv.close()
+                        with contextlib.suppress(Exception):
+                            await asyncio.wait_for(srv.wait_closed(), 1.0)
+                        shutil.rmtree(sock_dir, ignore_errors=True)
+
+                    if recover_on_second_try:
+                        self.assertGreaterEqual(watch_after_seqs.count(100), 2)
+                        self.assertEqual([f.get("seq") for f in client_sess.frames if f.get("t") == "delta"], [101, 102])
+                        re_sess = _CapSession()
+                        self.assertTrue(loop_hub.answer_hello(re_sess, "g-retry", 100, bot_id="bot_a"))  # type: ignore[arg-type]
+                        self.assertEqual([f.get("seq") for f in re_sess.frames if f.get("t") == "delta"], [101, 102])
+                    else:
+                        self.assertEqual(watch_after_seqs.count(100), state_bridge.MAX_HYDRATION_RETRIES)
+                        self.assertEqual([f for f in client_sess.frames if f.get("t") == "delta"], [])
+                        self.assertTrue(any(f.get("t") == "resync_required" for f in client_sess.frames))
+                        re_sess = _CapSession()
+                        self.assertFalse(loop_hub.answer_hello(re_sess, "g-retry", 100, bot_id="bot_a"))  # type: ignore[arg-type]
+                        self.assertEqual(re_sess.frames[0]["t"], "resync_required")
+
+        asyncio.run(scenario())
+
+    def test_regression_2_3_held_question_redaction_and_topic_full_enrichment(self):
+        async def scenario() -> None:
+            class _CapSession:
+                hello_received = True
+
+                def __init__(self) -> None:
+                    self.frames: list[dict] = []
+
+                def wants_bot(self, bot_id: str) -> bool:
+                    return bot_id == "bot_a"
+
+                def wants_delta(self, bot_id: str, _frame: dict) -> bool:
+                    return bot_id == "bot_a"
+
+                def enqueue_json(self, frame: dict) -> bool:
+                    self.frames.append(frame)
+                    return True
+
+            question_rows: dict[str, dict] = {
+                "q-first-held": {
+                    "token": "q-first-held",
+                    "topic_id": "t-1",
+                    "status": "pending",
+                    "revision": 1,
+                    "created_at": 10.0,
+                    "updated_at": 10.0,
+                    "payload_json": json.dumps({
+                        "page_status": "held",
+                        "title": "负责人先看机密",
+                        "summary": "未公开背景",
+                        "questions": [{"id": "q1", "question": "绝不能外泄的题干"}],
+                    }),
+                },
+                "q-rehold": {
+                    "token": "q-rehold",
+                    "topic_id": "t-1",
+                    "status": "pending",
+                    "revision": 1,
+                    "created_at": 11.0,
+                    "updated_at": 11.0,
+                    "payload_json": json.dumps({
+                        "page_status": "open",
+                        "title": "公开提问",
+                        "summary": "公开摘要",
+                        "questions": [{"id": "q1", "question": "选 A 还是 B？"}],
+                    }),
+                },
+            }
+            topic_row = {
+                "topic_id": "t-1",
+                "topic_number": 77,
+                "title": "正在运行的话题",
+                "retired": "",
+                "updated_at": 50.0,
+                "revision": 3,
+                "extra_json": json.dumps({"custody": desk_state.CUSTODY_DELEGATED}),
+            }
+            turn_rows = [
+                {
+                    "job_key": "web-run-99",
+                    "job_id": 99,
+                    "topic_id": "t-1",
+                    "track": 0,
+                    "status": "running",
+                    "execution_status": "",
+                    "revision": 2,
+                    "created_at": 45.0,
+                    "updated_at": 49.0,
+                    "payload_json": json.dumps({"started_at": 46.0}),
+                }
+            ]
+            fail_topic_list = False
+
+            class _FakeBridge:
+                bot_id = "bot_a"
+                generation = "g-ht"
+
+                def get(self, bot_id: str):
+                    return self if bot_id == "bot_a" else None
+
+                async def query(self, op: str, args: dict | None = None, timeout: float | None = None) -> dict:
+                    args = args or {}
+                    tbl = args.get("table")
+                    if op == "table.get":
+                        key = args.get("key") or {}
+                        if tbl == "questions":
+                            row = question_rows.get(str(key.get("token") or ""))
+                            return {"found": row is not None, "row": row}
+                        if tbl == "topics" and key.get("topic_id") == "t-1":
+                            return {"found": True, "row": topic_row}
+                        return {"found": False, "row": None}
+                    if op == "table.list":
+                        if fail_topic_list:
+                            raise TimeoutError("topic enrich list failed")
+                        where = args.get("where") or {}
+                        if tbl == "turns":
+                            if isinstance(where.get("created_at"), dict) and "lte" in where["created_at"]:
+                                return {"rows": [], "more": False, "next_offset": 0}
+                            return {"rows": list(turn_rows), "more": False, "next_offset": len(turn_rows)}
+                        if tbl == "questions":
+                            rows = [r for r in question_rows.values() if r.get("topic_id") == where.get("topic_id")]
+                            return {"rows": rows, "more": False, "next_offset": len(rows)}
+                    return {"rows": [], "more": False, "next_offset": 0}
+
+            bridge = _FakeBridge()
+            router = read_views.ReadViewsRouter()
+
+            # 1) GET /api/v1/questions/<held-token> returns 404 without serializing body.
+            with self.assertRaises(http_proto.HttpError) as ctx_err:
+                await router._question("q-first-held", bridge)  # type: ignore[arg-type]
+            self.assertEqual(ctx_err.exception.status, 404)
+            self.assertEqual(ctx_err.exception.code, "not_found")
+
+            # 2) WS first-seen held (rev=1) broadcasts nothing and stores nothing in replay.
+            hub = ws_hub.WsHub()
+            hub.set_cursor("g-ht", 300, min_seq=1, bot_id="bot_a", last_delta_seq=300, evicted_max_seq=0)
+            hub.bind_bridges(bridge)  # type: ignore[arg-type]
+            sess = _CapSession()
+            hub.sessions.add(sess)  # type: ignore[arg-type]
+
+            await hub.handle_state_event(
+                state_bridge.ChangeBatch(
+                    bot_id="bot_a",
+                    generation="g-ht",
+                    min_seq=1,
+                    head_seq=301,
+                    last_delta_seq=301,
+                    rows=({"seq": 301, "entity_type": "questions", "entity_id": "q-first-held", "op": "upsert", "revision": 1, "quiet": 0},),
+                )
+            )
+            self.assertEqual(sess.frames, [])
+            self.assertEqual(len(hub._replay), 0)
+
+            # 3) open -> held emits minimal upsert hide patch (no delete tombstone, zero question body) and replay has zero body.
+            await hub.handle_state_event(
+                state_bridge.ChangeBatch(
+                    bot_id="bot_a",
+                    generation="g-ht",
+                    min_seq=1,
+                    head_seq=302,
+                    last_delta_seq=302,
+                    rows=({"seq": 302, "entity_type": "questions", "entity_id": "q-rehold", "op": "upsert", "revision": 1, "quiet": 0},),
+                )
+            )
+            self.assertEqual(sess.frames[-1]["patch"]["status"], "open")
+            self.assertEqual(len(sess.frames[-1]["patch"]["questions"]), 1)
+
+            question_rows["q-rehold"] = {
+                **question_rows["q-rehold"],
+                "revision": 2,
+                "payload_json": json.dumps({
+                    "page_status": "held",
+                    "title": "收走后的秘密标题",
+                    "summary": "收走后的秘密摘要",
+                    "questions": [{"id": "q1", "question": "收走后绝不能露出的问题"}],
+                    "answer_text": "秘密草稿",
+                }),
+            }
+            await hub.handle_state_event(
+                state_bridge.ChangeBatch(
+                    bot_id="bot_a",
+                    generation="g-ht",
+                    min_seq=1,
+                    head_seq=303,
+                    last_delta_seq=303,
+                    rows=({"seq": 303, "entity_type": "questions", "entity_id": "q-rehold", "op": "upsert", "revision": 2, "quiet": 0},),
+                )
+            )
+            hide_frame = sess.frames[-1]
+            self.assertEqual(hide_frame["op"], "upsert")
+            self.assertEqual(hide_frame["rev"], 2)
+            self.assertEqual(hide_frame["patch"]["status"], "held")
+            self.assertEqual(hide_frame["patch"]["title"], "")
+            self.assertEqual(hide_frame["patch"]["summary"], "")
+            self.assertEqual(hide_frame["patch"]["questions"], [])
+            self.assertIsNone(hide_frame["patch"]["answer_text"])
+            self.assertNotIn("绝不能露出", json.dumps(hide_frame, ensure_ascii=False))
+
+            # Replay buffer reconnect after seq=302 receives only the redacted hide frame.
+            re_sess = _CapSession()
+            self.assertTrue(hub.answer_hello(re_sess, "g-ht", 302, bot_id="bot_a"))  # type: ignore[arg-type]
+            re_deltas = [f for f in re_sess.frames if f.get("t") == "delta"]
+            self.assertEqual(len(re_deltas), 1)
+            self.assertEqual(re_deltas[0]["seq"], 303)
+            self.assertEqual(re_deltas[0]["patch"]["questions"], [])
+            self.assertNotIn("秘密", json.dumps(re_deltas, ensure_ascii=False))
+
+            # 4) WS topic delta reuses full REST enrichment (real tone="running", last_job_key="web-run-99", custody="lead").
+            await hub.handle_state_event(
+                state_bridge.ChangeBatch(
+                    bot_id="bot_a",
+                    generation="g-ht",
+                    min_seq=1,
+                    head_seq=304,
+                    last_delta_seq=304,
+                    rows=({"seq": 304, "entity_type": "topics", "entity_id": "t-1", "op": "upsert", "revision": 3, "quiet": 0},),
+                )
+            )
+            topic_frame = sess.frames[-1]
+            self.assertEqual(topic_frame["entity"], "topic")
+            self.assertEqual(topic_frame["patch"]["tone"], "running")
+            self.assertEqual(topic_frame["patch"]["last_job_key"], "web-run-99")
+            self.assertEqual(topic_frame["patch"]["custody"], "lead")
+            rest_topic = await router._topic("t-1", bridge)  # type: ignore[arg-type]
+            self.assertEqual(topic_frame["patch"], rest_topic)
+
+            # Enrich failure on topic delta raises ListenerRetryError instead of emitting fake idle/null.
+            fail_topic_list = True
+            with self.assertRaises(state_bridge.ListenerRetryError):
+                await hub.handle_state_event(
+                    state_bridge.ChangeBatch(
+                        bot_id="bot_a",
+                        generation="g-ht",
+                        min_seq=1,
+                        head_seq=305,
+                        last_delta_seq=305,
+                        rows=({"seq": 305, "entity_type": "topics", "entity_id": "t-1", "op": "upsert", "revision": 4, "quiet": 0},),
+                    )
+                )
+            self.assertEqual(hub.head_seq, 304)
+
+        asyncio.run(scenario())
+
+    def test_regression_4_5_6_12_bootstrap_a4_order_unbounded_501_custody_and_started_at(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = _RealStack(root)
+            try:
+                env.ensure_cookie()
+                env.start_state()
+                env.start_hub()
+                cli = env.client
+                assert cli is not None
+                now = time.time()
+
+                # Seed 220 background turns with updated_at in [300..519], created_at in [300..519].
+                for idx in range(220):
+                    cli.call(
+                        "table.upsert",
+                        {
+                            "table": "turns",
+                            "row": {
+                                "job_key": f"web-bg-{idx:04d}",
+                                "job_id": 1000 + idx,
+                                "topic_id": f"topic-bg-{idx % 10}",
+                                "status": "done",
+                                "execution_status": "done",
+                                "created_at": 300.0 + idx,
+                                "updated_at": 300.0 + idx,
+                                "payload_json": json.dumps({"src": 1, "started_at": 300.5 + idx}),
+                            },
+                        },
+                    )
+
+                # Topic A ("t-flip"): old failed turn has huge updated_at (in top-200 updated_at),
+                # while newer done turn has older updated_at (evicted from top-200 updated_at, inside top-200 created_at).
+                cli.call("table.upsert", {"table": "topics", "row": {
+                    "topic_id": "t-flip", "topic_number": 901, "title": "反序A",
+                    "extra_json": json.dumps({"custody": desk_state.CUSTODY_DELEGATED}), "updated_at": now,
+                }})
+                cli.call("table.upsert", {"table": "turns", "row": {
+                    "job_key": "web-flip-old-failed", "job_id": 50, "topic_id": "t-flip",
+                    "status": "failed", "created_at": 100.0, "updated_at": now + 50.0,
+                    "payload_json": json.dumps({"src": 1}),
+                }})
+                cli.call("table.upsert", {"table": "turns", "row": {
+                    "job_key": "web-flip-new-done", "job_id": 51, "topic_id": "t-flip",
+                    "status": "done", "execution_status": "done", "created_at": 600.0, "updated_at": 50.0,
+                    "payload_json": json.dumps({"src": 1, "started_at": 601.0}),
+                }})
+
+                # Topic B ("t-deep"): newer done turn is evicted from BOTH global updated_at top-200 AND created_at top-200!
+                cli.call("table.upsert", {"table": "topics", "row": {
+                    "topic_id": "t-deep", "topic_number": 902, "title": "反序B",
+                    "extra_json": json.dumps({"custody": desk_state.CUSTODY_OWNER}), "updated_at": now - 1.0,
+                }})
+                cli.call("table.upsert", {"table": "turns", "row": {
+                    "job_key": "web-deep-old-failed", "job_id": 60, "topic_id": "t-deep",
+                    "status": "failed", "created_at": 100.0, "updated_at": now + 40.0,
+                    "payload_json": json.dumps({"src": 1}),
+                }})
+                cli.call("table.upsert", {"table": "turns", "row": {
+                    "job_key": "web-deep-new-done", "job_id": 61, "topic_id": "t-deep",
+                    "status": "done", "execution_status": "done", "created_at": 150.0, "updated_at": 40.0,
+                    "payload_json": json.dumps({"src": 1, "started_at": 151.0}),
+                }})
+
+                # 501 open questions + 501 accepted page_ops (> 500 single-page boundary).
+                for qi in range(501):
+                    cli.call("table.upsert", {"table": "questions", "row": {
+                        "token": f"qopen_{qi:04d}",
+                        "topic_id": "t-qbulk",
+                        "status": "pending",
+                        "created_at": now - 3000 - qi,
+                        "updated_at": now - 3000 - qi,
+                        "payload_json": json.dumps({
+                            "src": 1,
+                            "page_status": "open",
+                            "title": f"Q{qi}",
+                            "questions": [{"id": "q", "question": "选？", "options": [{"label": "是"}]}],
+                        }),
+                    }})
+                for oi in range(501):
+                    cli.call("page_op.put", {
+                        "op_id": f"op_bulk_{oi:04d}",
+                        "topic_id": "t-flip",
+                        "kind": "say",
+                        "req_hash": f"h{oi:04d}",
+                        "payload": {"text": f"msg-{oi}"},
+                        "created_at": now - 2000 - oi,
+                    })
+
+                # Temporarily move questions out of t-flip/t-deep? Actually test A4 tone on clean topics first,
+                # so also add t-flip-clean / t-deep-clean without open questions to verify tone == "done" directly.
+                cli.call("table.upsert", {"table": "topics", "row": {
+                    "topic_id": "t-flip-clean", "topic_number": 903, "title": "无题反序A",
+                    "extra_json": json.dumps({"custody": "unknown_custody_mode"}), "updated_at": now - 2.0,
+                }})
+                cli.call("table.upsert", {"table": "turns", "row": {
+                    "job_key": "web-fc-old-failed", "job_id": 70, "topic_id": "t-flip-clean",
+                    "status": "failed", "created_at": 100.0, "updated_at": now + 30.0,
+                    "payload_json": json.dumps({"src": 1}),
+                }})
+                cli.call("table.upsert", {"table": "turns", "row": {
+                    "job_key": "web-fc-new-done", "job_id": 71, "topic_id": "t-flip-clean",
+                    "status": "done", "execution_status": "done", "created_at": 180.0, "updated_at": 30.0,
+                    "payload_json": json.dumps({"src": 1, "started_at": 181.0}),
+                }})
+
+                async def verify_http() -> None:
+                    headers = {"Cookie": env.cookie}
+                    st, _, body = await _http_call(env.port, "GET", protocol.BOOTSTRAP_PATH, headers=headers)
+                    self.assertEqual(st, 200)
+                    boot = json.loads(body)
+
+                    # #5: All 501 open questions and all 501 accepted page_ops returned without silent truncation.
+                    self.assertEqual(len(boot["pending_questions"]), 501)
+                    self.assertEqual(len(boot["page_ops"]), 501)
+                    self.assertNotIn("degraded", boot)
+
+                    topics_by_id = {t["id"]: t for t in boot["desk_topics"]}
+                    runs_by_key = {r["job_key"]: r for r in boot["active_runs"]}
+
+                    # #4: Authoritative A4 latest turn wins over global updated_at top-200 slice.
+                    self.assertEqual(topics_by_id["t-flip"]["last_job_key"], "web-flip-new-done")
+                    self.assertEqual(topics_by_id["t-flip"]["tone"], "done")
+                    self.assertEqual(topics_by_id["t-deep"]["last_job_key"], "web-deep-new-done")
+                    self.assertEqual(topics_by_id["t-deep"]["tone"], "done")
+                    self.assertEqual(topics_by_id["t-flip-clean"]["last_job_key"], "web-fc-new-done")
+                    self.assertEqual(topics_by_id["t-flip-clean"]["tone"], "done")
+                    self.assertEqual(topics_by_id["t-qbulk"]["tone"], "waiting")
+                    self.assertIn("web-flip-new-done", runs_by_key)
+                    self.assertIn("web-deep-new-done", runs_by_key)
+                    self.assertIn("web-fc-new-done", runs_by_key)
+
+                    # #6: Custody enum contract mapping (delegated -> lead, owner_driven -> owner, unknown preserved).
+                    self.assertEqual(topics_by_id["t-flip"]["custody"], "lead")
+                    self.assertEqual(topics_by_id["t-deep"]["custody"], "owner")
+                    self.assertEqual(topics_by_id["t-flip-clean"]["custody"], "unknown_custody_mode")
+
+                    # #12: Never-started / unstarted turn has started_at == 0 (never masquerades created_at).
+                    self.assertEqual(runs_by_key["web-fc-old-failed"]["started_at"], 0)
+                    self.assertEqual(runs_by_key["web-fc-old-failed"]["created_at"], 100.0)
+                    self.assertEqual(runs_by_key["web-fc-new-done"]["started_at"], 181.0)
+
+                    # #5 degraded safety ceiling contract: explicit degraded=True + remaining counts, never silent.
+                    router = read_views.ReadViewsRouter()
+                    bridge = state_bridge.BotStateBridge(env.bot_id, env.page_sock)
+                    reg = state_bridge.StateBridgeRegistry(env.data_home)
+                    reg._bots[env.bot_id] = bridge
+                    ctx = types.SimpleNamespace(device={"device_id": "d1", "label": "L"}, state_bridges=reg)
+                    try:
+                        with mock.patch.object(read_views, "BOOTSTRAP_UNBOUNDED_SAFETY_LIMIT", 50):
+                            degraded_boot = await router._bootstrap(ctx, bridge)
+                        self.assertTrue(degraded_boot.get("degraded"))
+                        trunc = degraded_boot.get("truncated")
+                        self.assertIsInstance(trunc, dict)
+                        assert isinstance(trunc, dict)
+                        self.assertEqual(trunc.get("active_questions_remaining"), 451)
+                        self.assertEqual(trunc.get("active_page_ops_remaining"), 451)
+                    finally:
+                        await bridge.stop()
+
+                asyncio.run(verify_http())
+
+                # Direct contract check covering every core desk_state.CUSTODIES enum value.
+                mapped = {c: read_views.normalize_custody(c) for c in desk_state.CUSTODIES}
+                self.assertEqual(mapped[desk_state.CUSTODY_DELEGATED], "lead")
+                self.assertEqual(mapped[desk_state.CUSTODY_OWNER], "owner")
+                self.assertEqual(read_views.normalize_custody(""), "owner")
+                self.assertEqual(read_views.normalize_custody(None), "owner")
+                self.assertEqual(read_views.normalize_custody("lead"), "lead")
+                self.assertEqual(read_views.normalize_custody("owner"), "owner")
+                self.assertEqual(read_views.normalize_custody("custom_custody"), "custom_custody")
+            finally:
+                env.stop_all()
+
+    def test_regression_7_8_same_gen_bridge_reconnect_and_code_hash_retry_recovery(self):
+        async def scenario() -> None:
+            # Part A (#7): Same-generation state service reconnect refreshes page.bridge and broadcasts transitions
+            # (offline -> online, online -> offline, version change) to multiple subscribed clients.
+            from covey.state import wire as state_wire
+
+            class _CapSession:
+                def __init__(self, bot_sub: str, hello_received: bool = True) -> None:
+                    self.hello_received = hello_received
+                    self._bot_sub = bot_sub
+                    self.frames: list[dict] = []
+
+                def wants_bot(self, bot_id: str) -> bool:
+                    return bot_id == self._bot_sub
+
+                def wants_delta(self, bot_id: str, _frame: dict) -> bool:
+                    return bot_id == self._bot_sub
+
+                def enqueue_json(self, frame: dict) -> bool:
+                    self.frames.append(frame)
+                    return True
+
+            with tempfile.TemporaryDirectory() as tmp:
+                sock_dir = _short_lock_root(Path(tmp))
+                sock = sock_dir / "bridge-reconn.sock"
+                now = time.time()
+                bridge_kv_state: dict[str, object] = {
+                    "ts": now - 60.0,
+                    "version": "v1",
+                    "copy_ok_at": now - 60.0,
+                    "reconcile_degraded": False,
+                }
+                epoch_box = [1]
+                drop_watch = asyncio.Event()
+
+                async def mock_bridge_srv(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                    my_epoch = epoch_box[0]
+                    try:
+                        while True:
+                            raw_head = await reader.readexactly(state_wire.HEADER.size)
+                            (size,) = state_wire.HEADER.unpack(raw_head)
+                            req = json.loads((await reader.readexactly(size)).decode("utf-8"))
+                            rid, op, args = req["id"], req["op"], req.get("args") or {}
+                            if op == "hello":
+                                ans = {"id": rid, "ok": True, "epoch": my_epoch, "generation": "gen-same", "mode": "db",
+                                       "result": {"proto": 3, "generation": "gen-same", "warm": True, "busy": False}}
+                            elif op == "changes.since":
+                                ans = {"id": rid, "ok": True, "epoch": my_epoch, "generation": "gen-same", "mode": "db",
+                                       "result": {"rows": [], "more": False, "generation": "gen-same",
+                                                  "min_changes_seq": 1, "latest_seq": 5, "last_delta_seq": 5}}
+                            elif op == "table.get" and args.get("table") == "kv_settings":
+                                ans = {"id": rid, "ok": True, "epoch": my_epoch, "generation": "gen-same", "mode": "db",
+                                       "result": {
+                                           "found": True,
+                                           "row": {"namespace": "page", "key": "bridge", "value_json": json.dumps(bridge_kv_state)},
+                                       }}
+                            elif op == "changes.watch":
+                                try:
+                                    await asyncio.wait_for(drop_watch.wait(), timeout=0.15)
+                                    drop_watch.clear()
+                                    writer.close()
+                                    return
+                                except asyncio.TimeoutError:
+                                    ans = {"id": rid, "ok": True, "epoch": my_epoch, "generation": "gen-same", "mode": "db",
+                                           "result": {"rows": [], "more": False, "generation": "gen-same",
+                                                      "min_changes_seq": 1, "latest_seq": 5, "last_delta_seq": 5}}
+                            else:
+                                ans = {"id": rid, "ok": True, "epoch": my_epoch, "generation": "gen-same", "mode": "db", "result": {}}
+                            writer.write(state_wire.encode(ans))
+                            await writer.drain()
+                    except (asyncio.IncompleteReadError, ConnectionError, OSError):
+                        pass
+                    finally:
+                        with contextlib.suppress(OSError):
+                            writer.close()
+
+                with browser_client.short(sock) as addr:
+                    srv = await asyncio.start_unix_server(mock_bridge_srv, path=addr)
+                reg = state_bridge.StateBridgeRegistry(Path(tmp))
+                hub = ws_hub.WsHub()
+                hub.bind_bridges(reg)
+                bridge = state_bridge.BotStateBridge("bot_a", sock, watch_wait_ms=150, pool_size=2, backoff_min=0.02, backoff_max=0.05)
+                bridge.add_listener(hub.handle_state_event)
+                reg._bots["bot_a"] = bridge
+
+                sess_a1 = _CapSession("bot_a", hello_received=True)
+                sess_a2 = _CapSession("bot_a", hello_received=True)
+                sess_b = _CapSession("bot_b", hello_received=True)
+                sess_unhello = _CapSession("bot_a", hello_received=False)
+                for s in (sess_a1, sess_a2, sess_b, sess_unhello):
+                    hub.sessions.add(s)  # type: ignore[arg-type]
+
+                bridge.start()
+                try:
+                    # Wait for initial CursorReady + initial offline bridge_doc load.
+                    for _ in range(100):
+                        cur = hub._cursors.get("bot_a")
+                        if cur is not None and cur.bridge_enabled:
+                            break
+                        await asyncio.sleep(0.02)
+                    self.assertTrue(hub._cursors["bot_a"].bridge_enabled)
+
+                    # 1) Offline -> Online across same-generation epoch bump without any business ChangeBatch.
+                    fresh = time.time()
+                    bridge_kv_state.update({"ts": fresh, "copy_ok_at": fresh, "version": "v1"})
+                    epoch_box[0] = 2
+                    drop_watch.set()
+                    for _ in range(100):
+                        if any(f.get("t") == "bridge" and f.get("online") is True for f in sess_a1.frames):
+                            break
+                        await asyncio.sleep(0.02)
+                    self.assertTrue(any(f.get("t") == "bridge" and f.get("online") is True for f in sess_a1.frames))
+                    self.assertTrue(any(f.get("t") == "bridge" and f.get("online") is True for f in sess_a2.frames))
+                    self.assertEqual(sess_b.frames, [])
+                    self.assertEqual(sess_unhello.frames, [])
+
+                    # 2) Version change (v1 -> v2) across same-generation reconnect broadcasts new version.
+                    fresh2 = time.time()
+                    bridge_kv_state.update({"ts": fresh2, "copy_ok_at": fresh2, "version": "v2"})
+                    epoch_box[0] = 3
+                    drop_watch.set()
+                    for _ in range(100):
+                        if any(f.get("t") == "bridge" and f.get("version") == "v2" for f in sess_a1.frames):
+                            break
+                        await asyncio.sleep(0.02)
+                    self.assertTrue(any(f.get("t") == "bridge" and f.get("version") == "v2" for f in sess_a1.frames))
+                    self.assertTrue(any(f.get("t") == "bridge" and f.get("version") == "v2" for f in sess_a2.frames))
+
+                    # 3) Online -> Offline across same-generation reconnect broadcasts online=False.
+                    stale = time.time() - 60.0
+                    bridge_kv_state.update({"ts": stale, "copy_ok_at": stale, "version": "v2"})
+                    epoch_box[0] = 4
+                    drop_watch.set()
+                    for _ in range(100):
+                        if any(f.get("t") == "bridge" and f.get("online") is False for f in sess_a1.frames):
+                            break
+                        await asyncio.sleep(0.02)
+                    self.assertTrue(any(f.get("t") == "bridge" and f.get("online") is False for f in sess_a1.frames))
+                    self.assertTrue(any(f.get("t") == "bridge" and f.get("online") is False for f in sess_a2.frames))
+
+                    # New client hello receives the refreshed offline state.
+                    new_client = _CapSession("bot_a", hello_received=True)
+                    self.assertTrue(hub.answer_hello(new_client, "gen-same", 5, bot_id="bot_a"))  # type: ignore[arg-type]
+                    self.assertTrue(any(f.get("t") == "bridge" and f.get("online") is False and f.get("version") == "v2" for f in new_client.frames))
+                finally:
+                    await bridge.stop()
+                    srv.close()
+
+            # Part B (#8): Background code_hash failure exposes failed state, retries until recovery,
+            # and HubKeeper replaces instances stuck in failed state instead of skipping handover.
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                sock_dir = _short_lock_root(base)
+                calls = 0
+
+                def flaky_hash() -> str:
+                    nonlocal calls
+                    calls += 1
+                    if calls == 1:
+                        raise OSError("transient NFS read error")
+                    return "0123456789abcdef"
+
+                srv = hub_server.HubServer(
+                    data_home=base / "data",
+                    cfg=hub_config.HubConfig(host="127.0.0.1", port=0),
+                    ctrl_sock_path=sock_dir / "ctrl.sock",
+                    tunnel_sock_path=sock_dir / "tunnel.sock",
+                )
+                try:
+                    with (
+                        mock.patch.object(hub_server, "CODE_HASH_RETRY_DELAYS", (0.05, 0.05)),
+                        mock.patch.object(hub_version, "code_hash", side_effect=flaky_hash),
+                    ):
+                        await srv.start()
+                        # Wait for first failure to be recorded.
+                        for _ in range(50):
+                            if srv._code_hash_state in ("failed", "ready"):
+                                break
+                            await asyncio.sleep(0.005)
+                        if srv._code_hash_state == "failed":
+                            st_fail, _, body_fail = await _http_call(srv.bound_port, "GET", "/healthz")
+                            self.assertEqual(st_fail, 200)
+                            hz_fail = json.loads(body_fail)
+                            self.assertEqual(hz_fail["code_hash"], "")
+                            self.assertEqual(hz_fail["code_hash_state"], "failed")
+                            snap_fail = srv.status_snapshot()
+                            self.assertEqual(snap_fail["code_hash_state"], "failed")
+                            self.assertIn("OSError", snap_fail["code_hash_error"])
+
+                        # Retries automatically and recovers to ready + real hash without touching request path.
+                        for _ in range(100):
+                            if srv._code_hash_state == "ready":
+                                break
+                            await asyncio.sleep(0.02)
+                        self.assertEqual(srv._code_hash_state, "ready")
+                        self.assertEqual(srv._code_hash, "0123456789abcdef")
+                        self.assertGreaterEqual(calls, 2)
+                        st_ok, _, body_ok = await _http_call(srv.bound_port, "GET", "/healthz")
+                        self.assertEqual(st_ok, 200)
+                        hz_ok = json.loads(body_ok)
+                        self.assertEqual(hz_ok["code_hash"], "0123456789abcdef")
+                        self.assertEqual(hz_ok["code_hash_state"], "ready")
+                finally:
+                    await srv.stop(drain_timeout=0.3)
+                    shutil.rmtree(sock_dir, ignore_errors=True)
+
+                # HubKeeper.tend behavior for pending vs stuck failed vs recovered mismatched hash.
+                rel = base / "rel"
+                (rel / "covey" / "hub").mkdir(parents=True)
+                (rel / "covey" / "hub" / "version.py").write_text(
+                    'HUB_VERSION = 1\nSOURCES = ("hub/version.py",)\n',
+                    encoding="utf-8",
+                )
+                target = hub_host.HubTarget(
+                    data_home=base / "data",
+                    data_key="k1",
+                    release=rel,
+                    python=sys.executable,
+                    lock_root=str(base / "locks"),
+                    cfg=hub_config.HubConfig(port=18660),
+                    env=(),
+                )
+                keeper = hub_host.HubKeeper(lambda _m: None)
+                with mock.patch.object(keeper, "_run_async") as mock_run:
+                    with mock.patch.object(
+                        hub_host,
+                        "ping",
+                        return_value={"ok": True, "version": 1, "code_hash": "", "code_hash_state": "pending", "uptime": 2.0, "port": 18660, "draining": False},
+                    ):
+                        self.assertEqual(keeper.tend(target), "running")
+                        mock_run.assert_not_called()
+
+                    with mock.patch.object(
+                        hub_host,
+                        "ping",
+                        return_value={"ok": True, "version": 1, "code_hash": "", "code_hash_state": "failed", "uptime": 45.0, "port": 18660, "draining": False},
+                    ):
+                        self.assertEqual(keeper.tend(target), "replacing")
+                        self.assertEqual(mock_run.call_count, 1)
+
+                    with mock.patch.object(
+                        hub_host,
+                        "ping",
+                        return_value={"ok": True, "version": 1, "code_hash": "oldhash000000000", "code_hash_state": "ready", "uptime": 10.0, "port": 18660, "draining": False},
+                    ):
+                        self.assertEqual(keeper.tend(target), "replacing")
+                        self.assertEqual(mock_run.call_count, 2)
+
+        asyncio.run(scenario())
 
 
 if __name__ == "__main__":

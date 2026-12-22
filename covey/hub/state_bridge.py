@@ -35,6 +35,7 @@ POOL_MAX = 4
 BACKOFF_MIN = 0.05
 BACKOFF_MAX = 2.0
 DISCOVERY_INTERVAL = 10.0
+MAX_HYDRATION_RETRIES = 3
 
 
 class StateBridgeError(Exception):
@@ -45,6 +46,10 @@ class StateBridgeError(Exception):
         self.code = code
         self.message = message
         self.detail = detail
+
+
+class ListenerRetryError(Exception):
+    """Raised by a listener when a ``ChangeBatch`` failed hydration and must be retried without advancing cursors."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -83,6 +88,15 @@ class ResyncNotice:
     min_seq: int
     head_seq: int
     last_delta_seq: int | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class BridgeReconnected:
+    """Emitted when the watcher reconnects to the same generation so listeners refresh volatile state."""
+
+    bot_id: str
+    generation: str
+    epoch: int | None = None
 
 
 async def _write_frame(writer: asyncio.StreamWriter, message: dict, timeout: float) -> None:
@@ -251,13 +265,13 @@ class BotStateBridge:
         with contextlib.suppress(ValueError):
             self._listeners.remove(callback)
 
-    async def _emit(self, event: ChangeBatch | CursorReady | ResyncNotice) -> None:
+    async def _emit(self, event: ChangeBatch | CursorReady | ResyncNotice | BridgeReconnected) -> None:
         for callback in list(self._listeners):
             try:
                 ret = callback(event)
                 if inspect.isawaitable(ret):
                     await ret
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, ListenerRetryError):
                 raise
             except Exception as exc:  # noqa: BLE001 - isolate subscriber exceptions from watcher loop
                 _LOG.warning("state_bridge listener error for %s: %s", self.bot_id, exc)
@@ -390,6 +404,7 @@ class BotStateBridge:
 
     async def _watch_loop(self) -> None:
         delay = self.backoff_min
+        hydration_retries = 0
         while not self._stopping.is_set():
             conn = _AsyncStateConn(self.socket_path, self._release)
             self._watch_conn = conn
@@ -410,6 +425,7 @@ class BotStateBridge:
                     self.min_seq = min_seq
                     self.epoch = new_epoch
                     self.connected = True
+                    hydration_retries = 0
                     await self._emit(
                         CursorReady(
                             bot_id=self.bot_id,
@@ -428,6 +444,7 @@ class BotStateBridge:
                     self.min_seq = min_seq
                     self.epoch = new_epoch
                     self.connected = True
+                    hydration_retries = 0
                     await self._emit(
                         ResyncNotice(
                             bot_id=self.bot_id,
@@ -441,6 +458,13 @@ class BotStateBridge:
                 else:
                     self.epoch = new_epoch
                     self.connected = True
+                    await self._emit(
+                        BridgeReconnected(
+                            bot_id=self.bot_id,
+                            generation=self.generation,
+                            epoch=new_epoch,
+                        )
+                    )
 
                 while not self._stopping.is_set():
                     watch_args = {
@@ -454,6 +478,7 @@ class BotStateBridge:
                     except StateBridgeError as exc:
                         if exc.code in ("generation_changed", "cursor_expired"):
                             delay = self.backoff_min
+                            hydration_retries = 0
                             detail = exc.detail or {}
                             gen = str(detail.get("generation") or conn.generation or self.generation)
                             min_s = int(detail.get("min_seq") or 0)
@@ -490,34 +515,77 @@ class BotStateBridge:
                     res_last_delta = self._extract_last_delta_seq(res)
                     if res_gen:
                         self.generation = res_gen
-                    self.min_seq = res_min
                     if rows:
                         last_row_seq = int(rows[-1].get("seq") or res_head)
                         batch_head = last_row_seq if more else max(res_head, last_row_seq)
-                        self.head_seq = max(self.head_seq, batch_head)
                         batch_last_delta: int | None = None
                         if res_last_delta is not None:
                             batch_last_delta = min(res_last_delta, last_row_seq) if more else res_last_delta
-                            self.last_delta_seq = max(self.last_delta_seq, batch_last_delta)
-                        await self._emit(
-                            ChangeBatch(
-                                bot_id=self.bot_id,
-                                generation=self.generation,
-                                rows=tuple(rows),
-                                head_seq=batch_head,
-                                min_seq=self.min_seq,
-                                epoch=reply_epoch,
-                                last_delta_seq=batch_last_delta,
-                                more=more,
-                            )
+                        batch = ChangeBatch(
+                            bot_id=self.bot_id,
+                            generation=self.generation,
+                            rows=tuple(rows),
+                            head_seq=batch_head,
+                            min_seq=res_min,
+                            epoch=reply_epoch,
+                            last_delta_seq=batch_last_delta,
+                            more=more,
                         )
+                        # Only advance watcher cursors AFTER all listeners finish hydrating and applying this batch.
+                        try:
+                            await self._emit(batch)
+                        except ListenerRetryError as exc:
+                            hydration_retries += 1
+                            _LOG.warning(
+                                "state_bridge batch hydration retry %d/%d for %s (after_seq=%d): %s",
+                                hydration_retries,
+                                MAX_HYDRATION_RETRIES,
+                                self.bot_id,
+                                self.head_seq,
+                                exc,
+                            )
+                            if hydration_retries >= MAX_HYDRATION_RETRIES:
+                                hydration_retries = 0
+                                self.min_seq = res_min
+                                self.head_seq = max(self.head_seq, batch_head)
+                                effective_delta = batch_last_delta if batch_last_delta is not None else self.head_seq
+                                self.last_delta_seq = max(self.last_delta_seq, effective_delta)
+                                await self._emit(
+                                    ResyncNotice(
+                                        bot_id=self.bot_id,
+                                        reason="cursor_expired",
+                                        generation=self.generation,
+                                        min_seq=self.min_seq,
+                                        head_seq=self.head_seq,
+                                        last_delta_seq=self.last_delta_seq,
+                                    )
+                                )
+                            else:
+                                retry_wait = min(self.backoff_max, self.backoff_min * (2.0 ** (hydration_retries - 1)))
+                                with contextlib.suppress(asyncio.TimeoutError):
+                                    await asyncio.wait_for(self._stopping.wait(), timeout=retry_wait)
+                            continue
+                        hydration_retries = 0
+                        self.min_seq = res_min
+                        self.head_seq = max(self.head_seq, batch_head)
+                        if batch_last_delta is not None:
+                            self.last_delta_seq = max(self.last_delta_seq, batch_last_delta)
                     else:
+                        self.min_seq = res_min
                         self.head_seq = max(self.head_seq, res_head)
                         if res_last_delta is not None:
                             self.last_delta_seq = max(self.last_delta_seq, res_last_delta)
             except asyncio.CancelledError:
                 raise
-            except (OSError, EOFError, ValueError, wire.TooLarge, asyncio.TimeoutError, StateBridgeError) as exc:
+            except (
+                OSError,
+                EOFError,
+                ValueError,
+                wire.TooLarge,
+                asyncio.TimeoutError,
+                StateBridgeError,
+                ListenerRetryError,
+            ) as exc:
                 self.connected = False
                 _LOG.debug("state_bridge watch reconnect for %s in %.2fs (%s)", self.bot_id, delay, exc)
             finally:

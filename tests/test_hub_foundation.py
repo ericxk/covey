@@ -13,7 +13,9 @@ from unittest import mock
 from covey.core import env as cenv
 from covey.core import extensions, switches, web_sync
 from covey.hub import config as hub_config
+from covey.hub import page_inbox as hub_page_inbox
 from covey.hub import protocol as hub_protocol
+from covey.hub import read_views as hub_read_views
 from covey.service import manager
 
 REPO = Path(__file__).resolve().parents[1]
@@ -118,16 +120,27 @@ class HubProtocolTest(unittest.TestCase):
 
         self.assertEqual(ts_tuple("HUB_WRITE_OPS"), hub_protocol.WRITE_OPS)
         self.assertEqual(ts_tuple("HUB_ERROR_CODES"), hub_protocol.ERROR_CODES)
-        # compat: web/v2 package-5 sync until checkpoint/page_op land in web/v2/src/shared/protocol.ts
-        ts_entities = ts_tuple("WS_ENTITY_TYPES")
-        if "checkpoint" in ts_entities or "page_op" in ts_entities:
-            self.assertEqual(ts_entities, hub_protocol.WS_ENTITY_TYPES)
-        else:
-            self.assertEqual(
-                ts_entities,
-                tuple(item for item in hub_protocol.WS_ENTITY_TYPES if item not in ("checkpoint", "page_op")),
-            )
+        self.assertEqual(ts_tuple("WS_ENTITY_TYPES"), hub_protocol.WS_ENTITY_TYPES)
         self.assertEqual(ts_tuple("WS_RESYNC_REASONS"), hub_protocol.WS_RESYNC_REASONS)
+        self.assertEqual(set(ts_tuple("STEP1_WRITE_OPS")), set(hub_page_inbox.ALLOWED_KINDS))
+
+        def ts_union_tags(type_name: str) -> tuple[str, ...]:
+            match = re.search(rf"export type {type_name}\s*=(.*?);\s*(?:\nexport|\Z)", source, re.S)
+            self.assertIsNotNone(match, f"{type_name} union missing in web/v2/src/shared/protocol.ts")
+            return tuple(re.findall(r"\bt:\s*'([a-z0-9_]+)'", match.group(1)))
+
+        ts_client_frames = ts_union_tags("WsClientFrame")
+        ts_server_frames = ts_union_tags("WsServerFrame")
+        self.assertEqual(len(ts_client_frames), len(set(ts_client_frames)))
+        self.assertEqual(len(ts_server_frames), len(set(ts_server_frames)))
+        self.assertEqual(set(ts_client_frames), set(hub_protocol.WS_CLIENT_FRAMES))
+        self.assertEqual(set(ts_server_frames), set(hub_protocol.WS_SERVER_FRAMES))
+
+        bridge_frame = re.search(r"t:\s*'bridge';(.*?)\}", source, re.S)
+        self.assertIsNotNone(bridge_frame, "bridge WsServerFrame variant missing in web/v2/src/shared/protocol.ts")
+        ts_bridge_fields = set(re.findall(r"\b([a-z_]+)\??:", bridge_frame.group(1))) - {"bot_id"}
+        py_bridge_fields = set(hub_read_views.bridge_status_from_kv(None).keys())
+        self.assertEqual(ts_bridge_fields, py_bridge_fields)
 
         for name in ("API_VERSION", "WS_CLOSE_GOING_AWAY", "WS_CLOSE_SLOW_CONSUMER",
                      "WS_CLOSE_REPLACED", "WS_CLOSE_SSO_EXPIRED"):

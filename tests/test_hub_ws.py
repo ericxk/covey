@@ -576,10 +576,12 @@ class StateBridgeAndWsHubTest(unittest.TestCase):
                 ready_file = base / "ready"
                 sub_code = r'''
 import json, os, socket, sys
+from covey.core import browser_client
 from covey.state import wire
 sock_path, ready_path = sys.argv[1], sys.argv[2]
 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-srv.bind(sock_path)
+with browser_client.short(sock_path) as bind_addr:
+    srv.bind(bind_addr)
 srv.listen(8)
 open(ready_path, "w").write("ok")
 gen = "gen-sub-1"
@@ -655,11 +657,15 @@ for conn_idx in range(3):
                     stderr=subprocess.PIPE,
                 )
                 try:
-                    for _ in range(100):
+                    for _ in range(500):
                         if ready_file.exists():
                             break
+                        if proc.poll() is not None:
+                            break
                         await asyncio.sleep(0.02)
-                    self.assertTrue(ready_file.exists())
+                    if not ready_file.exists():
+                        err_out = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+                        self.fail(f"mock state subprocess did not become ready (rc={proc.poll()}): {err_out}")
 
                     events: list = []
                     bridge = state_bridge.BotStateBridge(

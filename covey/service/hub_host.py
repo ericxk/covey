@@ -36,6 +36,7 @@ HANDOVER_WAIT = 15.0
 DRAIN_TIMEOUT = 2.5
 BACKOFF = (1, 2, 5, 10, 30)
 STEADY_SECONDS = 300.0
+HASH_UNAVAILABLE_REPLACE_SECONDS = 30.0
 SOCKET_PATH_MAX = 100
 ENTRY = Path("bin") / "covey_hub.py"
 RELEASE = Path(__file__).resolve().parents[2]
@@ -569,11 +570,25 @@ class HubKeeper:
             if running_version > wanted_version:
                 return "running"
             running_hash = str(answer.get("code_hash") or "")
+            hash_state = str(answer.get("code_hash_state") or "")
+            raw_uptime = answer.get("uptime")
+            running_uptime = (
+                float(raw_uptime)
+                if isinstance(raw_uptime, (int, float)) and not isinstance(raw_uptime, bool)
+                else 0.0
+            )
             running_port = int(answer.get("port") or 0)
             hash_changed = wanted_hash is not None and bool(running_hash) and running_hash != wanted_hash
+            hash_stuck_failed = (
+                wanted_hash is not None
+                and not running_hash
+                and hash_state == "failed"
+                and running_uptime >= HASH_UNAVAILABLE_REPLACE_SECONDS
+            )
             if (
                 wanted_version > running_version
                 or hash_changed
+                or hash_stuck_failed
                 or (target.cfg.port > 0 and running_port and running_port != target.cfg.port)
             ):
                 self._run_async(self._replace, target, answer, wanted_hash or "")

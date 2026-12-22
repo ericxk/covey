@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import time
 from collections.abc import Iterable, Mapping
@@ -16,21 +17,35 @@ from urllib.parse import unquote
 
 from covey.hub import http_proto, protocol, state_bridge, version as hub_version
 
+_LOG = logging.getLogger(__name__)
+
 BRIDGE_ONLINE_WINDOW_SECONDS = 30.0
 BOOTSTRAP_TURNS_LIMIT = 200
 BOOTSTRAP_QUESTIONS_WINDOW_SECONDS = 24 * 3600.0
 BOOTSTRAP_OPS_WINDOW_SECONDS = 10 * 60.0
+BOOTSTRAP_UNBOUNDED_SAFETY_LIMIT = 20_000
 TOPIC_TURNS_DEFAULT_LIMIT = 50
 TOPIC_TURNS_MAX_LIMIT = 200
 TOPIC_QUESTIONS_LIMIT = 50
 TURN_STEPS_DEFAULT_LIMIT = 500
 TURN_STEPS_MAX_LIMIT = 500
+ACTIVE_TURN_STATUSES = ("running", "cancel_requested", "queued", "waiting_workspace", "waiting_user")
+TOPIC_ACTIVE_TURN_STATUSES = ("running", "cancel_requested", "queued", "waiting_workspace")
+PENDING_QUESTION_DB_STATUSES = ("pending", "submitting", "uncertain")
+ACTIVE_PAGE_OP_STATES = ("accepted", "running")
 _TERMINAL_PAGE_OP_STATES = frozenset({"done", "failed", "expired", "uncertain"})
 _PENDING_QUESTION_STATUSES = frozenset({"open", "submitting", "uncertain"})
 _RAW_QUESTION_STATUS_MAP = {
     "pending": "open",
     "superseded": "cancelled",
     "set_aside": "cancelled",
+}
+_CUSTODY_MAP = {
+    "": "owner",
+    "owner": "owner",
+    "owner_driven": "owner",
+    "lead": "lead",
+    "delegated": "lead",
 }
 
 
@@ -167,7 +182,7 @@ def turn_object(
         "tool_step_count": int(row.get("tool_step_count") or 0),
         "live_state": live_raw if live_raw else None,
         "created_at": created_at,
-        "started_at": started_raw if started_raw is not None else created_at,
+        "started_at": started_raw if (started_raw is not None and started_raw > 0) else 0,
         "finished_at": finished_raw if (finished_raw is not None and finished_raw > 0) else None,
         "updated_at": updated_at,
         "rev": int(row.get("revision") or 0),
@@ -221,14 +236,37 @@ def _normalize_source_topics(raw: object) -> list[int]:
     return out
 
 
-def question_object(row: Mapping[str, object]) -> dict[str, object]:
-    """Serialize one ``questions`` row to the A6 ``QuestionObject``."""
-    token = str(row.get("token") or "")
+def question_status(row: Mapping[str, object]) -> str:
+    """Resolve the canonical A4/A6 page status for a ``questions`` row without exposing body fields."""
     payload = parse_json_dict(row.get("payload_json"))
     raw_status = str(payload.get("page_status") or "").strip()
     if not raw_status:
         col_status = str(row.get("status") or "").strip()
         raw_status = _RAW_QUESTION_STATUS_MAP.get(col_status, col_status)
+    return raw_status
+
+
+def question_hidden_patch(row: Mapping[str, object]) -> dict[str, object]:
+    """Minimal ``held`` hide patch for ``open -> held`` WS deltas without leaking question text or using delete tombstones."""
+    token = str(row.get("token") or "")
+    return {
+        "id": token,
+        "token": token,
+        "topic_id": str(row.get("topic_id") or ""),
+        "status": "held",
+        "title": "",
+        "summary": "",
+        "questions": [],
+        "answer_text": None,
+        "rev": int(row.get("revision") or 0),
+    }
+
+
+def question_object(row: Mapping[str, object]) -> dict[str, object]:
+    """Serialize one ``questions`` row to the A6 ``QuestionObject``."""
+    token = str(row.get("token") or "")
+    payload = parse_json_dict(row.get("payload_json"))
+    raw_status = question_status(row)
     raw_questions = payload.get("questions")
     questions_list = raw_questions if isinstance(raw_questions, list) else parse_json_list(row.get("questions_json"))
     auto_control = payload.get("auto_control")
@@ -313,14 +351,65 @@ def turn_step_object(row: Mapping[str, object]) -> dict[str, object]:
     return item
 
 
+def normalize_custody(raw: object) -> str:
+    """Map core custody enums (``delegated`` / ``owner_driven``) to page DTO values (``lead`` / ``owner``).
+
+    Empty or unset values represent owner-held topics (``owner``); unknown non-empty values are logged
+    and preserved verbatim instead of silently coercing them to ``owner``.
+    """
+    if raw is None:
+        return "owner"
+    text = str(raw).strip()
+    mapped = _CUSTODY_MAP.get(text)
+    if mapped is not None:
+        return mapped
+    _LOG.warning("unknown topic custody value %r; preserving verbatim instead of defaulting to owner", raw)
+    return text
+
+
 def _turn_sort_key(turn: Mapping[str, object]) -> tuple[float, int, str]:
     ts = _opt_float(turn.get("created_at"))
-    if not ts:
+    if not ts or ts <= 0:
         ts = _opt_float(turn.get("started_at"))
-    if not ts:
+    if not ts or ts <= 0:
         ts = _opt_float(turn.get("updated_at")) or 0.0
     job_id = _opt_positive_int(turn.get("job_id")) or 0
     return (ts, job_id, str(turn.get("job_key") or ""))
+
+
+def _is_valid_turn(turn: Mapping[str, object]) -> bool:
+    return turn.get("merged_into_job_id") is None and turn.get("never_started") is not True
+
+
+def summarize_topic_turns(
+    turns: Iterable[Mapping[str, object]],
+    questions: Iterable[Mapping[str, object]],
+) -> tuple[str, str | None]:
+    """Compute authoritative ``(tone, last_job_key)`` following the A4 priority and chronological rules."""
+    valid_turns = [turn for turn in turns if _is_valid_turn(turn)]
+    latest = max(valid_turns, key=_turn_sort_key) if valid_turns else None
+    last_job_key = str(latest["job_key"]) if latest is not None and latest.get("job_key") else None
+
+    for question in questions:
+        if question.get("status") in ("open", "uncertain"):
+            return "waiting", last_job_key
+    if not valid_turns or latest is None:
+        return "idle", None
+    statuses = {str(turn.get("status") or "") for turn in valid_turns}
+    latest_status = str(latest.get("status") or "")
+    if latest_status == "waiting_user":
+        return "waiting", last_job_key
+    if statuses & {"running", "cancel_requested"}:
+        return "running", last_job_key
+    if statuses & {"queued", "waiting_workspace"}:
+        return "queued", last_job_key
+    if latest_status in ("failed", "interrupted"):
+        return "stopped", last_job_key
+    if latest_status == "cancelled":
+        return "cancelled", last_job_key
+    if latest_status in ("done", "continued"):
+        return "done", last_job_key
+    return "idle", last_job_key
 
 
 def compute_topic_tone(
@@ -328,32 +417,8 @@ def compute_topic_tone(
     questions: Iterable[Mapping[str, object]],
 ) -> str:
     """Compute topic list ``tone`` following the A4 priority algorithm."""
-    for question in questions:
-        if question.get("status") in ("open", "uncertain"):
-            return "waiting"
-    valid_turns = [
-        turn
-        for turn in turns
-        if turn.get("merged_into_job_id") is None and turn.get("never_started") is not True
-    ]
-    if not valid_turns:
-        return "idle"
-    latest = max(valid_turns, key=_turn_sort_key)
-    statuses = {str(turn.get("status") or "") for turn in valid_turns}
-    latest_status = str(latest.get("status") or "")
-    if latest_status == "waiting_user":
-        return "waiting"
-    if statuses & {"running", "cancel_requested"}:
-        return "running"
-    if statuses & {"queued", "waiting_workspace"}:
-        return "queued"
-    if latest_status in ("failed", "interrupted"):
-        return "stopped"
-    if latest_status == "cancelled":
-        return "cancelled"
-    if latest_status in ("done", "continued"):
-        return "done"
-    return "idle"
+    tone, _ = summarize_topic_turns(turns, questions)
+    return tone
 
 
 def topic_object(
@@ -369,7 +434,7 @@ def topic_object(
         "feishu": _nonempty_str(raw_links.get("feishu")),
         "old_page": _nonempty_str(raw_links.get("old_page")),
     }
-    custody = "lead" if extra.get("custody") == "lead" else "owner"
+    custody = normalize_custody(extra.get("custody"))
     resolved_last_job = last_job_key if last_job_key is not None else _nonempty_str(extra.get("last_job_key"))
     return {
         "id": topic_id,
@@ -415,17 +480,21 @@ def _parse_int_query(
     return min(value, maximum)
 
 
+def _translate_bridge_error(exc: Exception) -> http_proto.HttpError:
+    if isinstance(exc, state_bridge.StateBridgeError):
+        if exc.code == "bad_request":
+            return http_proto.HttpError(400, "bad_request", exc.message)
+        if exc.code == "not_found":
+            return http_proto.HttpError(404, "not_found", exc.message)
+        return http_proto.HttpError(503, "hub_unavailable", exc.message or "page state service unavailable")
+    return http_proto.HttpError(503, "hub_unavailable", f"page state service unavailable: {type(exc).__name__}")
+
+
 async def _rpc(bridge: state_bridge.BotStateBridge, op: str, args: dict[str, object]) -> dict:
     try:
         return await bridge.query(op, args)
-    except state_bridge.StateBridgeError as exc:
-        if exc.code == "bad_request":
-            raise http_proto.HttpError(400, "bad_request", exc.message) from None
-        if exc.code == "not_found":
-            raise http_proto.HttpError(404, "not_found", exc.message) from None
-        raise http_proto.HttpError(503, "hub_unavailable", exc.message or "page state service unavailable") from None
-    except (OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
-        raise http_proto.HttpError(503, "hub_unavailable", f"page state service unavailable: {type(exc).__name__}") from None
+    except (state_bridge.StateBridgeError, OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
+        raise _translate_bridge_error(exc) from None
 
 
 async def _query_rows(
@@ -462,22 +531,187 @@ async def _query_rows(
     return collected[:limit], has_more
 
 
+async def _query_all_rows_raw(
+    bridge: state_bridge.BotStateBridge,
+    table: str,
+    *,
+    where: dict[str, object] | None = None,
+    order_by: list[str] | None = None,
+    page_size: int = 500,
+    max_rows: int | None = None,
+) -> tuple[list[dict], int]:
+    """Read every matching row via offset pagination; returns ``(rows, remaining_count)`` without silent truncation."""
+    collected: list[dict] = []
+    offset = 0
+    while True:
+        batch_limit = page_size if max_rows is None else min(page_size, max_rows - len(collected))
+        if batch_limit <= 0:
+            break
+        args: dict[str, object] = {
+            "table": table,
+            "limit": batch_limit,
+            "offset": offset,
+            "columns": "full",
+        }
+        if where:
+            args["where"] = where
+        if order_by:
+            args["order_by"] = order_by
+        res = await bridge.query("table.list", args)
+        batch = res.get("rows") if isinstance(res.get("rows"), list) else []
+        collected.extend(row for row in batch if isinstance(row, dict))
+        has_more = bool(res.get("more"))
+        next_offset = int(res.get("next_offset") or (offset + len(batch)))
+        if not has_more or not batch or next_offset <= offset:
+            return collected, 0
+        offset = next_offset
+        if max_rows is not None and len(collected) >= max_rows:
+            count_args: dict[str, object] = {"table": table}
+            if where:
+                count_args["where"] = where
+            count_res = await bridge.query("table.count", count_args)
+            total = int(count_res.get("count") or len(collected))
+            return collected, max(1, total - len(collected))
+    return collected, 0
+
+
+async def _query_all_rows(
+    bridge: state_bridge.BotStateBridge,
+    table: str,
+    *,
+    where: dict[str, object] | None = None,
+    order_by: list[str] | None = None,
+    page_size: int = 500,
+    max_rows: int | None = None,
+) -> tuple[list[dict], int]:
+    try:
+        return await _query_all_rows_raw(
+            bridge,
+            table,
+            where=where,
+            order_by=order_by,
+            page_size=page_size,
+            max_rows=max_rows,
+        )
+    except (state_bridge.StateBridgeError, OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
+        raise _translate_bridge_error(exc) from None
+
+
 async def _query_by_ids(
     bridge: state_bridge.BotStateBridge,
     table: str,
     column: str,
     ids: Iterable[str],
+    *,
+    chunk_size: int = 200,
 ) -> list[dict]:
     unique = sorted({item for item in ids if item})
     if not unique:
         return []
-    rows, _ = await _query_rows(
-        bridge,
-        table,
-        where={column: {"in": unique}},
-        limit=len(unique),
-    )
+    rows: list[dict] = []
+    for start in range(0, len(unique), chunk_size):
+        chunk = unique[start : start + chunk_size]
+        part, _ = await _query_all_rows(
+            bridge,
+            table,
+            where={column: {"in": chunk}},
+            page_size=max(len(chunk), 500),
+            max_rows=None,
+        )
+        rows.extend(part)
     return rows
+
+
+async def fetch_topic_latest_valid_turn(
+    bridge: state_bridge.BotStateBridge,
+    topic_id: str,
+    include_zero_created: bool = True,
+) -> dict[str, object] | None:
+    """Fetch the authoritative A4 latest valid turn for one topic by chronological order."""
+    best: dict[str, object] | None = None
+    offset = 0
+    batch_size = 10
+    while True:
+        res = await bridge.query(
+            "table.list",
+            {
+                "table": "turns",
+                "where": {"topic_id": topic_id},
+                "order_by": ["created_at DESC", "job_id DESC", "job_key DESC"],
+                "limit": batch_size,
+                "offset": offset,
+                "columns": "full",
+            },
+        )
+        batch = res.get("rows") if isinstance(res.get("rows"), list) else []
+        for row in batch:
+            if not isinstance(row, dict):
+                continue
+            obj = turn_object(row, include_body=False)
+            if _is_valid_turn(obj):
+                best = obj
+                break
+        if best is not None:
+            break
+        has_more = bool(res.get("more"))
+        next_offset = int(res.get("next_offset") or (offset + len(batch)))
+        if not has_more or not batch or next_offset <= offset:
+            break
+        offset = next_offset
+        batch_size = min(100, batch_size * 2)
+
+    if include_zero_created:
+        z_rows, _ = await _query_all_rows_raw(
+            bridge,
+            "turns",
+            where={"topic_id": topic_id, "created_at": {"lte": 0}},
+            order_by=["updated_at DESC", "job_id DESC", "job_key DESC"],
+            page_size=100,
+            max_rows=None,
+        )
+        for row in z_rows:
+            obj = turn_object(row, include_body=False)
+            if not _is_valid_turn(obj):
+                continue
+            if best is None or _turn_sort_key(obj) > _turn_sort_key(best):
+                best = obj
+    return best
+
+
+async def enrich_topic_row(
+    row: Mapping[str, object],
+    bridge: state_bridge.BotStateBridge,
+) -> dict[str, object]:
+    """Single canonical ``TopicObject`` assembler shared by REST read endpoints and WS ``topic`` deltas."""
+    topic_id = str(row.get("topic_id") or "")
+    latest_turn, (active_turn_rows, _), (q_rows, _) = await asyncio.gather(
+        fetch_topic_latest_valid_turn(bridge, topic_id, include_zero_created=True),
+        _query_all_rows_raw(
+            bridge,
+            "turns",
+            where={"topic_id": topic_id, "status": {"in": list(TOPIC_ACTIVE_TURN_STATUSES)}},
+            order_by=["updated_at DESC", "job_id DESC", "job_key DESC"],
+            max_rows=None,
+        ),
+        _query_all_rows_raw(
+            bridge,
+            "questions",
+            where={"topic_id": topic_id, "status": {"in": list(PENDING_QUESTION_DB_STATUSES)}},
+            order_by=["updated_at DESC", "token DESC"],
+            max_rows=None,
+        ),
+    )
+    turns_by_key: dict[str, dict[str, object]] = {}
+    if latest_turn is not None and latest_turn.get("job_key"):
+        turns_by_key[str(latest_turn["job_key"])] = latest_turn
+    for item in active_turn_rows:
+        obj = turn_object(item, include_body=False)
+        jkey = str(obj.get("job_key") or "")
+        if jkey and jkey not in turns_by_key:
+            turns_by_key[jkey] = obj
+    questions = [question_object(item) for item in q_rows if question_status(item) != "held"]
+    tone, last_job_key = summarize_topic_turns(turns_by_key.values(), questions)
+    return topic_object(row, tone=tone, last_job_key=last_job_key)
 
 
 class ReadViewsRouter:
@@ -542,13 +776,16 @@ class ReadViewsRouter:
         head_seq = int(entries.get("last_delta_seq") or 0)
 
         now = time.time()
+        safety_limit = BOOTSTRAP_UNBOUNDED_SAFETY_LIMIT
         (
             bridge_kv,
-            (turn_rows, _),
-            (active_q_rows, _),
-            (recent_q_rows, _),
-            (active_op_rows, _),
-            (recent_op_rows, _),
+            (updated_turn_rows, _),
+            (created_turn_rows, created_has_more),
+            (active_turn_rows, active_turns_rem),
+            (active_q_rows, active_q_rem),
+            (recent_q_rows, recent_q_rem),
+            (active_op_rows, active_op_rem),
+            (recent_op_rows, recent_op_rem),
         ) = await asyncio.gather(
             _rpc(bridge, "table.get", {"table": "kv_settings", "key": {"namespace": "page", "key": "bridge"}}),
             _query_rows(
@@ -559,35 +796,58 @@ class ReadViewsRouter:
             ),
             _query_rows(
                 bridge,
-                "questions",
-                where={"status": {"in": ["pending", "submitting", "uncertain"]}},
-                order_by=["updated_at DESC", "token DESC"],
-                limit=500,
+                "turns",
+                order_by=["created_at DESC", "job_id DESC", "job_key DESC"],
+                limit=BOOTSTRAP_TURNS_LIMIT,
             ),
-            _query_rows(
+            _query_all_rows(
+                bridge,
+                "turns",
+                where={"status": {"in": list(ACTIVE_TURN_STATUSES)}},
+                order_by=["updated_at DESC", "job_id DESC", "job_key DESC"],
+                max_rows=safety_limit,
+            ),
+            _query_all_rows(
+                bridge,
+                "questions",
+                where={"status": {"in": list(PENDING_QUESTION_DB_STATUSES)}},
+                order_by=["updated_at DESC", "token DESC"],
+                max_rows=safety_limit,
+            ),
+            _query_all_rows(
                 bridge,
                 "questions",
                 where={"updated_at": {"gte": now - BOOTSTRAP_QUESTIONS_WINDOW_SECONDS}},
                 order_by=["updated_at DESC", "token DESC"],
-                limit=500,
+                max_rows=safety_limit,
             ),
-            _query_rows(
+            _query_all_rows(
                 bridge,
                 "workflows",
-                where={"kind": "page_op", "state": {"in": ["accepted", "running"]}},
+                where={"kind": "page_op", "state": {"in": list(ACTIVE_PAGE_OP_STATES)}},
                 order_by=["created_at ASC", "wf_id ASC"],
-                limit=500,
+                max_rows=safety_limit,
             ),
-            _query_rows(
+            _query_all_rows(
                 bridge,
                 "workflows",
                 where={"kind": "page_op", "updated_at": {"gte": now - BOOTSTRAP_OPS_WINDOW_SECONDS}},
                 order_by=["updated_at DESC", "wf_id DESC"],
-                limit=500,
+                max_rows=safety_limit,
             ),
         )
 
-        active_runs = [turn_object(row, include_body=False) for row in turn_rows]
+        truncated_counts: dict[str, int] = {}
+        if active_turns_rem > 0:
+            truncated_counts["active_turns_remaining"] = active_turns_rem
+        if active_q_rem > 0:
+            truncated_counts["active_questions_remaining"] = active_q_rem
+        if recent_q_rem > 0:
+            truncated_counts["recent_questions_remaining"] = recent_q_rem
+        if active_op_rem > 0:
+            truncated_counts["active_page_ops_remaining"] = active_op_rem
+        if recent_op_rem > 0:
+            truncated_counts["recent_page_ops_remaining"] = recent_op_rem
 
         q_by_token: dict[str, dict] = {}
         for row in (*active_q_rows, *recent_q_rows):
@@ -595,9 +855,9 @@ class ReadViewsRouter:
             if tok and tok not in q_by_token:
                 q_by_token[tok] = row
         pending_questions = [
-            obj
-            for obj in (question_object(row) for row in q_by_token.values())
-            if obj["status"] != "held"
+            question_object(row)
+            for row in q_by_token.values()
+            if question_status(row) != "held"
         ]
         pending_questions.sort(
             key=lambda q: (float(q.get("created_at") or 0.0), str(q.get("token") or "")),
@@ -612,22 +872,112 @@ class ReadViewsRouter:
         page_ops = [page_op_object(row) for row in op_by_id.values()]
         page_ops.sort(key=lambda op: (int(op.get("n") or 0), float(op.get("created_at") or 0.0), str(op.get("op_id") or "")))
 
-        job_keys = [str(run["job_key"]) for run in active_runs if run.get("job_key")]
-        topic_ids = {str(run["topic_id"]) for run in active_runs if run.get("topic_id")}
+        runs_by_key: dict[str, dict[str, object]] = {}
+        for row in (*updated_turn_rows, *active_turn_rows):
+            obj = turn_object(row, include_body=False)
+            jkey = str(obj.get("job_key") or "")
+            if jkey and jkey not in runs_by_key:
+                runs_by_key[jkey] = obj
+
+        topic_ids = {str(run["topic_id"]) for run in runs_by_key.values() if run.get("topic_id")}
         for q in pending_questions:
             if q.get("topic_id") and q["status"] in _PENDING_QUESTION_STATUSES:
                 topic_ids.add(str(q["topic_id"]))
 
+        fallback_topic_rows: list[dict] = []
+        if not topic_ids:
+            fallback_topic_rows, _ = await _query_rows(
+                bridge,
+                "topics",
+                order_by=["updated_at DESC", "topic_id ASC"],
+                limit=BOOTSTRAP_TURNS_LIMIT,
+            )
+            for row in fallback_topic_rows:
+                tid = str(row.get("topic_id") or "")
+                if tid:
+                    topic_ids.add(tid)
+
+        # Resolve each desk topic's authoritative latest valid turn by A4 chronological order instead of guessing
+        # from the global updated_at top-200 slice. Any topic hitting a valid turn in global created_at DESC top-200
+        # already has its global maximum created_at > 0 turn; only uncovered topics need per-topic lookup.
+        authoritative_latest: dict[str, dict[str, object]] = {}
+        for row in created_turn_rows:
+            obj = turn_object(row, include_body=False)
+            tid = str(obj.get("topic_id") or "")
+            if tid and tid not in authoritative_latest and _is_valid_turn(obj):
+                authoritative_latest[tid] = obj
+
         if topic_ids:
+            uncovered = sorted(topic_ids - set(authoritative_latest)) if created_has_more else []
+            sem = asyncio.Semaphore(4)
+
+            async def _fetch_one_latest(tid: str) -> tuple[str, dict[str, object] | None]:
+                async with sem:
+                    try:
+                        return tid, await fetch_topic_latest_valid_turn(bridge, tid, include_zero_created=False)
+                    except (state_bridge.StateBridgeError, OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
+                        raise _translate_bridge_error(exc) from None
+
+            async def _fetch_zero_created(tids: list[str]) -> list[dict]:
+                collected: list[dict] = []
+                for start in range(0, len(tids), 200):
+                    chunk = tids[start : start + 200]
+                    part, _ = await _query_all_rows(
+                        bridge,
+                        "turns",
+                        where={"topic_id": {"in": chunk}, "created_at": {"lte": 0}},
+                        order_by=["updated_at DESC", "job_id DESC", "job_key DESC"],
+                        page_size=500,
+                        max_rows=None,
+                    )
+                    collected.extend(part)
+                return collected
+
+            zero_rows, *uncovered_results = await asyncio.gather(
+                _fetch_zero_created(sorted(topic_ids)),
+                *(_fetch_one_latest(tid) for tid in uncovered),
+            )
+            for tid, latest_obj in uncovered_results:
+                if latest_obj is not None:
+                    authoritative_latest[tid] = latest_obj
+            for row in zero_rows:
+                obj = turn_object(row, include_body=False)
+                tid = str(obj.get("topic_id") or "")
+                if not tid or not _is_valid_turn(obj):
+                    continue
+                prev = authoritative_latest.get(tid)
+                if prev is None or _turn_sort_key(obj) > _turn_sort_key(prev):
+                    authoritative_latest[tid] = obj
+
+            for tid in topic_ids:
+                latest_obj = authoritative_latest.get(tid)
+                if latest_obj is not None:
+                    jkey = str(latest_obj.get("job_key") or "")
+                    if jkey and jkey not in runs_by_key:
+                        runs_by_key[jkey] = latest_obj
+
+        active_runs = list(runs_by_key.values())
+        active_runs.sort(
+            key=lambda r: (
+                float(r.get("updated_at") or 0.0),
+                _opt_positive_int(r.get("job_id")) or 0,
+                str(r.get("job_key") or ""),
+            ),
+            reverse=True,
+        )
+        job_keys = [str(run["job_key"]) for run in active_runs if run.get("job_key")]
+
+        if fallback_topic_rows:
+            cp_rows = await _query_by_ids(bridge, "checkpoints", "job_key", job_keys)
+            topic_rows = fallback_topic_rows
+        elif topic_ids:
             cp_rows, topic_rows = await asyncio.gather(
                 _query_by_ids(bridge, "checkpoints", "job_key", job_keys),
                 _query_by_ids(bridge, "topics", "topic_id", topic_ids),
             )
         else:
-            cp_rows, (topic_rows, _) = await asyncio.gather(
-                _query_by_ids(bridge, "checkpoints", "job_key", job_keys),
-                _query_rows(bridge, "topics", order_by=["updated_at DESC", "topic_id ASC"], limit=BOOTSTRAP_TURNS_LIMIT),
-            )
+            cp_rows = await _query_by_ids(bridge, "checkpoints", "job_key", job_keys)
+            topic_rows = []
 
         checkpoints = [checkpoint_object(row) for row in cp_rows]
 
@@ -649,20 +999,15 @@ class ReadViewsRouter:
             if not tid:
                 continue
             seen_topics.add(tid)
-            t_turns = turns_by_topic.get(tid, ())
-            t_questions = questions_by_topic.get(tid, ())
-            latest_turn = max(t_turns, key=_turn_sort_key) if t_turns else None
-            desk_topics.append(
-                topic_object(
-                    row,
-                    tone=compute_topic_tone(t_turns, t_questions),
-                    last_job_key=str(latest_turn["job_key"]) if latest_turn else None,
-                )
+            tone, last_job_key = summarize_topic_turns(
+                turns_by_topic.get(tid, ()),
+                questions_by_topic.get(tid, ()),
             )
+            desk_topics.append(topic_object(row, tone=tone, last_job_key=last_job_key))
         for tid in sorted(topic_ids - seen_topics):
             t_turns = turns_by_topic.get(tid, ())
             t_questions = questions_by_topic.get(tid, ())
-            latest_turn = max(t_turns, key=_turn_sort_key) if t_turns else None
+            tone, last_job_key = summarize_topic_turns(t_turns, t_questions)
             updated_at = max(
                 [float(item.get("updated_at") or 0.0) for item in t_turns]
                 + [float(item.get("created_at") or 0.0) for item in t_questions]
@@ -673,7 +1018,7 @@ class ReadViewsRouter:
                     "id": tid,
                     "number": None,
                     "title": "",
-                    "tone": compute_topic_tone(t_turns, t_questions),
+                    "tone": tone,
                     "project_id": None,
                     "custody": "owner",
                     "pinned_at": None,
@@ -681,7 +1026,7 @@ class ReadViewsRouter:
                     "dismissed": False,
                     "retired": False,
                     "updated_at": updated_at,
-                    "last_job_key": str(latest_turn["job_key"]) if latest_turn else None,
+                    "last_job_key": last_job_key,
                     "links": {"feishu": None, "old_page": None},
                     "rev": 0,
                 }
@@ -689,7 +1034,7 @@ class ReadViewsRouter:
         desk_topics.sort(key=lambda t: (float(t.get("updated_at") or 0.0), str(t.get("id") or "")), reverse=True)
 
         kv_row = bridge_kv.get("row") if bridge_kv.get("found") and isinstance(bridge_kv.get("row"), Mapping) else None
-        return {
+        payload: dict[str, object] = {
             "bot_id": bridge.bot_id,
             "generation": generation,
             "head_seq": head_seq,
@@ -707,33 +1052,16 @@ class ReadViewsRouter:
             "pending_questions": pending_questions,
             "page_ops": page_ops,
         }
+        if truncated_counts:
+            payload["degraded"] = True
+            payload["truncated"] = truncated_counts
+        return payload
 
     async def _enrich_topic(self, row: dict, bridge: state_bridge.BotStateBridge) -> dict[str, object]:
-        topic_id = str(row.get("topic_id") or "")
-        (turn_rows, _), (q_rows, _) = await asyncio.gather(
-            _query_rows(
-                bridge,
-                "turns",
-                where={"topic_id": topic_id},
-                order_by=["job_id DESC", "created_at DESC", "job_key DESC"],
-                limit=20,
-            ),
-            _query_rows(
-                bridge,
-                "questions",
-                where={"topic_id": topic_id, "status": {"in": ["pending", "submitting", "uncertain"]}},
-                order_by=["updated_at DESC", "token DESC"],
-                limit=50,
-            ),
-        )
-        turns = [turn_object(item, include_body=False) for item in turn_rows]
-        questions = [obj for obj in (question_object(item) for item in q_rows) if obj["status"] != "held"]
-        latest_turn = max(turns, key=_turn_sort_key) if turns else None
-        return topic_object(
-            row,
-            tone=compute_topic_tone(turns, questions),
-            last_job_key=str(latest_turn["job_key"]) if latest_turn else None,
-        )
+        try:
+            return await enrich_topic_row(row, bridge)
+        except (state_bridge.StateBridgeError, OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
+            raise _translate_bridge_error(exc) from None
 
     async def _topic_by_number(self, raw_number: str, bridge: state_bridge.BotStateBridge) -> dict[str, object]:
         text = unquote(raw_number).strip()
@@ -796,7 +1124,7 @@ class ReadViewsRouter:
         job_keys = [str(item["job_key"]) for item in items if item.get("job_key")]
         cp_rows = await _query_by_ids(bridge, "checkpoints", "job_key", job_keys)
         checkpoints = [checkpoint_object(row) for row in cp_rows]
-        questions = [obj for obj in (question_object(row) for row in q_rows) if obj["status"] != "held"]
+        questions = [question_object(row) for row in q_rows if question_status(row) != "held"]
         return {
             "items": items,
             "checkpoints": checkpoints,
@@ -848,5 +1176,7 @@ class ReadViewsRouter:
     async def _question(self, token: str, bridge: state_bridge.BotStateBridge) -> dict[str, object]:
         res = await _rpc(bridge, "table.get", {"table": "questions", "key": {"token": token}})
         if not res.get("found") or not isinstance(res.get("row"), dict):
+            raise http_proto.HttpError(404, "not_found", f"question {token} not found")
+        if question_status(res["row"]) == "held":
             raise http_proto.HttpError(404, "not_found", f"question {token} not found")
         return question_object(res["row"])
