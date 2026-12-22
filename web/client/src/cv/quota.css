@@ -181,6 +181,7 @@
     flex-wrap: wrap;
     gap: 8px;
     min-width: 0;
+    max-width: 100%;
     font-size: 13px;
     color: var(--ui-ink);
   }
@@ -212,6 +213,8 @@
     gap: 6px;
     height: 24px;
     padding: 0 10px;
+    max-width: 100%;
+    min-width: 0;
     border-radius: var(--ui-r-pill);
     border: 1px solid var(--ui-line-strong);
     background: var(--ui-inset);
@@ -220,6 +223,12 @@
     font-weight: 500;
     cursor: pointer;
     transition: background-color var(--ui-dur-color) var(--ui-ease), border-color var(--ui-dur-color) var(--ui-ease);
+  }
+  .cv .mq-strip-jump > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .cv .mq-strip-jump:hover {
     background: var(--ui-hover);
@@ -230,6 +239,7 @@
     outline-offset: 2px;
   }
   .cv .mq-strip-jump em {
+    flex: none;
     font-style: normal;
     color: var(--ui-err-ink);
     font-weight: 600;

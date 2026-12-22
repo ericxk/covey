@@ -709,7 +709,7 @@ const QuotaSourceSection: React.FC<{
         </div>
       ) : null}
 
-      {open && !old ? (
+      {open ? (
         budgetPair ? (
           <div className="mq-dual-row" data-testid="quota-dual-row">
             {s.accounts.map((a: QuotaAccount, i: number) => {
@@ -1143,6 +1143,7 @@ export const QuotaPanel: React.FC = () => {
                       key={item.sourceId}
                       type="button"
                       className={`mq-strip-jump${item.level === 'warn' ? ' is-warn' : ''}`}
+                      title={`${item.title}（${item.badge}）`}
                       onClick={() => jumpToSource(item.sourceId)}
                       data-testid={`quota-jump-${item.sourceId}`}
                     >

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
 import * as Q from '../client/src/cv/quota.ts';
 import * as QS from '../client/src/cv/quotaSelectors.ts';
 import * as K from '../client/src/cv/opTrack.ts';
@@ -1137,4 +1138,75 @@ test('方案 A 平铺节奏仪表条列：4 档水位着色、共享重置时刻
   assert.match(qcss, /var\(--ui-ok-bar\)/u);
   assert.match(qcss, /var\(--ui-ok-full\)/u);
   assert.doesNotMatch(qcss.replace(/\/\*[\s\S]*?\*\//gu, ''), /#[0-9a-fA-F]{3,8}\b/u);
+});
+
+test('回归 M1：来源读数过旧（超过 2 倍 TTL）时仍保留账号行与行尾操作菜单，仅隐藏均值行', () => {
+  const oldAgy = agyPool({
+    collected_at: NOW - 3600,
+    ttl: 600,
+    read_at: NOW - 3600,
+    stale: true,
+    failing: true,
+    why: '本机守护进程长时间未响应',
+  });
+  assert.equal(QS.isQuotaSourceOld(oldAgy, NOW), true);
+  // 过旧时单号控制能力（含单号定点 probe）仍保持开放，不能因为读数旧就禁用或藏起菜单
+  const ctrl = QS.selectQuotaSourceControls(['quota_refresh', 'quota_account'], oldAgy);
+  assert.equal(ctrl.controllable, true);
+  assert.equal(ctrl.canProbe, true);
+  // 每个窗口格底层会安全回退为 OLD（— / 太旧不显示），不会渲染陈旧百分比条
+  const oldCell = Q.cellOf(oldAgy, oldAgy.accounts[0].pools[0], '5h', NOW, oldAgy.accounts[0]);
+  assert.equal(oldCell.kind, 'none');
+  assert.equal(oldCell.pct, null);
+  assert.match(oldCell.title, /太旧不显示/u);
+  // 巡检条将该来源列为读数过旧告警，用户点直达后分节内必须能看见账号行与 ⋯ 菜单
+  const inspect = Q.inspectionOf({
+    at: NOW,
+    read_at: NOW - 3600,
+    relogin: [],
+    refresh: { at: 0, busy: false, cooldown: 300 },
+    sources: [oldAgy],
+  }, NOW);
+  assert.equal(inspect.alerts[0]?.badge, '读数过旧');
+
+  const qtsx = read('Quota.tsx');
+  // 均值行在读数过旧时继续隐藏
+  assert.match(qtsx, /\{sums\s*&&\s*!old\s*\?\s*\(/u);
+  // 账号行与双列预算行绝不能用 !old 门控藏掉，避免停更超时后丢失单号探测与切换入口
+  assert.doesNotMatch(qtsx, /\{open\s*&&\s*!old\s*\?\s*\(/u);
+  assert.match(qtsx, /\{open\s*\?\s*\(\s*budgetPair\s*\?/u);
+});
+
+test('回归 M2：顶部 3 秒巡检直达钮在 390px 窄屏与超长来源名下限宽并显式省略号截断，不裁剪状态徽标', () => {
+  const declMap = (cssText, selector) => {
+    const out = {};
+    postcss.parse(cssText).walkRules((rule) => {
+      if (rule.selectors.some((s) => s.trim() === selector)) {
+        rule.walkDecls((d) => { out[d.prop] = d.value.trim(); });
+      }
+    });
+    return out;
+  };
+  const qcss = read('quota.css');
+  const stripLeft = declMap(qcss, '.cv .mq-strip-left');
+  assert.equal(stripLeft['max-width'], '100%');
+  assert.equal(stripLeft['min-width'], '0');
+
+  const jumpBtn = declMap(qcss, '.cv .mq-strip-jump');
+  assert.equal(jumpBtn['max-width'], '100%');
+  assert.equal(jumpBtn['min-width'], '0');
+
+  const jumpTitle = declMap(qcss, '.cv .mq-strip-jump > span');
+  assert.equal(jumpTitle['min-width'], '0');
+  assert.equal(jumpTitle.overflow, 'hidden');
+  assert.equal(jumpTitle['text-overflow'], 'ellipsis');
+  assert.equal(jumpTitle['white-space'], 'nowrap');
+
+  const jumpBadge = declMap(qcss, '.cv .mq-strip-jump em');
+  assert.equal(jumpBadge['font-style'], 'normal');
+  assert.match(jumpBadge.flex ?? '', /^none|0\s+0\s+auto$/u);
+
+  // 按钮本身提供 title，长标题被省略号收起时桌面悬停仍可读全名
+  const qtsx = read('Quota.tsx');
+  assert.match(qtsx, /className=\{`mq-strip-jump[\s\S]{0,220}title=/u);
 });
