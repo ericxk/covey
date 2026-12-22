@@ -75,12 +75,13 @@ class Worker:
             except Exception as exc:  # noqa: BLE001 - raised in the caller's thread
                 self.ends.put((None, exc))
 
-    def call(self, step, seconds, moved=None):
+    def call(self, step, seconds, moved=None, going=None):
         """``step``'s value (its exception is raised here). Stuck when it has not ended ``seconds`` after it began, or, with ``moved`` (the
         monotonic time of the step's last progress), ``seconds`` after its last progress: a long first push that keeps sending is not stuck.
-        The Stuck says where this Worker's thread was then (``trace``)."""
+        ``going(how many seconds the step has run)`` is called each time it is found to have moved on after ``seconds``: a step that
+        moves for ever is never Stuck, and a quick one costs nothing. The Stuck says where this Worker's thread was then (``trace``)."""
         self.steps.put(step)
-        last = time.monotonic()
+        began = last = time.monotonic()
         while True:
             try:
                 value, exc = self.ends.get(timeout=max(0.0, last + seconds - time.monotonic()))
@@ -92,6 +93,8 @@ class Worker:
                     self.steps.put(None)
                     raise Stuck(trace) from None
                 last = newer
+                if going is not None:
+                    going(time.monotonic() - began)
         if exc is not None:
             raise exc
         return value

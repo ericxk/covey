@@ -123,6 +123,9 @@ CENTER_WAIT, CENTER_WAIT_MAX = 60.0, 1800.0  # The memory center's keys after a 
 CENTER_REST = 20.0
 HELD_LOG_SECONDS = 60.0  # A push that finds its lock held says so at most this often an item (WebSync.lock_held).
 CENTER_LOCK_WAIT = 5.0  # A push before the page's ack waits this long for a build the pass is making, then goes without.
+# What the health says of a loop no step of which has ended yet, beside its ``started_at`` (WebSync.note_loop).
+LOOP_FRESH = {"last_ok_at": None, "unfinished": 0, "step_seconds": 0.0, "failures": 0, "failing_since": None, "last_error": "",
+              "last_error_at": None}
 # The settings pushed before a 设置 op's ack wait this long for the other thread's push, then go without (T970: a page that saw done
 # before the new settings drew the old value again until the next push).
 SETTINGS_LOCK_WAIT = 3.0
@@ -478,8 +481,7 @@ class WebSync:
         self.pace = Pace(runtime.log)  # The quick looks' and the touches' step times, logged once a minute.
         self.down = {}  # thread name -> failures in a row.
         self.health_lock = threading.Lock()
-        # thread name -> {started_at, last_ok_at, unfinished, failures, failing_since, last_error, last_error_at} (note_loop).
-        self.loop_health = {}
+        self.loop_health = {}  # thread name -> {started_at, **LOOP_FRESH} (note_loop).
         self.images_wait, self.images_down = 0.0, 0  # push_images: no sending before this time; failures in a row.
 
     @property
@@ -487,44 +489,43 @@ class WebSync:
         return self.shared.stuck
 
     def _publish_health(self) -> None:
-        """Under ``health_lock``: expose bounded per-loop web sync health to the Bridge health snapshot."""
+        """Under ``health_lock``: expose bounded per-loop web sync health to the Bridge health snapshot. An entry of ``loop_health`` is
+        replaced, never written to (note_loop), so what was published needs no copy."""
         with self.contract_lock:
             contract = self.page_contract
         self.runtime.web_sync_health = {
             "enabled": True,
             "contract": contract,
-            "loops": {name: dict(state) for name, state in sorted(self.loop_health.items())},
+            "loops": dict(sorted(self.loop_health.items())),
         }
 
-    def note_loop(self, label: str, now: float | None = None, unfinished: bool = False) -> None:
-        """The loop ``label`` runs (``started_at``, kept from its first note); with ``unfinished``, one more step in a row that did
-        not end (left behind, or given up for a busy store). A step like that neither fails nor succeeds, so without this a loop whose
-        steps never end looked healthy (service/doctor.py ``web_sync_row`` reads it with ``last_ok_at``)."""
+    def note_loop(self, label: str, now: float | None = None, unfinished: bool = False, step_seconds: float = 0.0) -> None:
+        """The loop ``label`` runs (``started_at``, kept from its first note). ``unfinished``: one more step in a row did not end (left
+        behind, or given up for a busy store). ``step_seconds``: the step it is at has run this long, still moving. Neither fails nor
+        succeeds, so without them a loop whose steps never end looked healthy (service/doctor.py ``web_sync_row`` reads them with
+        ``last_ok_at``)."""
         at = time.time() if now is None else float(now)
         with self.health_lock:
-            entry = self.loop_health.setdefault(label, {
-                "started_at": at, "last_ok_at": None, "unfinished": 0,
-                "failures": 0, "failing_since": None, "last_error": "", "last_error_at": None})
-            entry["unfinished"] += int(unfinished)
+            entry = self.loop_health.get(label) or {"started_at": at, **LOOP_FRESH}
+            self.loop_health[label] = {**entry, "unfinished": entry["unfinished"] + int(unfinished), "step_seconds": step_seconds}
             self._publish_health()
 
     def note_loop_ok(self, label: str, now: float | None = None) -> None:
         at = time.time() if now is None else float(now)
-        self.note_loop(label, at)
         with self.health_lock:
-            self.loop_health[label].update(last_ok_at=at, unfinished=0, failures=0, failing_since=None, last_error="",
-                                           last_error_at=None)
+            entry = self.loop_health.get(label)
+            self.loop_health[label] = {"started_at": entry["started_at"] if entry else at, **LOOP_FRESH, "last_ok_at": at}
             self._publish_health()
 
     def note_loop_error(self, label: str, failed: int, exc: Exception, now: float | None = None) -> None:
         at = time.time() if now is None else float(now)
         detail = self.why(exc)
         err = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
-        self.note_loop(label, at)
         with self.health_lock:
-            entry = self.loop_health[label]
-            entry.update(failures=int(failed), failing_since=entry["failing_since"] if entry["failures"] else at,
-                         last_error=err, last_error_at=at)
+            entry = self.loop_health.get(label) or {"started_at": at, **LOOP_FRESH}
+            self.loop_health[label] = {
+                **entry, "step_seconds": 0.0, "failures": int(failed),
+                "failing_since": entry["failing_since"] if entry["failures"] else at, "last_error": err, "last_error_at": at}
             self._publish_health()
 
     def threads(self):
@@ -612,12 +613,13 @@ class WebSync:
             backing = False
             try:
                 began = time.monotonic()
-                got = worker.call(step, limit, moved)
+                got = worker.call(step, limit, moved, lambda ran: self.note_loop(label, step_seconds=ran))
                 if label in PACED:
                     self.pace.note(label, time.monotonic() - began)
                 if self.down.pop(label, 0):
                     self.runtime.log(f"web sync {label} recovered")
-                if label == "push" and self.busy:  # This look was given up for a busy store (push_hot): nothing was sent.
+                # The collector is this step's: only ``reset`` below, in this thread, puts another in its place.
+                if label == "push" and self.collector.gave_up:
                     self.note_loop(label, unfinished=True)
                 else:
                     self.note_loop_ok(label)
@@ -722,13 +724,15 @@ class WebSync:
         is nothing else, so the page's 最后同步 moves on in a quiet minute), then 要你处理. How many items went out. A store whose lock
         another thread holds HOT_WAIT seconds (a scan stuck on the network disk) gives the step up: nothing is sent, the next look tries
         again. Raises WebError when the page did not take a batch (the batches before it count)."""
+        collector = self.collector
+        collector.gave_up = False
         chat = self.runtime.access.owner_space()
         if not chat or not self.env.state_dir:
             return 0
         if not self.sent_loaded:
             self.load_sent(now)
         self.images_ready()
-        collector, sent = self.collector, self.sent
+        sent = self.sent
         now = time.time() if now is None else now
         ask_ver = self.ver_clock.next()
         self.shared.scope, self.shared.page_figures = self.group_scope(), self.page_says(web_sync.FIGURES_FROM)
@@ -739,15 +743,18 @@ class WebSync:
             with store.bounded(HOT_WAIT):
                 items = collector.collect_hot(chat, now)
         except store.Busy as exc:
+            if collector is not self.collector:
+                return 0  # Left behind while it waited: the look after it counts its own.
+            collector.gave_up = True
             self.busy += 1
             if self.busy == 1 or self.busy % BUSY_EVERY == 0:
                 self.runtime.log(f"web sync push waits: the {exc} index is held by a read that has not ended ({self.busy} looks given up)")
             return 0
+        if collector is not self.collector:
+            return 0  # Left behind while it looked: what it read is old.
         if self.busy:
             self.runtime.log(f"web sync push goes on: the index is free again after {self.busy} looks given up")
             self.busy = 0
-        if collector is not self.collector:
-            return 0  # Left behind while it looked: what it read is old.
         # The images a running task just showed (its show_images, a QR code that lasts a minute) waited for the pass's next
         # step: the touch's thread sends them now and builds their topics again with them (touch_once), not this one. Not while
         # the page refuses images (push_images holds them back until ``images_wait``).

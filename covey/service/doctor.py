@@ -518,10 +518,12 @@ def web_sync_row(manifest, health, now=None) -> dict | None:
     for an older running Bridge without ``web_sync`` in its snapshot). Returns None when web sync is not configured
     and absent from the snapshot.
 
-    Two ways to be broken: steps that end in an error (``failing``), and steps that never end (``unfinished``: none ended
-    for WEB_SYNC_UNFINISHED_SECONDS, counted from the last that did, else from the loop's start, and at least one was
-    left behind since). A loop with nothing to send still ends its steps; one that was not running (a Bridge just
-    started, a machine that slept) has left none behind; an older Bridge says neither, and is not judged.
+    Two ways to be broken: steps that end in an error (``failing``), and steps that never end (``unfinished``). The
+    latter: none ended for WEB_SYNC_UNFINISHED_SECONDS, counted from the last that did, else from the loop's start, and
+    at least one was left behind since; or the one it is at has run that long, however much it moves (counted by the
+    monotonic clock, which stands still while the machine sleeps). A loop with nothing to send still ends its steps;
+    one that was not running (a Bridge just started, a machine that slept) has left none behind; an older Bridge says
+    neither, and is not judged.
     """
     now = time.time() if now is None else float(now)
     environment = manifest.get('environment') or {}
@@ -553,10 +555,15 @@ def web_sync_row(manifest, health, now=None) -> dict | None:
             continue
         last_ok_at = moment(entry.get('last_ok_at'))
         idle_since = last_ok_at if last_ok_at is not None else moment(entry.get('started_at'))
-        if moment(entry.get('unfinished')) and idle_since is not None and now - idle_since >= WEB_SYNC_UNFINISHED_SECONDS:
+        tries = entry.get('unfinished')
+        tries = tries if isinstance(tries, int) and not isinstance(tries, bool) and tries > 0 else 0
+        step_seconds = moment(entry.get('step_seconds')) or 0.0
+        idle_seconds = max(now - idle_since, step_seconds) if idle_since is not None else step_seconds
+        if (idle_seconds if tries else step_seconds) >= WEB_SYNC_UNFINISHED_SECONDS:
             unfinished[str(label)] = {
-                'unfinished': int(entry['unfinished']),
-                'idle_seconds': round(now - idle_since, 1),
+                'unfinished': tries,
+                'step_seconds': round(step_seconds, 1),
+                'idle_seconds': round(idle_seconds, 1),
                 'started_at': entry.get('started_at'),
                 'last_ok_at': last_ok_at,
                 'level': 'fault' if label == 'push' else 'note',
@@ -632,12 +639,13 @@ def web_sync_row(manifest, health, now=None) -> dict | None:
     for level in ('fault', 'note'):
         parts = [f"{name} 已经 {web_sync_duration(info['idle_seconds'])}没有跑完一次"
                  f"（{'启动后一次都没跑完' if info['last_ok_at'] is None else '上次跑完 ' + time.strftime('%m-%d %H:%M', time.localtime(info['last_ok_at']))}"
-                 f"，其间试了 {info['unfinished']} 次都没跑完）"
+                 + (f"，其间试了 {info['unfinished']} 次都没跑完）" if info['unfinished'] else
+                    f"，正在跑的这一次已经 {web_sync_duration(info['step_seconds'])}）")
                  for name, info in unfinished.items() if info['level'] == level]
         if parts:
             problems.append({'what': '网页同步一直跑不完：' + '；'.join(parts), 'level': level,
-                             'next': f"看日志：grep 'web sync' {log_path}；stuck 那几行的 at: 和 thread at 写着卡在哪一步，"
-                                     '升级后才出现的先看新版本改了什么'})
+                             'next': f"看日志：grep 'web sync' {log_path}；stuck 那几行的 at: 和 thread at 写着卡在哪一步"
+                                     '（没有 stuck 就是一直在动、只是太慢），升级后才出现的先看新版本改了什么'})
 
     if any(p['level'] == 'fault' for p in problems):
         status = 'degraded'

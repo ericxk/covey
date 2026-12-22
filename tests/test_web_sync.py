@@ -1001,14 +1001,96 @@ class StuckTest(WebCase):
         self.assertGreaterEqual(push()["last_ok_at"], push()["started_at"])
 
     def test_a_quick_look_given_up_for_a_busy_store_is_not_one_that_ended(self):
-        def step():
-            self.sync.busy += 1
-            if self.sync.busy == 3:
-                self.runtime.shutdown.set()
-            return 0
-        self.sync.loop("push", step, lambda: 0.01)
+        from covey.core import store
+        seen = []
+
+        def collect(collector, chat, now):
+            seen.append(self.runtime.web_sync_health["loops"]["push"]["unfinished"])
+            if len(seen) <= 3:
+                raise store.Busy("jobs")
+            self.runtime.shutdown.set()
+            return []
+        with mock.patch.object(app_collect.Collector, "collect_hot", collect):
+            self.sync.loop("push", self.sync.push_hot, lambda: 0.01)
+        self.assertEqual(seen, [0, 1, 2, 3])
         found = self.runtime.web_sync_health["loops"]["push"]
-        self.assertEqual((found["unfinished"], found["last_ok_at"]), (3, None))
+        self.assertEqual(found["unfinished"], 0)
+        self.assertIsNotNone(found["last_ok_at"])
+
+    def test_a_left_behind_look_that_comes_back_does_not_speak_for_the_one_after_it(self):
+        """The look left behind returns just after the next one was given up for a busy store: that one still counts as not ended (its
+        return used to clear what the two shared, and the twenty minutes began again). Nor does one that comes back busy count."""
+        from covey.core import store
+        for late in ([], store.Busy("jobs")):
+            with self.subTest(late=late):
+                release, back, looks = threading.Event(), threading.Event(), []
+                self.addCleanup(release.set)
+                self.runtime.shutdown.clear()
+                self.sync.loop_health.clear()
+                self.sync.busy, push_hot = 0, self.sync.push_hot
+
+                def collect(collector, chat, now, late=late, release=release, looks=looks):
+                    looks.append(collector)
+                    if len(looks) == 1:
+                        release.wait(10)
+                        if late:
+                            raise late
+                        return late
+                    raise store.Busy("jobs")
+
+                def look(push_hot=push_hot, release=release, back=back, looks=looks):
+                    mine = len(looks) + 1
+                    try:
+                        return push_hot()
+                    finally:
+                        if mine == 1:
+                            back.set()
+                        else:  # Given up just now; the first comes back before the loop reads how this one went.
+                            release.set()
+                            back.wait(5)
+                            self.runtime.shutdown.set()
+                with mock.patch.object(app_collect.Collector, "collect_hot", collect), mock.patch.object(app_web, "STUCK_SECONDS", 1.0):
+                    self.sync.loop("push", look, lambda: 0.01, self.sync.start_over_hot)
+                self.assertTrue(back.is_set())
+                found = self.runtime.web_sync_health["loops"]["push"]
+                self.assertEqual((found["unfinished"], found["last_ok_at"], self.sync.busy), (2, None, 1))
+
+    def test_a_step_that_keeps_moving_says_how_long_it_has_run(self):
+        """It is never stuck, so nothing else says that no step has ended for all that time; one that ends clears it."""
+        from covey.service import doctor
+        seen, rows = [], []
+
+        def step():
+            until = time.monotonic() + 10
+            seen.append(self.runtime.web_sync_health["loops"]["push"])
+            while seen[-1]["step_seconds"] <= 0.3 and time.monotonic() < until:
+                time.sleep(0.05)
+                seen.append(self.runtime.web_sync_health["loops"]["push"])
+            with mock.patch.object(doctor, "WEB_SYNC_UNFINISHED_SECONDS", 0.3):
+                rows.append(doctor.web_sync_row({}, {"web_sync": self.runtime.web_sync_health}))
+            self.runtime.shutdown.set()
+        with mock.patch.object(app_web, "STUCK_SECONDS", 0.2):
+            self.sync.loop("push", step, lambda: 0.01, lambda: self.fail("reset"), time.monotonic)
+        ran = [one["step_seconds"] for one in seen]
+        self.assertEqual((ran[0], ran), (0.0, sorted(ran)))
+        self.assertGreater(ran[-1], 0.3)
+        self.assertEqual({one["unfinished"] for one in seen}, {0})
+        self.assertEqual((rows[0]["status"], list(rows[0]["unfinished"])), ("degraded", ["push"]))
+        self.assertEqual(self.runtime.web_sync_health["loops"]["push"]["step_seconds"], 0.0)
+
+    def test_each_note_of_a_loop_is_published_once_and_never_changed_after(self):
+        """The loops note every step: a note takes the lock once, and what a reader holds stays as it was."""
+        self.sync.note_loop("push")
+        with mock.patch.object(self.sync, "_publish_health", wraps=self.sync._publish_health) as publish:
+            for note in (lambda: self.sync.note_loop("push"), lambda: self.sync.note_loop("push", unfinished=True),
+                         lambda: self.sync.note_loop_ok("push"), lambda: self.sync.note_loop_error("push", 1, WebError("http 500", 500)),
+                         lambda: self.sync.note_loop_ok("touch"), lambda: self.sync.note_loop_error("pass", 1, WebError("http 500", 500))):
+                held = self.runtime.web_sync_health
+                before = json.dumps(held, sort_keys=True)
+                publish.reset_mock()
+                note()
+                self.assertEqual(publish.call_count, 1)
+                self.assertEqual(json.dumps(held, sort_keys=True), before)
 
     def test_no_new_thread_while_too_many_are_still_stuck(self):
         release, starts = threading.Event(), []

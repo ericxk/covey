@@ -453,6 +453,22 @@ class HealthTests(unittest.TestCase):
         sync.note_loop_error('push', 10, WebError('http 500', 500), now=start + 2600)
         self.assertEqual([one['what'][:9] for one in look(44)['problems']], ['网页同步持续失败：'])  # Said once.
 
+        # One step that has run as long, still moving: never left behind, so nothing was counted. By the monotonic clock: hours of
+        # sleep in the middle of a step are not in it.
+        sync.note_loop_ok('push', now=start + 3000)
+        sync.note_loop('push', step_seconds=1199.0)
+        self.assertEqual(look(600)['status'], 'ready')
+        sync.note_loop('push', step_seconds=1260.0)
+        row = look(72)
+        self.assertEqual((row['status'], row['unfinished']['push']['unfinished']), ('degraded', 0))
+        self.assertIn('push 已经 22 分钟没有跑完一次（上次跑完 ', row['problems'][0]['what'])
+        self.assertIn('正在跑的这一次已经 21 分钟）', row['problems'][0]['what'])
+
+        # A count that is not one says nothing.
+        for count in (-1, 0, True, 1.5, '3', None):
+            odd = {'web_sync': {'enabled': True, 'loops': {'push': {'started_at': start, 'unfinished': count}}}}
+            self.assertEqual(doctor.web_sync_row(manifest, odd, now=start + 9000)['status'], 'ready', count)
+
         # A Bridge from before these fields is not judged by them.
         older = {'web_sync': {'enabled': True, 'loops': {'push': {'failures': 0, 'last_ok_at': start}}}}
         self.assertEqual(doctor.web_sync_row(manifest, older, now=start + 9000)['status'], 'ready')

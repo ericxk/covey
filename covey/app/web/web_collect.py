@@ -1238,6 +1238,7 @@ class Collector:
         self.room = web_room.Room(self.shared.room_files)
         self.origins = None  # web_said.Origins of the owner's chat: who wrote each hand-on, read once.
         self.moved = 0.0  # Monotonic time of the last progress of a look and its push: a topic built, a batch sent (WebSync.loop's stuck check).
+        self.gave_up = False  # The last quick look was given up for a busy store (WebSync.push_hot): it sent nothing.
         self.collab_cache, self.collab_primed = {}, False  # name -> ((mtime_ns, size), record) of <state>/collab/ (read_collabs).
         # The collaborations' folder at its last listing: (its stamp, monotonic time, chat, whether that stamp was ``settled``).
         self.collab_dir = (None, -math.inf, None, False)
