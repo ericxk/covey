@@ -46,6 +46,9 @@ QR_MAX_RENEWS = 3
 PIN_MAX_ATTEMPTS = 5
 _PIN_RE = re.compile(r"^\d{6}$")
 _BACKOFF_SCHEDULE = (1.0, 2.0, 5.0, 10.0, 30.0)
+# The host sends SIGTERM 5s after its shutdown notice and SIGKILL 5s later: both waits together must end before that.
+SHUTDOWN_WORK_SECONDS = 9.0
+OFFLINE_NOTICE_SECONDS = 0.5
 
 
 @dataclass
@@ -137,7 +140,7 @@ class WeChatILinkDriver:
         os.chmod(self.inbound_dir, 0o700)
         self.state_path = self.data_dir / "state.json"
 
-        self.plugin_version = str(plugin_version or "1.0.1")
+        self.plugin_version = str(plugin_version or "1.0.2")
         self.agent = f"Covey/{self.plugin_version}"
         self.client_mod = client_mod
         self.crypto_mod = crypto_mod
@@ -149,6 +152,10 @@ class WeChatILinkDriver:
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._poll_thread: threading.Thread | None = None
+        # Work that must finish before the process exits: a received batch, and requests the host already handed over.
+        self._work = threading.Condition()
+        self._work_count = 0
+        self._shutdown_started = False
 
         # Zero-config sensible defaults (no user-facing configuration form).
         self.space_mode: str = "shared"
@@ -317,7 +324,7 @@ class WeChatILinkDriver:
         }
 
     def _ensure_poller_locked(self) -> None:
-        if not self._poller_enabled:
+        if not self._poller_enabled or self._shutdown_started:
             return
         if self._poll_thread is not None and self._poll_thread.is_alive():
             return
@@ -781,23 +788,43 @@ class WeChatILinkDriver:
                 with self._lock:
                     self._longpoll_timeout = batch.next_timeout_seconds
 
-                for msg in batch.messages:
-                    self.handle_inbound_message(client, creds, msg)
+                if not self._begin_batch():
+                    # Shutdown came first: nothing is marked as seen and the cursor stays, so the next process gets it.
+                    return
+                try:
+                    for msg in batch.messages:
+                        self.handle_inbound_message(client, creds, msg)
 
-                # Advance cursor only after all messages in the batch are handled.
-                with self._lock:
-                    if self._creds is not None and self._creds.token == creds.token and batch.cursor != self._cursor:
-                        self._cursor = batch.cursor
-                        self._save_state_locked()
+                    # Advance cursor only after all messages in the batch are handled.
+                    with self._lock:
+                        if self._creds is not None and self._creds.token == creds.token and batch.cursor != self._cursor:
+                            self._cursor = batch.cursor
+                            self._save_state_locked()
+                finally:
+                    self._end_work()
         finally:
             with self._lock:
                 if self._active_client is client:
                     self._active_client = None
+
+    def _begin_batch(self) -> bool:
+        """Claim a received batch as work ``shutdown`` waits for; False once shutdown has started."""
+        with self._work:
             if self._stop_event.is_set():
-                try:
-                    client.notify_stop()
-                except self.client_mod.ILinkError as exc:
-                    LOG.warning("wechat notifystop on shutdown failed: %s", exc)
+                return False
+            self._work_count += 1
+            return True
+
+    def _end_work(self) -> None:
+        with self._work:
+            self._work_count -= 1
+            self._work.notify_all()
+
+    def track_request(self, future: Any) -> None:
+        """Have ``shutdown`` wait for a request the host already handed over, even one no worker has picked up yet."""
+        with self._work:
+            self._work_count += 1
+        future.add_done_callback(lambda _done: self._end_work())
 
     # --- Inbound message handling, media decryption, quote restoration, stranger cooldown ---
 
@@ -1220,10 +1247,28 @@ class WeChatILinkDriver:
         return {"ok": True}
 
     def shutdown(self) -> None:
-        """Stop long-polling, notify iLink offline (best-effort), and close local SQLite cache."""
-        self._stop_event.set()
-        self._wake_event.set()
-        thread = self._poll_thread
-        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
-            thread.join(timeout=4.0)
+        """Finish the work in hand, tell iLink we are offline (best-effort) and close the SQLite cache.
+
+        An open long-poll is not waited for. Called from the main thread and its signal handlers for the host's notice,
+        stdin EOF and SIGTERM alike; only the first call does anything, so a later one never starts the wait over.
+        """
+        if self._shutdown_started:
+            return
+        self._shutdown_started = True
+        client = self._active_client
+        with self._work:
+            self._stop_event.set()
+            self._wake_event.set()
+            if not self._work.wait_for(lambda: self._work_count == 0, timeout=SHUTDOWN_WORK_SECONDS):
+                LOG.warning("exiting with %d piece(s) of work unfinished", self._work_count)
+        if client is not None:
+            notice = threading.Thread(target=self._notify_offline, args=(client,), name="wechat-ilink-offline", daemon=True)
+            notice.start()
+            notice.join(timeout=OFFLINE_NOTICE_SECONDS)
         self.ref_cache.close()
+
+    def _notify_offline(self, client: Any) -> None:
+        try:
+            client.notify_stop()
+        except self.client_mod.ILinkError as exc:
+            LOG.warning("wechat notifystop on shutdown failed: %s", exc)

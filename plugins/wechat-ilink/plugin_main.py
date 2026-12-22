@@ -106,7 +106,7 @@ class _PluginServer:
         if method == "initialize" or self._driver is None:
             self._run_request(rid, method, params)
             return
-        self._pool.submit(self._run_request, rid, method, params)
+        self._driver.track_request(self._pool.submit(self._run_request, rid, method, params))
 
     def _handle_notification(self, method: str, params: dict[str, Any]) -> None:
         if method == "shutdown":
@@ -124,7 +124,7 @@ class _PluginServer:
     def _dispatch_request(self, method: str, params: dict[str, Any]) -> Any:
         if method == "initialize":
             data_dir = Path(str(params.get("data_dir") or os.environ.get("COVEY_PLUGIN_DATA_DIR") or ".")).resolve()
-            version = str(params.get("version") or os.environ.get("COVEY_PLUGIN_VERSION") or "1.0.1")
+            version = str(params.get("version") or os.environ.get("COVEY_PLUGIN_VERSION") or "1.0.2")
             if self._driver is None:
                 self._driver = self.modules["driver"].WeChatILinkDriver(
                     data_dir=data_dir,

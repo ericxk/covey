@@ -164,7 +164,7 @@ class OfficialMarketTest(unittest.TestCase):
     def test_committed_archive_and_index_match_the_source(self):
         verified = PACK_PLUGIN.verify_index_against_packages(INDEX_PATH)
         self.assertTrue(any(line.startswith(f"mac-use@{VERSION}") for line in verified), verified)
-        self.assertTrue(any(line.startswith("wechat-ilink@1.0.1") for line in verified), verified)
+        self.assertTrue(any(line.startswith("wechat-ilink@1.0.2") for line in verified), verified)
         index = json.loads(INDEX_PATH.read_text(encoding="utf-8"))
         entry = next(p for p in index["plugins"] if p["id"] == "mac-use")
         self.assertEqual((entry["category"], entry["featured"]), ("tool", False))

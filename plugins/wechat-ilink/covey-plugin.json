@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "wechat-ilink",
   "name": "微信",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "在微信里和 Covey 聊天",
   "publisher": "Covey 官方",
   "homepage": "https://github.com/ericxk/covey",

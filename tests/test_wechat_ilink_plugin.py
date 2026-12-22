@@ -18,6 +18,7 @@ Covers:
 from __future__ import annotations
 
 import base64
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 import hashlib
 import http.client
@@ -27,6 +28,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 import tarfile
 import tempfile
@@ -45,12 +47,12 @@ from covey.app.channels.text_router import TextInteractionRouter
 from covey.app.clicks.card_routing import CardRouting
 from covey.app.plugins.auth_flow import AuthFlowManager
 from covey.app.plugins.manager import PluginManager
-from covey.core import channel_ids, owner_identity, plugin_manifest, plugin_market, plugin_secrets, plugin_store
+from covey.core import channel_ids, owner_identity, plugin_manifest, plugin_market, plugin_rpc, plugin_secrets, plugin_store
 from covey.core.channels import AttachmentRef, ChannelTarget, OutboundMessage, SEND_NOT_SENT, SEND_SENT
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_SRC = REPO_ROOT / "plugins" / "wechat-ilink"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 PACK_SCRIPT = REPO_ROOT / "scripts" / "pack_plugin.py"
 
 OWNER_WX = "wx_owner_01@im.example"
@@ -110,6 +112,19 @@ class _MockILinkState:
     redirect_targets: list[dict] = field(default_factory=list)
     force_redirect_on_send: bool = False
     oversized_response_on_poll: bool = False
+    # Held polls: answered from ``inbox`` past the caller's cursor, so what was never acknowledged is handed out again.
+    hold_polls: bool = False
+    inbox: list[dict] = field(default_factory=list)
+    media_gate: threading.Event | None = None  # A download or a send waits for it; ``waiting`` names those that do.
+    send_gate: threading.Event | None = None
+    waiting: list[str] = field(default_factory=list)
+    notify_stop_delay: float = 0.0
+
+    def wait_gate(self, name: str, gate: threading.Event | None) -> None:
+        if gate is not None:
+            with self.lock:
+                self.waiting.append(name)
+            gate.wait(timeout=20.0)
 
 
 class _MockILinkServer:
@@ -184,6 +199,7 @@ class _MockILinkServer:
                     param = (qs.get("encrypted_query_param") or [""])[0]
                     with st.lock:
                         blob = st.cdn_blobs.get(param)
+                    st.wait_gate("media", st.media_gate)
                     if blob is None:
                         self._send_bytes(404, b"missing")
                         return
@@ -234,10 +250,24 @@ class _MockILinkServer:
                 if parsed.path == "/ilink/bot/msg/notifystop":
                     with st.lock:
                         st.notify_stops += 1
+                    time.sleep(st.notify_stop_delay)
                     self._send_json(200, {"ret": 0})
                     return
 
                 if parsed.path == "/ilink/bot/getupdates":
+                    if st.hold_polls:
+                        at = int(body.get("get_updates_buf") or 0)
+                        with st.lock:
+                            st.poll_calls.append({"body": body, "headers": dict(self.headers)})
+                        give_up = time.monotonic() + 30.0
+                        while len(st.inbox) <= at and time.monotonic() < give_up:
+                            time.sleep(0.01)
+                        msgs = st.inbox[at:]
+                        try:
+                            self._send_json(200, {"ret": 0, "msgs": msgs, "get_updates_buf": str(at + len(msgs))})
+                        except OSError:
+                            pass  # The plugin left while its poll was open.
+                        return
                     with st.lock:
                         st.poll_calls.append({"body": body, "headers": dict(self.headers)})
                         if st.oversized_response_on_poll:
@@ -265,6 +295,7 @@ class _MockILinkServer:
                             return
                         st.sent_messages.append({"body": body, "headers": dict(self.headers)})
                         err = st.send_error_queue.pop(0) if st.send_error_queue else None
+                    st.wait_gate("send", st.send_gate)
                     self._send_json(200, err if err is not None else {"ret": 0})
                     return
 
@@ -328,6 +359,42 @@ def _local_rewrite_opener(local_origin: str):
 
 def _patch_client_to_local(client_obj, local_origin: str) -> None:
     client_obj._opener = _local_rewrite_opener(local_origin)
+
+
+def _write_local_entry(ver_dir: Path, local_origin: str) -> None:
+    """Add ``test_local_entry.py``: the real ``plugin_main.py`` with https://*.weixin.qq.com routed to ``local_origin``."""
+    wrapper = ver_dir / "test_local_entry.py"
+    wrapper.write_text(
+        "\n".join([
+            "import http.client, importlib.util, os, sys, urllib.parse, urllib.request",
+            "from pathlib import Path",
+            "pdir = Path(__file__).resolve().parent",
+            "spec = importlib.util.spec_from_file_location('plugin_main', pdir / 'plugin_main.py')",
+            "pm = importlib.util.module_from_spec(spec)",
+            "spec.loader.exec_module(pm)",
+            "orig_load = pm.load_plugin_modules",
+            f"local_origin = {local_origin!r}",
+            "def patched_load():",
+            "    mods = orig_load()",
+            "    cmod = mods['client']",
+            "    class _LocalWeixinHandler(urllib.request.HTTPSHandler):",
+            "        def https_open(self, req):",
+            "            parts = urllib.parse.urlsplit(req.full_url)",
+            "            url = local_origin + parts.path + (f'?{parts.query}' if parts.query else '')",
+            "            lreq = urllib.request.Request(url, data=req.data, headers=dict(req.header_items()), method=req.get_method())",
+            "            lreq.timeout = getattr(req, 'timeout', 15.0)",
+            "            return self.do_open(http.client.HTTPConnection, lreq)",
+            "    orig_init = cmod.ILinkClient.__init__",
+            "    def patched_init(self, *a, **kw):",
+            "        orig_init(self, *a, **kw)",
+            "        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), cmod._NoRedirectHandler(), _LocalWeixinHandler())",
+            "    cmod.ILinkClient.__init__ = patched_init",
+            "    return mods",
+            "pm.load_plugin_modules = patched_load",
+            "raise SystemExit(pm.main())",
+        ]) + "\n",
+        encoding="utf-8",
+    )
 
 
 class _DummyRuntime:
@@ -1287,38 +1354,7 @@ class RealSubprocessEndToEndTests(unittest.TestCase):
             ver_dir = paths.plugin_version_dir("wechat-ilink", VERSION)
             shutil.copytree(PLUGIN_SRC, ver_dir)
 
-            wrapper = ver_dir / "test_local_entry.py"
-            wrapper.write_text(
-                "\n".join([
-                    "import http.client, importlib.util, os, sys, urllib.parse, urllib.request",
-                    "from pathlib import Path",
-                    "pdir = Path(__file__).resolve().parent",
-                    "spec = importlib.util.spec_from_file_location('plugin_main', pdir / 'plugin_main.py')",
-                    "pm = importlib.util.module_from_spec(spec)",
-                    "spec.loader.exec_module(pm)",
-                    "orig_load = pm.load_plugin_modules",
-                    f"local_origin = {server.base_url!r}",
-                    "def patched_load():",
-                    "    mods = orig_load()",
-                    "    cmod = mods['client']",
-                    "    class _LocalWeixinHandler(urllib.request.HTTPSHandler):",
-                    "        def https_open(self, req):",
-                    "            parts = urllib.parse.urlsplit(req.full_url)",
-                    "            url = local_origin + parts.path + (f'?{parts.query}' if parts.query else '')",
-                    "            lreq = urllib.request.Request(url, data=req.data, headers=dict(req.header_items()), method=req.get_method())",
-                    "            lreq.timeout = getattr(req, 'timeout', 15.0)",
-                    "            return self.do_open(http.client.HTTPConnection, lreq)",
-                    "    orig_init = cmod.ILinkClient.__init__",
-                    "    def patched_init(self, *a, **kw):",
-                    "        orig_init(self, *a, **kw)",
-                    "        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), cmod._NoRedirectHandler(), _LocalWeixinHandler())",
-                    "    cmod.ILinkClient.__init__ = patched_init",
-                    "    return mods",
-                    "pm.load_plugin_modules = patched_load",
-                    "raise SystemExit(pm.main())",
-                ]) + "\n",
-                encoding="utf-8",
-            )
+            _write_local_entry(ver_dir, server.base_url)
 
             # Rewrite manifest entry in this temp installation to launch test_local_entry.py under python -I.
             mpath = ver_dir / "covey-plugin.json"
@@ -1499,6 +1535,227 @@ class RealSubprocessEndToEndTests(unittest.TestCase):
                 os.environ.pop("MOCK_ILINK_ORIGIN", None)
                 manager.close()
                 server.close()
+
+
+SIGNED_IN = {
+    "config": {},
+    "connections": {
+        "wechat_ilink:default": {
+            "auth_state": "signed_in",
+            "credentials": {
+                "bot_token": TOKEN_ALPHA,
+                "bot_id": BOT_WX,
+                "user_id": OWNER_WX,
+                "base_url": "https://ilinkai.weixin.qq.com",
+            },
+        }
+    },
+}
+SOON_SECONDS = 3.0  # Well under the 4s one wait for the poll thread used to take, with room for a busy machine.
+IMAGE_KEY = bytes(range(1, 17))
+
+
+def _wire_message(msg_id: int, text: str, image_param: str = "") -> dict:
+    items: list[dict] = [{"type": ILINK_CLIENT.ITEM_TEXT, "text_item": {"text": text}}]
+    if image_param:
+        items.append({
+            "type": ILINK_CLIENT.ITEM_IMAGE,
+            "image_item": {"media": {"encrypt_query_param": image_param}, "aeskey": IMAGE_KEY.hex()},
+        })
+    return {
+        "message_id": msg_id,
+        "from_user_id": OWNER_WX,
+        "message_type": ILINK_CLIENT.MSG_TYPE_USER,
+        "create_time_ms": int(time.time() * 1000),
+        "context_token": CTX_TOKEN_1,
+        "item_list": items,
+    }
+
+
+class _PluginProcess:
+    """The real plugin process over the host's own ``PluginRpcClient``, signed in against the mock server."""
+
+    def __init__(self, server: _MockILinkServer, root: Path, name: str):
+        plugin_dir = root / name
+        shutil.copytree(PLUGIN_SRC, plugin_dir)
+        _write_local_entry(plugin_dir, server.base_url)
+        data_dir = root / "data"
+        self.received: list[str] = []
+        self.client = plugin_rpc.PluginRpcClient("wechat-ilink")
+        self.client.set_notification_handler(self._on_notification)
+        self.client.start(
+            [sys.executable, "-B", "-I", "test_local_entry.py"],
+            plugin_dir,
+            plugin_rpc.build_plugin_env("wechat-ilink", VERSION, plugin_dir, data_dir, root / "home"),
+        )
+        self.client.initialize({**SIGNED_IN, "data_dir": str(data_dir), "version": VERSION}, timeout=60.0)
+
+    def _on_notification(self, method: str, params: dict) -> None:
+        if method == "channel.receive":
+            self.received.append(params["text"])
+
+    def close(self) -> float:
+        """Stop it the way the host does; returns the seconds until the process was gone."""
+        started = time.monotonic()
+        self.client.close()
+        return time.monotonic() - started
+
+
+class ShutdownTests(unittest.TestCase):
+    """Leaving while a long-poll is open, with work in hand, and when told to more than once."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.server = _MockILinkServer()
+        self.addCleanup(self.server.close)
+        self.state = self.server.state
+        self.state.hold_polls = True
+
+    def _until(self, test, what: str) -> None:
+        deadline = time.monotonic() + 20.0
+        while not test():
+            self.assertLess(time.monotonic(), deadline, f"timed out waiting for {what}")
+            time.sleep(0.01)
+
+    def _start(self, name: str) -> _PluginProcess:
+        polls = len(self.state.poll_calls)
+        proc = _PluginProcess(self.server, self.root, name)
+        self.addCleanup(proc.client.close, 0.0, 0.0)
+        self._until(lambda: len(self.state.poll_calls) > polls, "the first poll")
+        return proc
+
+    def _received_by_next_process(self) -> list[str]:
+        """What a process started on the same data is handed, up to a message sent after it started."""
+        proc = self._start("next")
+        self.state.inbox.append(_wire_message(9999, "after restart"))
+        self._until(lambda: "after restart" in proc.received, "the message sent after the restart")
+        proc.close()
+        return proc.received[:-1]
+
+    def test_open_long_poll_is_not_waited_for(self):
+        for name, delay in (("quick", 0.0), ("stuck", 6.0)):
+            with self.subTest(offline_notice=name):
+                self.state.notify_stop_delay = delay
+                proc = self._start(name)
+                self.assertLess(proc.close(), SOON_SECONDS)
+                self.assertEqual(proc.client.process.returncode, 0)
+        self.assertEqual(self.state.notify_stops, 2)
+
+    def test_repeated_exit_signals_do_not_start_the_wait_over(self):
+        idle = self._start("idle")
+        threading.Timer(0.05, plugin_rpc.signal_group, (idle.client.process, signal.SIGTERM)).start()
+        self.assertLess(idle.close(), SOON_SECONDS)
+
+        self.state.media_gate = threading.Event()
+        self.state.cdn_blobs["img"] = ILINK_CRYPTO.encrypt_aes_ecb(b"\x89PNG\r\n\x1a\nimg", IMAGE_KEY)
+        busy = self._start("busy")
+        self.state.inbox.append(_wire_message(1, "in hand", "img"))
+        self._until(lambda: "media" in self.state.waiting, "the image download")
+        for after in (0.2, 0.4):
+            threading.Timer(after, plugin_rpc.signal_group, (busy.client.process, signal.SIGTERM)).start()
+        threading.Timer(0.8, self.state.media_gate.set).start()
+        self.assertLess(busy.close(), SOON_SECONDS)
+        self.assertEqual(busy.client.process.returncode, 0)
+        self.assertEqual(busy.received, ["in hand"])
+        self.assertEqual(self._received_by_next_process(), [])
+
+    def test_work_in_hand_is_finished_before_exit(self):
+        """A message being handled and a reply being sent both take longer than 4s after the shutdown notice."""
+        proc = self._start("first")
+        self.state.inbox.append(_wire_message(1, "opens the reply window"))
+        self._until(lambda: proc.received, "the first message")
+        self.state.media_gate = self.state.send_gate = gate = threading.Event()
+        self.state.cdn_blobs["img"] = ILINK_CRYPTO.encrypt_aes_ecb(b"\x89PNG\r\n\x1a\nimg", IMAGE_KEY)
+        self.state.inbox.extend([_wire_message(2, "in hand", "img"), _wire_message(3, "same batch")])
+        outcome: list = []
+
+        def send() -> None:
+            try:
+                outcome.append(proc.client.call("channel.send", {"ref": "r1", "text": "reply"}, timeout=20.0)["outcome"])
+            except plugin_rpc.PluginRpcError as exc:
+                outcome.append(str(exc))
+
+        sender = threading.Thread(target=send)
+        sender.start()
+        self._until(lambda: {"media", "send"} <= set(self.state.waiting), "the download and the send")
+        threading.Timer(4.4, gate.set).start()
+        proc.close()
+        sender.join(timeout=5.0)
+        self.assertEqual(proc.received, ["opens the reply window", "in hand", "same batch"])
+        saved = json.loads((self.root / "data" / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["cursor"], "3", "the whole batch is handled and acknowledged before the exit")
+        self.assertEqual(outcome, ["SENT"])
+        self.assertEqual(len(self.state.sent_messages), 1)
+        self.assertEqual(self._received_by_next_process(), [])
+
+    def _driver(self, received: list[str]):
+        def notify(method: str, params: dict) -> None:
+            if method == "channel.receive":
+                received.append(params["text"])
+
+        driver = ILINK_DRIVER.WeChatILinkDriver(
+            data_dir=self.root / "driver-data",
+            plugin_version=VERSION,
+            client_mod=ILINK_CLIENT,
+            crypto_mod=ILINK_CRYPTO,
+            text_mod=ILINK_TEXT,
+            ref_cache_mod=ILINK_REF,
+            notifier=types.SimpleNamespace(notify=notify),
+        )
+        make_client = driver._make_client
+
+        def make_local_client(base_url: str, token: str = ""):
+            client = make_client(base_url, token)
+            _patch_client_to_local(client, self.server.base_url)
+            return client
+
+        driver._make_client = make_local_client
+        self.addCleanup(driver.shutdown)
+        return driver
+
+    def test_batch_that_arrives_after_shutdown_is_left_for_the_next_process(self):
+        old, new = [], []
+        driver = self._driver(old)
+        driver.initialize(SIGNED_IN)
+        self.state.inbox.append(_wire_message(1, "before"))
+        self._until(lambda: len(self.state.poll_calls) == 2, "the poll after the first message")
+        threading.Timer(0.3, self.state.inbox.append, (_wire_message(2, "late"),)).start()
+        driver.shutdown()
+        driver._poll_thread.join(timeout=10.0)
+        self.assertFalse(driver._poll_thread.is_alive())
+        self.assertEqual(old, ["before"])
+        self.assertEqual(json.loads(driver.state_path.read_text(encoding="utf-8"))["seen"], ["message:1"])
+
+        self._driver(new).initialize(SIGNED_IN)
+        self._until(lambda: new, "the message in the next process")
+        self.assertEqual(new, ["late"])
+        self.assertEqual([call["body"]["get_updates_buf"] for call in self.state.poll_calls[:3]], ["", "1", "1"])
+
+    def test_wait_covers_requests_not_picked_up_yet_and_ends_before_the_host_kills(self):
+        self.assertLess(
+            ILINK_DRIVER.SHUTDOWN_WORK_SECONDS + ILINK_DRIVER.OFFLINE_NOTICE_SECONDS,
+            plugin_rpc.SHUTDOWN_GRACE_SECONDS + plugin_rpc.TERM_GRACE_SECONDS,
+        )
+        driver = self._driver([])
+        queued: Future = Future()
+        driver.track_request(queued)
+        stopping = threading.Thread(target=driver.shutdown)
+        stopping.start()
+        stopping.join(timeout=0.3)
+        self.assertTrue(stopping.is_alive(), "shutdown must wait for a request the host already handed over")
+        queued.set_result(None)
+        stopping.join(timeout=5.0)
+        self.assertFalse(stopping.is_alive())
+
+        stuck = self._driver([])
+        stuck.track_request(Future())
+        with mock.patch.object(ILINK_DRIVER, "SHUTDOWN_WORK_SECONDS", 0.2):
+            stuck.shutdown()
+        started = time.monotonic()
+        stuck.shutdown()
+        self.assertLess(time.monotonic() - started, 0.15)
 
 
 if __name__ == "__main__":
