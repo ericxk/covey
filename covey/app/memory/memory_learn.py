@@ -102,9 +102,34 @@ SYSTEM = "\n".join((
     '{"remember":[{"quote":"…","text":"…","kind":"rule","scope":"topic"}],"void":[{"id":"M12","quote":"…"}],"supersede":[{"id":"M13","quote":"…","text":"…"}]}',
 ))
 
-_slot = threading.BoundedSemaphore(1)  # One question at a time: the turns wait their turn.
-_pending = [0]
-_pending_lock = threading.Lock()
+
+class Line:
+    """What is read of ended turns, one at a time in a thread of its own (``name``), at most MAX_PENDING waiting. Each kind
+    of reading has its own: a slow answer of one keeps no other waiting (app/project/corrections.py)."""
+
+    def __init__(self, name) -> None:
+        self.name, self._pending = name, 0
+        self._slot, self._lock = threading.Lock(), threading.Lock()
+
+    def start(self, work) -> bool:
+        """``work`` once the one before it is done; False (nothing started) with MAX_PENDING waiting."""
+        with self._lock:
+            if self._pending >= MAX_PENDING:
+                return False
+            self._pending += 1
+
+        def run():
+            try:
+                with self._slot:
+                    work()
+            finally:
+                with self._lock:
+                    self._pending -= 1
+        threading.Thread(target=run, name=self.name, daemon=True).start()
+        return True
+
+
+start = Line("memory-learn").start
 
 
 def _checkpoint(record) -> dict:
@@ -217,24 +242,6 @@ def after_turn(gateway, app, job, ctx) -> None:
             runtime.log(f"memory learn skipped reason=busy job=#{record.get('job_id')}")
     except Exception as exc:  # noqa: BLE001 - the turn's ending goes on
         runtime.log(f"memory learn failed job=#{getattr(job, 'job_id', '?')}: {type(exc).__name__}")
-
-
-def start(work) -> bool:
-    """``work`` in a thread of its own once the one before it is done; False (nothing started) with MAX_PENDING waiting."""
-    with _pending_lock:
-        if _pending[0] >= MAX_PENDING:
-            return False
-        _pending[0] += 1
-
-    def run():
-        try:
-            with _slot:
-                work()
-        finally:
-            with _pending_lock:
-                _pending[0] -= 1
-    threading.Thread(target=run, name="memory-learn", daemon=True).start()
-    return True
 
 
 def _known(state_dir, record) -> list:

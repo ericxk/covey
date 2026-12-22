@@ -26,8 +26,9 @@ from test_project_lead import CHAT, LEAD, PID, butler_topics_token
 from covey.app.answers import AnswerBy
 from covey.app.butler import relay_targets
 from covey.app.project import lead_thread, project_approvals, project_lead, project_tools
-from covey.core import butler, butler_opened, butler_tool_specs, deliveries, project_checklist, projects, revisits, turn_source
-from covey.core.jobs import job_key, upsert_job_record
+from covey.core import (butler, butler_opened, butler_tool_specs, criteria, deliveries, project_checklist, projects, revisits,
+                        rework, turn_source)
+from covey.core.jobs import find_job_record, job_key, upsert_job_record
 from covey.core.state import write_json
 from covey.core.topics import load_topic
 
@@ -130,6 +131,33 @@ class LeadDispatchGuardTest(lead_tests.ToolsCase):
         self.assertEqual(project_checklist.reworks(self.state, PID, since=rows[-1].at + 1), [])
         acted = projects.read_record(self.state, PID)["acted"]
         self.assertEqual([row.get("reuses") for row in acted if row["job"] == "lead-job"], [["fix", "fix"]])
+
+    def returned_twice(self, topic):
+        for entry in ("入口一", "入口二"):
+            project_checklist.note_rework(self.state, PID, rework.Rework(
+                at=time.time(), topic=topic, items=(), reuse=rework.REWORK, job="before", reason="漏边界", entry=entry))
+
+    def test_a_refusal_of_a_third_return_names_all_the_next_call_is_to_say(self):
+        data, job = self._running_topic()
+        self.returned_twice(data["topic_id"])
+        named = "填 rework 或 fix 要同时写 reason、entry 和 approach（这会是第 3 次退回"
+        steer = self.tool("project_topic_send", request_id="n1", thread=data["label"], text="改一下", delivery="steer")
+        self.assertEqual(steer["data"].get("refused"), "reuse")
+        self.assertIn(named, steer["text"])
+        self.tool("project_topic_send", request_id="n2", thread=data["label"], text="排一件")
+        heavy = self.tool("project_topic_send", request_id="n3", thread=data["label"], text="再排一件")
+        self.assertIn("负载较重", heavy["text"])
+        self.assertIn(named, heavy["text"])
+
+    def test_a_check_asked_in_a_steer_is_asked_of_the_turn_that_runs(self):
+        data, job = self._running_topic()
+        self.returned_twice(data["topic_id"])
+        started = find_job_record(self.state, job.message_id)["created_at"]
+        sent = self.tool("project_topic_send", request_id="n1", thread=data["label"], text="方向错了", delivery="steer",
+                         reuse="fix", reason="漏边界", entry="缓存映射", approach="先写能复现的测试")
+        self.assertTrue(sent["data"]["steered"], sent)
+        self.assertEqual(criteria.read(self.state, data["topic_id"], started), [rework.GUARD_LINE])
+        self.assertEqual(criteria.end_guard(self.state, data["topic_id"], started, {}), criteria.UNMET)
 
     def test_heavy_topic_refusal_runs_before_take_in_approval_and_opened_ledger(self):
         from covey.app.target_resolver import topic_target

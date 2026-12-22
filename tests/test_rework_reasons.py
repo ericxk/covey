@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import json
+import re
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -17,10 +20,14 @@ from support.records import write_topic
 from test_memory_learn import DM, PID
 
 from covey.app import assist
+from covey.app.butler import butler_topics
 from covey.app.memory import memory_learn
 from covey.app.project import corrections, project_loop
+from covey.app.turns import answer_cards
+from covey.app.web import web_turns
 from covey.cards import daily_briefing as cards
-from covey.core import criteria, daily_briefing, project_checklist, projects, repeat_scan, rework
+from covey.core import (butler_opened, checkpoint_write, criteria, daily_briefing, project_checklist, projects, repeat_scan,
+                        rework)
 from covey.core.jobs import find_job_record
 from covey.core.rework import FIXED_BEFORE, SAME_PLACE, THIRD_RETURN, Rework
 from covey.core.scan_io import Reads
@@ -67,16 +74,35 @@ class GuardRuleTest(unittest.TestCase):
         # His first word of a problem and the return that answers it are one time, not two.
         self.assertEqual(rework.guard_of([said()], row()), "")
 
+    def test_what_the_owner_said_waits_a_week_for_its_return_and_no_longer(self):
+        complaint = said(again=True, guard=FIXED_BEFORE, at=1000.0)
+        week = rework.OWNER_DAYS * 86400
+        for later, case in ((week, FIXED_BEFORE), (week + 1, "")):
+            self.assertEqual(rework.guard_of([complaint], row(reason="界面文案", topic="t99", at=1000.0 + later)), case)
+
     def test_the_owners_lines_are_not_rework(self):
         rows = [row(), row("review", ""), said(), row("", "", "")]
         self.assertEqual([rework.is_rework(each) for each in rows], [True, False, False, True])
 
-    def test_what_names_a_check_is_a_test_a_script_or_a_reason_for_none(self):
+    def test_what_names_a_check_is_a_test_a_check_script_or_a_reason_for_none(self):
         for evidence in ("新加 test_stop_deadline", "tests/test_steering.py 里 2 例", "scripts/code_map.py --check 会报",
-                         "不做，理由是只改一处文案", "这次不做：原因是上游的问题"):
+                         "补了 stop.spec.ts", "stop_test.go 跑过", "跑了 npm run test:words 通过", "python3 -m unittest test_stop",
+                         "加了 scripts/check_entries.py", "formal/Covey/Stop.lean 证过", "检查脚本 tools/stop_gate.py", "新加测试 StopTest",
+                         "不做，理由是只改一处文案", "不做。理由是只改了两行提示文案", "免做，理由是只改了文案", "无需防错，因为只改文档",
+                         "不加测试，理由是纯样式微调", "纯文案修改，不做防错", "这次不做：原因是上游的问题"):
             self.assertTrue(rework.guarded_by(evidence), evidence)
-        for evidence in ("", "已修好并自测", "不做", "不做，理由是……", "加了测试"):
+
+    def test_a_source_file_a_bare_refusal_or_the_words_to_fill_in_name_none(self):
+        for evidence in ("", "已修好并自测", "改了 covey/core/rework.py", "Conversation.tsx 里改好了", "改了 scripts/covey_deploy.py 和 stop.sh",
+                         "不做", "不做，理由是……", "加了测试", "检查脚本都跑了", rework.GUARD_HOW, rework.GUARD_LINE, rework.GUARD_MISSING):
             self.assertFalse(rework.guarded_by(evidence), evidence)
+
+    def test_each_of_the_words_shown_passes_once_filled_in(self):
+        ways = re.findall("“([^”]+)”", rework.GUARD_HOW)
+        self.assertEqual(len(ways), 3)
+        for way in ways:
+            self.assertFalse(rework.guarded_by(way), way)
+            self.assertTrue(rework.guarded_by(way.replace("……", "只改了文案").replace("…", "stop")), way)
 
     def test_the_top_reasons_leave_out_those_with_none_and_count_them(self):
         rows = [row(reason="漏边界"), row(reason="没真生效"), row("fix", "没真生效"), row(reason=""), row("review", "漏边界"), said()]
@@ -107,43 +133,81 @@ class GuardCriterionTest(unittest.TestCase):
     def test_it_comes_after_the_topics_own_four_once_and_is_told_each_turn(self):
         write_topic(self.state, topic_id="t1", topic_number=7, criteria=["一", "二", "三", "四"])
         for _ in range(2):
-            criteria.write(self.state, "t1", criteria.guarded)
+            self.assertTrue(criteria.ask_guard(self.state, "t1"))
         items = criteria.read(self.state, "t1")
         self.assertEqual(items, ["一", "二", "三", "四", rework.GUARD_LINE])
         self.assertIn("5. 防错：", criteria.note(items))
         self.assertEqual(load_topic(self.state, "t1")["topic_number"], 7)
-        self.assertEqual(criteria.write(self.state, "gone", criteria.guarded), [])
+        self.assertFalse(criteria.ask_guard(self.state, "gone"))
+        criteria.set_guard(self.state, "t1", None)
+        self.assertEqual(criteria.read(self.state, "t1"), ["一", "二", "三", "四"])
 
     def test_marked_met_it_still_needs_a_name_or_a_reason(self):
-        items = criteria.guarded(["改好"])
+        items = ["改好", rework.GUARD_LINE]
 
-        def left(evidence):
-            return criteria.unmet(items, {"criteria": [{"item": "改好", "state": "满足", "evidence": ""},
-                                                       {"item": items[1], "state": "满足", "evidence": evidence}]})
-        self.assertEqual(left("都处理了"), [("没满足", rework.GUARD_LINE)])
-        self.assertEqual(left("长" * 300 + " test_stop_deadline"), [])  # Named past what a card shows of it.
-        self.assertEqual(left("不做，理由是只改了文案"), [])
+        def marked(evidence):
+            return {"criteria": [{"item": "改好", "state": "满足", "evidence": ""},
+                                 {"item": items[1], "state": "满足", "evidence": evidence}]}
+        self.assertEqual(criteria.unmet(items, marked("改了 rework.py")), [("没满足", rework.GUARD_LINE)])
+        self.assertIn(rework.GUARD_MISSING, checkpoint_write.summary(marked("改了 rework.py")))  # Told when it writes it.
+        for evidence in ("长" * 300 + " test_stop_deadline", "不做。理由是只改了文案"):  # Named past what a card shows of it.
+            self.assertEqual(criteria.unmet(items, marked(evidence)), [])
+            self.assertNotIn("防错", checkpoint_write.summary(marked(evidence)))
+
+
+def iso(at) -> str:
+    return dt.datetime.fromtimestamp(at, tz=dt.timezone.utc).isoformat()
 
 
 class ReceiptTest(unittest.TestCase):
-    def receipt(self, evidence, status="done"):
-        with tempfile.TemporaryDirectory() as tmp:
-            state = Path(tmp)
-            write_json(state / "projects" / f"{PID}.json", {"id": PID, "name": "停止体验", "chat_id": DM,
-                                                            "state": projects.ACTIVE, "threads": ["t1"]})
-            write_topic(state, topic_id="t1", topic_number=7, criteria=criteria.guarded(["改好"]))
-            write_json(state / "cp.json", {"criteria": [{"item": "改好", "state": "满足"}, {
-                "item": rework.GUARD_LINE, "state": "满足", "evidence": evidence}]})
-            record = {"status": status, "job_id": 41, "final_text": "改好了", "checkpoint_path": str(state / "cp.json")}
-            return project_loop.end_receipt(state, PID, "t1", "k1", record, "/r/a.md")["text"]
+    """What the lead reads of a member's turn that ended, asked for a check at 1000."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        write_json(self.state / "projects" / f"{PID}.json", {"id": PID, "name": "停止体验", "chat_id": DM,
+                                                             "state": projects.ACTIVE, "threads": ["t1"]})
+        write_topic(self.state, topic_id="t1", topic_number=7, criteria=["改好"])
+        criteria.ask_guard(self.state, "t1", 1000)
+        self.count = 0
+
+    def receipt(self, evidence, status="done", queued=1000):
+        marked = [{"item": rework.GUARD_LINE, "state": "满足", "evidence": evidence}] if evidence else []
+        write_json(self.state / "cp.json", {"criteria": [{"item": "改好", "state": "满足"}, *marked]})
+        self.record = {"topic_id": "t1", "status": status, "job_id": 41, "final_text": "改好了", "created_at": iso(queued),
+                       "checkpoint_path": str(self.state / "cp.json")}
+        self.count += 1
+        return project_loop.end_receipt(self.state, PID, "t1", f"k{self.count}", self.record, "/r/a.md")["text"]
 
     def test_the_lead_is_told_when_the_check_names_nothing(self):
-        self.assertEqual(self.receipt("都处理好了"),
-                         f"T7 的任务 #41 做完：改好了（完成标准没满足：{rework.GUARD_MISSING}）（全文 /r/a.md）")
+        for evidence in ("改了 rework.py", ""):
+            self.assertEqual(self.receipt(evidence),
+                             f"T7 的任务 #41 做完：改好了（完成标准没满足：{rework.GUARD_MISSING}）（全文 /r/a.md）")
+        self.assertNotIn("防错", self.receipt("改了 rework.py", status="failed"))
 
-    def test_nothing_more_is_said_when_it_names_a_test_or_the_turn_did_not_get_done(self):
-        self.assertEqual(self.receipt("新加 test_stop_deadline"), "T7 的任务 #41 做完：改好了（全文 /r/a.md）")
-        self.assertNotIn("防错", self.receipt("都处理好了", status="failed"))
+    def test_met_once_it_is_not_asked_of_the_turns_that_only_land_or_sync(self):
+        plain = "T7 的任务 #41 做完：改好了（全文 /r/a.md）"
+        self.assertEqual(self.receipt("新加 test_stop_deadline"), plain)
+        self.assertEqual(criteria.read(self.state, "t1"), ["改好"])
+        self.assertEqual(self.receipt("", queued=2000), plain)
+        criteria.ask_guard(self.state, "t1", 3000)  # The problem came back once more: asked for again.
+        self.assertIn(rework.GUARD_MISSING, self.receipt("", queued=3000))
+
+    def test_a_turn_queued_before_it_was_asked_for_is_not_said_to_have_left_it(self):
+        said = self.receipt("", queued=999)
+        self.assertNotIn(rework.GUARD_MISSING, said)
+        self.assertIn("这一轮不知道", said)
+        self.assertEqual([each["item"] for each in web_turns.checked(self.state, self.record)["criteria"]], ["改好"])
+        self.assertEqual(len(answer_cards.notes(self.state, self.record)), 0)  # Its card has no line of one it left.
+        self.assertEqual(criteria.read(self.state, "t1"), ["改好", rework.GUARD_LINE])  # The next one is asked.
+
+    def test_asked_for_again_while_a_turn_runs_it_waits_for_the_next(self):
+        criteria.ask_guard(self.state, "t1", 1500)
+        self.assertNotIn("防错", self.receipt("新加 test_stop_deadline"))
+        self.assertEqual(criteria.read(self.state, "t1"), ["改好", rework.GUARD_LINE])
+        self.assertNotIn("防错", self.receipt("新加 test_stop_twice", queued=1500))
+        self.assertEqual(criteria.read(self.state, "t1"), ["改好"])
 
 
 class SendTest(lead_tests.ToolsCase):
@@ -168,8 +232,9 @@ class SendTest(lead_tests.ToolsCase):
             with self.subTest(**args):
                 refused = self.send(**args)
                 self.assertEqual((refused["ok"], refused["data"].get("refused")), (False, "rework"))
-                self.assertIn("没真生效（", refused["text"])
                 self.assertIn("reuse=review", refused["text"])
+                self.assertEqual("没真生效（" in refused["text"], args.get("reason") != "漏边界")  # The list, where it helps.
+                self.assertEqual("entry 写出错的" in refused["text"], "entry" not in args)
         self.assertEqual(self.rows(), [])
         self.assertTrue(self.send("fix", reason="漏边界", entry="停止按钮")["ok"])
         [line] = self.rows()
@@ -180,6 +245,7 @@ class SendTest(lead_tests.ToolsCase):
         refused = self.send("", reason="漏边界", entry="停止按钮")
         self.assertEqual((refused["ok"], refused["data"].get("refused")), (False, "rework"))
         self.assertIn("review 请审查再看一轮", refused["text"])
+        self.assertIn("要同时写 reason、entry", refused["text"])
 
     def test_a_review_again_needs_no_reason_and_is_no_rework(self):
         for _ in range(4):
@@ -187,12 +253,15 @@ class SendTest(lead_tests.ToolsCase):
         self.assertEqual(([line.reuse for line in self.rows()], project_checklist.reworks(self.state, lead_tests.PID)),
                          (["review"] * 4, []))
 
-    def test_the_third_return_says_what_is_done_another_way(self):
+    def returned_twice(self):
         for number, reason in enumerate(("漏边界", "界面文案"), 1):
             self.assertTrue(self.send(reason=reason, entry=f"入口{number}")["ok"])
+
+    def test_the_third_return_says_what_is_done_another_way(self):
+        self.returned_twice()
         refused = self.send(reason="没真生效", entry="停止按钮")
         self.assertEqual((refused["ok"], refused["data"].get("refused")), (False, "rework"))
-        self.assertIn("已经退回过 2 次，这是第 3 次。补填 approach", refused["text"])
+        self.assertIn("还缺 1 项，一次补齐：1. 这个话题已经退回过 2 次，这是第 3 次，approach 用一句话写清这次换什么做法", refused["text"])
         self.assertEqual(len(self.rows()), 2)
         sent = self.send(reason="没真生效", entry="停止按钮", approach="先写能复现的测试再改")
         self.assertTrue(sent["ok"], sent)
@@ -204,6 +273,53 @@ class SendTest(lead_tests.ToolsCase):
                        for path in (self.state / "topics" / self.data["topic_id"]).glob("*.jsonl"))
         self.assertIn("这次换的做法：先写能复现的测试再改", told)
         self.assertIn(rework.GUARD_LINE, told)
+
+    def test_all_a_third_return_leaves_out_is_said_in_one_refusal(self):
+        self.returned_twice()
+        for args, missing in (({}, ("reason 选一个", "entry 写出错的", "approach 用一句话")),
+                              ({"reason": "没写好"}, ("没有“没写好”这个 reason", "entry 写出错的", "approach 用一句话")),
+                              ({"entry": "停止按钮"}, ("reason 选一个", "approach 用一句话"))):
+            with self.subTest(**args):
+                text = self.send(**args)["text"]
+                self.assertIn(f"还缺 {len(missing)} 项", text)
+                for words in missing:
+                    self.assertIn(words, text)
+        # Refused for no ``reuse`` at all, it is told the same three.
+        self.assertIn("要同时写 reason、entry 和 approach（这会是第 3 次退回", self.send("", reason="漏边界")["text"])
+
+    def test_the_check_is_among_the_criteria_before_the_turn_that_is_to_meet_it_starts(self):
+        self.returned_twice()
+        seen, topic = [], self.data["topic_id"]
+        send = butler_topics.topic_send
+
+        def started(env, request):
+            seen.append(criteria.read(self.state, topic))
+            return send(env, request)
+        with mock.patch.object(butler_topics, "topic_send", side_effect=started):
+            self.assertTrue(self.send(reason="没真生效", entry="停止按钮", approach="先写测试")["ok"])
+        self.assertEqual(seen, [[rework.GUARD_LINE]])
+
+    def test_a_send_that_did_not_go_out_leaves_the_criteria_as_they_were(self):
+        self.returned_twice()
+        third = dict(reason="没真生效", entry="停止按钮", approach="先写测试")
+        for data, left in (({}, []), ({"uncertain": True}, [rework.GUARD_LINE])):  # Uncertain: it may have gone out.
+            with self.subTest(**data), mock.patch.object(butler_topics, "topic_send",
+                                                         return_value={"ok": False, "text": "没有转", "data": data}):
+                self.assertFalse(self.send(**third)["ok"])
+                self.assertEqual(criteria.read(self.state, self.data["topic_id"]), left)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_neither_the_criteria_nor_the_log_failing_to_be_written_costs_the_other(self):
+        self.returned_twice()
+        third = dict(reason="没真生效", entry="停止按钮", approach="先写测试")
+        with mock.patch.object(criteria, "ask_guard", side_effect=OSError("disk")):
+            sent = self.send(**third)
+        self.assertIn("“防错”没写进它的完成标准", sent["text"])
+        self.assertEqual((len(self.rows()), self.rows()[-1].guard), (3, THIRD_RETURN))
+        with mock.patch.object(project_checklist, "note_rework", side_effect=OSError("disk")):
+            sent = self.send(**third)
+        self.assertIn("它的完成标准加了一条“防错”", sent["text"])
+        self.assertEqual((len(self.rows()), criteria.read(self.state, self.data["topic_id"])), (3, [rework.GUARD_LINE]))
 
     def test_one_reason_at_one_entry_of_another_topic_asks_for_a_check(self):
         other = self.tool("project_topic_start", request_id="open2", title="问题卡修复", prompt="修问题卡",
@@ -234,11 +350,17 @@ class CorrectionCase(learn_tests.Case):
             role = self.role if topic == "t1" else projects.MEMBER
             write_topic(self.state, topic_id=topic, topic_number=number, project={"id": PID, "role": role})
 
+    def told(self) -> str:
+        """The line in the lead's inbox."""
+        [receipt] = [item for item in project_loop.receipts(self.state, PID) if item["kind"] == corrections.RECEIPT]
+        self.assertTrue(receipt["passive"])
+        return receipt["text"]
+
     def after(self, job):
         """What ``after_turn`` hands to the reading thread, [] for none."""
         works, topics = [], mock.Mock(apps={})
         with mock.patch.object(assist, "route", return_value=assist.Route(assist.Choice("claude"))), \
-                mock.patch.object(memory_learn, "start", side_effect=lambda work: works.append(work) or True):
+                mock.patch.object(corrections._line, "start", side_effect=lambda work: works.append(work) or True):
             corrections.after_turn(mock.Mock(runtime=self.runtime, topics=topics), mock.Mock(), job, self.ctx)
         return works
 
@@ -274,10 +396,15 @@ class CorrectionTest(CorrectionCase):
         [line] = self.read({"corrections": [found(again=True)]})
         self.assertEqual(line.guard, FIXED_BEFORE)
         self.assertEqual(criteria.read(self.state, "t1"), [rework.GUARD_LINE])
-        [receipt] = [item for item in project_loop.receipts(self.state, PID) if item["kind"] == corrections.RECEIPT]
-        self.assertIn("“停止按钮”", receipt["text"])
-        self.assertIn("T7 的完成标准已加“防错”一条", receipt["text"])
-        self.assertTrue(receipt["passive"])
+        self.assertIn("用户说“停止按钮”的问题以前修过或说过，又出现了", self.told())
+        self.assertIn("T7 的完成标准已加“防错”一条", self.told())
+
+    def test_a_reason_noted_there_before_is_not_told_as_his_saying_it_was_fixed(self):
+        project_checklist.note_rework(self.state, PID, row(reason="没真生效", topic="t2"))
+        [line] = self.read({"corrections": [found()]}, "停止还是要点两次")
+        self.assertEqual((line.again, line.guard), (False, FIXED_BEFORE))
+        self.assertIn("用户指出“停止按钮”有问题，同一原因（没真生效）在这里以前记过", self.told())
+        self.assertNotIn("用户说", self.told())
 
     def test_a_line_the_model_made_up_or_worded_its_own_way_is_dropped(self):
         self.assertEqual(self.read({"corrections": [found(quote="停止要点三次"), found(reason="不好用"), found(entry=" "),
@@ -317,20 +444,59 @@ class CorrectionTest(CorrectionCase):
         self.assertTrue(any("reason=bad_output" in line for line in self.logs))
 
 
+    def test_it_is_asked_little_thought_and_little_time_on_a_line_of_its_own(self):
+        self.assertEqual((assist.FEATURES[assist.CORRECTION].max_effort, corrections.SECONDS), ("low", 60))
+        busy, ran = threading.Event(), threading.Event()
+        self.addCleanup(busy.set)
+        self.assertTrue(corrections._line.start(lambda: busy.wait(10)))
+        self.assertTrue(memory_learn.start(ran.set))
+        self.assertTrue(ran.wait(5))  # 自动记记忆 goes on while a correction is being read.
+
+
 class CorrectionToLeadTest(CorrectionCase):
     role = projects.LEAD
 
-    def test_the_check_goes_where_the_lead_sent_the_work_in_that_turn(self):
-        text = "停止还是要点两次，这个之前不是修过么"
-        with mock.patch.object(project_checklist, "rework_log", return_value=[row(topic="t2", job="om_5")]):
-            self.read({"corrections": [found(again=True)]}, text)
-        self.assertEqual(self.record["key"], "om_5")
-        self.assertEqual((criteria.read(self.state, "t1"), criteria.read(self.state, "t2")), ([], [rework.GUARD_LINE]))
+    def opened(self, topic, title, prompt="", job="om_5", ok=True, **more):
+        """What project_topic_start or project_topic_fork left of ``topic``, opened in the turn ``job``."""
+        write_json(butler_opened.folder(self.state) / f"{topic}-{job}.json", {
+            "job_key": job, "topic_id": topic, "title": title, "prompt_head": prompt, "plan": {}, "answer": {"ok": ok}, **more})
 
-    def test_not_sent_yet_the_lead_is_told_to_write_it(self):
-        self.read({"corrections": [found(again=True)]})
-        [receipt] = [item for item in project_loop.receipts(self.state, PID) if item["kind"] == corrections.RECEIPT]
-        self.assertIn("派人修时 entry 写“停止按钮”，完成标准里要写新加的测试名、检查脚本或不做的理由", receipt["text"])
+    def asked_of(self, returned=()):
+        """The topics that have the check after his "以前修过" of 停止按钮 in the turn om_5, which returned ``returned``."""
+        with mock.patch.object(project_checklist, "rework_log", return_value=list(returned)):
+            self.read({"corrections": [found(again=True)]})
+        self.assertEqual(self.record["key"], "om_5")
+        return [topic for topic in ("t1", "t2", "t3") if criteria.read(self.state, topic) == [rework.GUARD_LINE]]
+
+    def test_the_check_goes_where_the_lead_returned_the_work_in_that_turn(self):
+        self.assertEqual(self.asked_of([row(topic="t2", job="om_5")]), ["t2"])
+
+    def test_of_two_topics_worked_on_in_that_turn_only_the_one_of_that_entry_gets_it(self):
+        write_topic(self.state, topic_id="t3", topic_number=9, project={"id": PID, "role": projects.MEMBER})
+        self.assertEqual(self.asked_of([row(topic="t2", job="om_5", entry="问题卡"), row(topic="t3", job="om_5")]), ["t3"])
+
+    def test_a_topic_newly_opened_in_that_turn_for_it_gets_it_and_the_lead_is_told_to_check(self):
+        write_topic(self.state, topic_id="t3", topic_number=9, project={"id": PID, "role": projects.MEMBER})
+        self.opened("t2", "修复停止", "网页的停止按钮要点两次才停")
+        self.opened("t3", "整理问题卡")
+        self.assertEqual(self.asked_of(), ["t2"])
+        self.assertIn("T8 的完成标准已加“防错”一条", self.told())
+        self.assertIn("已经开跑的那一轮看不到，验收时你来核对", self.told())
+
+    def test_the_only_topic_opened_in_that_turn_gets_it_however_it_is_titled(self):
+        self.opened("t2", "修一处交互")
+        self.assertEqual(self.asked_of(), ["t2"])
+
+    def test_a_topic_of_another_turn_one_not_opened_or_one_outside_the_project_does_not(self):
+        write_topic(self.state, topic_id="t3", topic_number=9)
+        self.opened("t2", "停止按钮", job="om_4")
+        self.opened("t2", "停止按钮", ok=False)
+        self.opened("t3", "停止按钮")
+        self.assertEqual(self.asked_of(), [])
+
+    def test_with_no_topic_yet_the_lead_is_given_the_line_to_write(self):
+        self.assertEqual(self.asked_of(), [])
+        self.assertIn(f"新开话题修时 criteria 里加这一条，退回旧话题时 entry 写“停止按钮”：{rework.GUARD_LINE}", self.told())
 
 
 class RepeatScanTest(unittest.TestCase):
@@ -397,7 +563,8 @@ class RepeatScanTest(unittest.TestCase):
 
     def test_a_section_out_of_shape_is_refused(self):
         good = self.part()
-        for wrong in ([], {**good, "rework": None}, {**good, "flaky": [{"module": "工资表", "times": 5, "topics": []}]},
+        listed = {**good["rework"], "top": [{"reason": "停止还是要点两次", "times": 1}]}
+        for wrong in ([], {**good, "rework": None}, {**good, "rework": listed}, {**good, "flaky": [{"module": "工资表", "times": 5, "topics": []}]},
                       {**good, "flaky": [{"module": "test_x", "times": 5, "topics": ["om_1"]}]}):
             with self.subTest(wrong=wrong), self.assertRaises(daily_briefing.Unusable):
                 daily_briefing.parse({"version": 1, "date": "2026-12-22", "circuit_breaker": {"paused": False, "reasons": []},

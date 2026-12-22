@@ -1332,10 +1332,15 @@ def end_receipt_id(key: str) -> str:
     return "end-" + hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:16]
 
 
+# What the lead reads of the GUARD_LINE a member's turn left (core/criteria.py end_guard).
+GUARD_LEFT = {criteria.UNMET: f"（完成标准没满足：{rework.GUARD_MISSING}）",
+              criteria.GUARD_LATE: "（它开跑以后才要求防错，这一轮不知道：验收时核对有没有新加的测试或检查，没有就让它补）"}
+
+
 def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     """The ``thread_end`` receipt of the member turn ``key`` (``record``, ended): "T12 的任务 #41 做完：<turn_summary>（全文 <path>）",
     ``whole`` where its whole reply is kept ('' for none). The 实查 line of its reply (core/fact_check.py note), after the
-    line that says its 防错 criterion names nothing (core/criteria.py guard_missing), goes before the path, so the lead
+    line of a 防错 criterion it left unmet or was not told of (core/criteria.py end_guard), goes before the path, so the lead
     weighs what the reply says against what was not found. Within RECEIPT_CHARS as written (project_lead.clip_receipt
     would cut what is next to the path, the 实查 line, first): the head, the 实查 line and the
     path whole, the summary in the room they leave (none when it is under 2), the artifacts by their file names when
@@ -1347,8 +1352,8 @@ def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     head = f"{topic_label(Path(state_dir), topic) or topic[:8]} 的任务 #{record.get('job_id')} {RESULTS.get(status, status)}"
     artifacts = [str(item) for item in (cp.get("artifacts") or ()) if item][:2] if isinstance(cp, dict) else []
     checked = fact_check.note(record.get(fact_check.FIELD) or {})
-    if status == "done" and criteria.guard_missing(state_dir, topic, cp):
-        checked = f"（完成标准没满足：{rework.GUARD_MISSING}）" + checked
+    if status == "done":
+        checked = GUARD_LEFT.get(criteria.end_guard(state_dir, topic, record.get("created_at"), cp), "") + checked
     tail = f"（全文 {whole}）" if whole else ""
     fixed = len(head) + len(checked) + len(tail) + 1  # And the "：" before the summary.
     named = (f"；产物：{'、'.join(names)}" for names in (artifacts, [Path(item).name for item in artifacts]) if names)

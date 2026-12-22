@@ -4,20 +4,23 @@ owner says so (topic_send ``criteria``, app/butler/butler_topics.py); a Q&A topi
 them is told them (``note``, after its checkpoint file, app/turns/runs.py) and marks each in its checkpoint (``marks``:
 满足 / 没满足 / 没查); its answer card shows only the ones not met (``unmet``, cards/answer_card.py criteria_element).
 A topic without criteria, and every turn of it, is as before. The Bridge adds one line of its own past MAX_ITEMS when a
-problem has come back often enough (core/rework.py GUARD_LINE, ``guarded``): 满足 only with evidence that names a test, a
-script or why there is none; without it the lead's receipt says so (``guard_missing``)."""
+problem has come back often enough (core/rework.py GUARD_LINE, ``ask_guard``): 满足 only with evidence that names a test, a
+check or why there is none; without it the lead's receipt says so, and once a turn met it it is taken away
+(``end_guard``)."""
 from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 from covey.core import limits, rework
 from covey.core.locks import LOCK
-from covey.core.state import read_for_write, read_object, write_json
+from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
 from covey.core.topics import topic_file
 
 KEY = "criteria"
+GUARD_AT = "guard_at"  # Beside it in topic.json: when the GUARD_LINE was asked for, [first, last] (``guard_asked``).
 MAX_ITEMS = limits.CRITERIA_MAX
 ITEM_CHARS = 80
 MET, UNMET, UNCHECKED = "满足", "没满足", "没查"
@@ -53,42 +56,82 @@ def clean(raw, most=MAX_ITEMS) -> list | None:
     return items[:most]
 
 
-def guarded(items) -> list:
-    """``items`` with the Bridge's GUARD_LINE last, once."""
-    return [item for item in items if not rework.is_guard(item)] + [rework.GUARD_LINE]
-
-
 def of_topic(topic) -> list:
     """The criteria of a topic.json's data ``topic``; [] for none."""
     found = clean((topic or {}).get(KEY), MAX_ITEMS + 1) if isinstance(topic, dict) else None  # The GUARD_LINE past them.
     return found or []
 
 
-def read(state_dir, topic_id) -> list:
-    """The criteria of the topic ``topic_id``; [] for none or a topic.json that cannot be read."""
+def _asked(topic) -> tuple | None:
+    """When a topic.json's data ``topic`` had its GUARD_LINE asked for: (first, last), None without the line."""
+    if not any(map(rework.is_guard, of_topic(topic))):
+        return None
+    at = topic.get(GUARD_AT)
+    return tuple(at) if isinstance(at, list) and len(at) == 2 and all(isinstance(each, int) for each in at) else (0, 0)
+
+
+def of_turn(topic, queued_at) -> list:
+    """The criteria a turn of ``topic`` (a topic.json's data) queued at ``queued_at`` (its record's created_at) is held to:
+    all but a GUARD_LINE first asked for since, which it was not told. A turn that names no time is held to all."""
+    asked, queued = _asked(topic), epoch_seconds(queued_at)
+    late = asked is not None and queued is not None and asked[0] > queued
+    return [item for item in of_topic(topic) if not (late and rework.is_guard(item))]
+
+
+def _topic(state_dir, topic_id) -> dict:
+    """The topic's topic.json; {} for none or one that cannot be read."""
     if not topic_id or "/" in str(topic_id) or str(topic_id).startswith("."):
-        return []
+        return {}
     try:
-        return of_topic(read_object(Path(state_dir) / "topics" / str(topic_id) / "topic.json"))
+        return read_object(Path(state_dir) / "topics" / str(topic_id) / "topic.json")
     except (OSError, ValueError, TypeError):
-        return []
+        return {}
 
 
-def write(state_dir, topic_id, change) -> list:
-    """The topic's criteria made ``change(items)`` (an empty list takes them away), under LOCK; the new ones, [] with no
-    such topic. An unreadable topic.json raises core/state.py Unreadable."""
+def read(state_dir, topic_id, queued_at=None) -> list:
+    """The criteria of the topic ``topic_id``, with ``queued_at`` those its turn of that time is held to (``of_turn``); []
+    for none or a topic.json that cannot be read."""
+    return of_turn(_topic(state_dir, topic_id), queued_at)
+
+
+def guard_asked(state_dir, topic_id) -> tuple | None:
+    """When the topic's GUARD_LINE was asked for, the first time and the last since it was met; None without the line."""
+    return _asked(_topic(state_dir, topic_id))
+
+
+def _edit(state_dir, topic_id, change) -> bool:
+    """``change(data)`` made to the topic's topic.json under LOCK, and whether it was: its answer, False with no such
+    topic. An unreadable topic.json raises core/state.py Unreadable (an OSError)."""
     path = topic_file(Path(state_dir), topic_id)
     with LOCK:
         data = read_for_write(path)
-        if not data:
-            return []
-        items = change(of_topic(data))
-        if items:
-            data[KEY] = items
-        else:
-            data.pop(KEY, None)
+        if not data or not change(data):
+            return False
         write_json(path, data, ensure_ascii=False, indent=2)
-    return items
+    return True
+
+
+def set_guard(state_dir, topic_id, asked) -> bool:
+    """The topic's GUARD_LINE as of ``asked`` (``guard_asked``), last among its criteria; None takes it away."""
+    def change(data) -> bool:
+        items = [item for item in of_topic(data) if not rework.is_guard(item)]
+        data.pop(GUARD_AT, None)
+        if asked is not None:
+            items.append(rework.GUARD_LINE)
+            data[GUARD_AT] = list(asked)
+        data[KEY] = items
+        if not items:
+            del data[KEY]
+        return True
+    return _edit(state_dir, topic_id, change)
+
+
+def ask_guard(state_dir, topic_id, at=None) -> bool:
+    """The GUARD_LINE asked of the topic ``at`` (now): before the turn that is to meet it is queued. ``at`` 0: of the turn
+    that is there already too, as the words that ask went into it. False with no such topic."""
+    now = int(time.time() if at is None else at)  # Whole seconds, as a job's created_at.
+    first, _ = guard_asked(state_dir, topic_id) or (now, now)
+    return set_guard(state_dir, topic_id, (min(first, now), now))
 
 
 def note(items) -> str:
@@ -182,6 +225,25 @@ def unmet(items, cp) -> list:
     return rows
 
 
-def guard_missing(state_dir, topic_id, cp) -> bool:
-    """Whether the topic has the GUARD_LINE and its turn's checkpoint ``cp`` does not meet it."""
-    return any(rework.is_guard(item) for _, item in unmet(read(state_dir, topic_id), cp))
+def guard_unproved(cp) -> bool:
+    """Whether the checkpoint ``cp`` marks the GUARD_LINE 满足 with evidence that names nothing (core/rework.py guarded_by)."""
+    return any(rework.is_guard(item) and state == MET and not rework.guarded_by(evidence)
+               for item, state, evidence in marks(cp, PROOF_CHARS))
+
+
+GUARD_LATE = "late"
+
+
+def end_guard(state_dir, topic_id, queued_at, cp) -> str:
+    """What the turn queued at ``queued_at`` that ended with the checkpoint ``cp`` leaves of the topic's GUARD_LINE: '' (none,
+    or met: then it is taken away, so the turns after it, which only land or sync the work, are not asked again; one
+    asked for again since the turn was queued stays, it is the next one's), UNMET, or GUARD_LATE when it was first asked
+    for since then and the turn does not meet it."""
+    asked, queued = guard_asked(state_dir, topic_id), epoch_seconds(queued_at)
+    if asked is None:
+        return ""
+    if not any(rework.is_guard(item) for _, item in unmet(read(state_dir, topic_id), cp)):
+        if queued is None or asked[1] <= queued:
+            set_guard(state_dir, topic_id, None)
+        return ""
+    return UNMET if queued is None or asked[0] <= queued else GUARD_LATE

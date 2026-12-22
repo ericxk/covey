@@ -11,7 +11,7 @@ the lines; the log itself is read and written by core/project_checklist.py (``no
 - 防错 (``guard_of``) is asked in three cases only, never at a reason's second time alone (in two weeks of one project's log
   every reason had come up twice within a day, so that one would always ring): a topic's THIRD return, one reason at one
   entry again, and the owner naming a problem fixed before. The topic's 完成标准 then get GUARD_LINE, whose evidence must name
-  a test, a script, or why there is none (``guarded_by``). The words are not judged."""
+  a test, a check, or why there is none (``guarded_by``). The words are not judged."""
 from __future__ import annotations
 
 import re
@@ -48,14 +48,32 @@ NAMED_CHARS = 4
 APPROACH_CHARS = 200
 THIRD = 3  # A topic's returns from which each says what is done another way this time.
 THIRD_RETURN, SAME_PLACE, FIXED_BEFORE = "third_return", "same_place", "fixed_before"  # ``guard_of``'s cases.
+OWNER_DAYS = 7  # How long a problem the owner said was fixed before waits for the return that answers it.
 
 GUARD_MARK = "防错："
-GUARD_LINE = GUARD_MARK + "依据里写新加的测试名或检查脚本；不做就写“不做，理由是……”"
-GUARD_MISSING = "防错那条没写测试名、检查脚本或不做的理由"
-# A test's name or file, a script, or a refusal that says why.
-GUARD_NAMED = re.compile(r"(?<![0-9A-Za-z_])test_[0-9A-Za-z_]+|(?<![0-9A-Za-z_])tests?/[0-9A-Za-z_]"
-                         r"|[0-9A-Za-z_\-]+\.(?:py|sh|mjs|cjs|js|tsx?|lean)(?![0-9A-Za-z])"
-                         r"|不做[^。；;]{0,8}?(?:理由|原因|因为)\s*(?:是|：|:|，|,)?\s*[^\s。；;…]{2,}")
+GUARD_HOW = "“新加测试 test_…”“检查脚本 ….py”“不做，理由是……”"  # Each passes once filled in, none as it stands.
+GUARD_LINE = GUARD_MARK + "依据照抄一种并填好：" + GUARD_HOW
+GUARD_MISSING = "防错那条没认出测试、检查脚本或不做的理由，依据照抄一种并填好：" + GUARD_HOW
+# What an evidence names a check by. A source file's name alone is none: that says what was changed, not what will catch it.
+GUARD_NAMED = re.compile(r"""
+    (?<![0-9A-Za-z_])test_[0-9A-Za-z_]+                                      # test_stop, test_stop.py
+  | (?<![0-9A-Za-z_])(?:__)?tests?(?:__)?/[0-9A-Za-z_]                       # tests/stop, __tests__/stop.tsx
+  | [0-9A-Za-z\-](?:_test|[.](?:test|spec))[.][a-z]+                         # stop_test.go, stop.spec.ts
+  | (?<![0-9A-Za-z_])formal/[0-9A-Za-z_/\-]+[.]lean
+  | (?<![0-9A-Za-z_])scripts/[0-9A-Za-z_/\-]*(?:check|verify|lint|smoke)[0-9A-Za-z_\-]*[.][a-z]+
+  | [.](?:py|sh|[cm]?js|ts)\s+--(?:check|verify)\b                           # scripts/code_map.py --check
+  | (?<![0-9A-Za-z_])(?:pytest|unittest)\s+[0-9A-Za-z_./\-]                  # The commands that run one.
+  | (?<![0-9A-Za-z_])(?:go|cargo|npm|pnpm|yarn)\s+(?:run\s+)?(?:test|check|lint)\b
+  | (?<![0-9A-Za-z_])test:[0-9A-Za-z_\-]+
+    # "新加测试 StopTest", "检查脚本 tools/stop.py": any name written as one, when it is said to be a check.
+  | (?:检查(?:脚本|命令)|(?:新?加|新增|补)了?(?:单元|回归)?测试)[\s：:`“"]*
+    (?=[A-Za-z]*(?:[_./:0-9\-]|[a-z][A-Z]))[A-Za-z][0-9A-Za-z_./:\-]+[0-9A-Za-z](?![0-9A-Za-z_…])
+""", re.VERBOSE)
+# A refusal, and what says why beside it, before or after.
+GUARD_REFUSED = re.compile(r"(?:不做|免做)(?=$|[\s，。；：、,.;:（(）)”\"的了])"
+                           r"|(?:不|免|无需|没必要|不必|不用|不需要)(?:再|另外|额外|新|加|补|做|写){0,3}(?:防错|测试|检查|用例|单测)")
+GUARD_WHY = re.compile(r"(?:理由|原因|因为|由于)\s*(?:是|在于|：|:)?\s*[^\s，。；：、,.;:…“”\"]{2,}"
+                       r"|(?:纯|只|仅|上游|外部|没法|无法)[^\s，。；：、,.;:…“”\"]{2,}")
 
 
 @dataclass(frozen=True)
@@ -81,9 +99,11 @@ def is_rework(row: Rework) -> bool:
     return row.source == LEAD and row.reuse not in NOT_REWORK
 
 
-def reuse_words() -> str:
-    """The values of ``reuse`` and what each is for, as a refusal of a send lists them."""
-    return "；".join(f"{name} {words}" for name, words in REUSE_WORDS.items())
+def reuse_words(before: int) -> str:
+    """The values of ``reuse`` and what each is for, as a refusal of a send to a topic returned ``before`` times lists them,
+    with all a return is to say, so that the next call is not refused for the rest."""
+    needs = "reason、entry" + (f" 和 approach（这会是第 {before + 1} 次退回，写清这次换什么做法）" if before + 1 >= THIRD else "")
+    return "；".join(f"{name} {words}" for name, words in REUSE_WORDS.items()) + f"。填 rework 或 fix 要同时写 {needs}"
 
 
 def is_return(row: Rework) -> bool:
@@ -123,9 +143,12 @@ def guard_of(rows, new: Rework) -> str:
         return THIRD_RETURN
     if any(is_return(row) and same_place(row, new) for row in rows):
         return SAME_PLACE
-    # The first return at the entry since the owner named it: that one answers him, a later one is counted as any.
+    # The first return at the entry since the owner named it, within OWNER_DAYS (work on it may have gone to a new topic,
+    # which is no return): that one answers him, a later one is counted as any.
     here = [row for row in rows if same_entry(row.entry, new.entry) and (is_return(row) or row.source == OWNER)]
-    return FIXED_BEFORE if here and here[-1].source == OWNER and here[-1].guard else ""
+    last = here[-1] if here else None
+    waiting = last is not None and last.source == OWNER and last.guard and new.at - last.at <= OWNER_DAYS * 86400
+    return FIXED_BEFORE if waiting else ""
 
 
 def with_guard(row: Rework, case: str) -> Rework:
@@ -139,8 +162,10 @@ def guard_words(case: str) -> str:
 
 
 def guarded_by(evidence) -> bool:
-    """Whether ``evidence`` names a test, a script or why there is none. What it says is not judged."""
-    return bool(GUARD_NAMED.search(str(evidence or "")))
+    """Whether ``evidence`` names a test, a check or why there is none. What it says is not judged, and not every way to
+    say it is known: GUARD_MISSING tells one that is."""
+    said = str(evidence or "")
+    return bool(GUARD_NAMED.search(said) or GUARD_REFUSED.search(said) and GUARD_WHY.search(said))
 
 
 def is_guard(item) -> bool:

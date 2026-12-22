@@ -888,7 +888,10 @@ class SelfDriveScanTest(StateCase):
         out = hs.briefing(report, now=NOW)
         self.assertEqual(set(out["self_drive"]), {"last7", "prev7", "notes"})
         self.assertNotIn("from", out["self_drive"]["last7"])
-        self.assertIsNotNone(briefings.parse({key: value for key, value in out.items() if key != "health"}).self_drive)
+        parsed = briefings.parse({key: value for key, value in out.items() if key != "health"})
+        self.assertIsNotNone(parsed.self_drive)
+        self.assertEqual(out["repeats"], report["repeats"])  # 返工与重跑 goes on from the scan to the day's card.
+        self.assertIsNotNone(parsed.repeats)
 
     def test_a_project_it_cannot_find_leaves_the_ledger_out_and_says_why(self):
         report = hs.scan(hs.Places(state_dir=self.state, data_home=self.home, project_id="gone12"), now=NOW)

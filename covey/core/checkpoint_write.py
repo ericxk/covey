@@ -25,8 +25,8 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import (ask_kinds, decision_pack, limits, night_auto_advance, question_gate, revisit_checks, revisits,
-                        shown_images, state_router, topic_gist, ui_samples)
+from covey.core import (ask_kinds, criteria, decision_pack, limits, night_auto_advance, question_gate, revisit_checks,
+                        revisits, rework, shown_images, state_router, topic_gist, ui_samples)
 from covey.core.checkpoint import (ACCEPTANCE_CHARS, ACCEPTANCE_FIELDS, DELIVERY_CHARS, DELIVERY_FIELDS, MAX_CHECKPOINT_BYTES,
                                    MAX_STEPS, STEP_STATES, STEP_TITLE_CHARS, checkpoint_steps, needs_owner, normalize_questions,
                                    shaped_option, step_words)
@@ -468,6 +468,8 @@ def summary(data) -> str:
     want = revisits.wanted(data)
     if want is not None:
         parts.append(f"{want['minutes']:g} 分钟后回来看")
+    if criteria.guard_unproved(data):
+        parts.append(rework.GUARD_MISSING)
     return "已写入：" + "；".join(parts)
 
 

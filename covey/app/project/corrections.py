@@ -7,11 +7,11 @@ is wrong in as many ways as there are ("现在 option+w 上线了么，还是关
 (app/assist.py CORRECTION) with the first paragraph of the reply, which often says what a screenshot showed, and the
 entries the log has. It names at most PER_TURN problems, each with a run of his words (checked, never written down), a
 reason of core/rework.py REASONS, the entry, and whether he says it was fixed or said before. That last, or the same reason
-at the same entry of an earlier one, asks for a check (防错): the topics this turn returned work to get GUARD_LINE, and the
-lead reads in its inbox which did, or that it is to write it when it sends the work.
+at the same entry of an earlier one, asks for a check (防错): the topics this turn's work on it went to, returned to or
+newly opened, get GUARD_LINE, and the lead reads in its inbox which did, or that it is to write it when it sends the work.
 
-Read once a turn (the job record's ``correction_read``), in the one thread of ``memory_learn.start``; a turn whose Bridge
-restarts meanwhile is not read again. Words added to a running turn are not read. The log lines never hold his words."""
+Read once a turn (the job record's ``correction_read``), one at a time on a line of its own (``_line``); a turn whose
+Bridge restarts meanwhile is not read again. Words added to a running turn are not read. The log lines never hold his words."""
 from __future__ import annotations
 
 import json
@@ -24,15 +24,16 @@ from covey.app.butler.track_judge import Failed
 from covey.app.memory import memory_collect, memory_learn, memory_turn
 from covey.app.project import project_lead
 from covey.app.project.project_sorter import first_paragraph
-from covey.core import criteria, memory, projects, rework
+from covey.core import butler_opened, criteria, memory, projects, rework
 from covey.core import project_checklist as checklist
 from covey.core.jobs import find_job_record, upsert_job_record
-from covey.core.state import Unreadable
 from covey.core.text import cut
 from covey.core.topics import topic_label
 
 READ = "correction_read"
 PER_TURN = 2
+SECONDS = 60  # The model's time a turn, on a line of its own: what the memory learns does not wait for it.
+_line = memory_learn.Line("correction")
 SAID, QUOTED, REPLY = 1500, 300, 300
 ENTRIES = 30  # The latest entries of the log, so one place keeps one name.
 ATTACHED = "收到的附件"  # What the Bridge starts the list of a message's files with, after the owner's words.
@@ -69,7 +70,7 @@ def after_turn(gateway, app, job, ctx) -> None:
         if assist.route(topics, assist.CORRECTION, state=ctx.state_dir).first is None:  # 不用模型, or none to ask now.
             runtime.log(f"correction not read reason=no-model job=#{record.get('job_id')}")
             return
-        started = memory_learn.start(lambda: read(runtime, ctx.state_dir, record, place, topics))
+        started = _line.start(lambda: read(runtime, ctx.state_dir, record, place, topics))
         mark(ctx.state_dir, record, "asked" if started else "busy")
         if not started:
             runtime.log(f"correction not read reason=busy job=#{record.get('job_id')}")
@@ -124,7 +125,7 @@ def read(runtime, state_dir, record, place, topics) -> list:
     try:
         rows = checklist.rework_log(state_dir, place.id, 0)
         raw = assist.ask(assist.CORRECTION, SYSTEM, json.dumps(payload(record, rows), ensure_ascii=False), topics=topics,
-                         limit=memory_learn.SECONDS, cwd=Path(state_dir) / "memory-learn", state=state_dir)
+                         limit=SECONDS, cwd=Path(state_dir) / "memory-learn", state=state_dir)
         noted = note(state_dir, record, place, rows, parse(track_judge.answer_text(raw), split(record)[0]))
         mark(state_dir, record, "done", count=len(noted))
     except Failed as exc:
@@ -155,21 +156,38 @@ def note(state_dir, record, place, rows, found) -> list:
     return noted
 
 
+def handed_out(state_dir, project_id, row, rows) -> dict:
+    """{topic: what says its work} of the topics the lead gave work to in the turn of ``row``: those it returned work to
+    (the lines ``rows``, by their entry) and those it opened or forked (their title and the beginning of what it asked)."""
+    found = {each.topic: each.entry for each in rows if each.job == row.job and rework.is_return(each)}
+    for _, record in butler_opened.by_job(state_dir, row.job):
+        topic = str(butler_opened.topic_of(record) or "")
+        if not topic or butler_opened.kind_of(record) == butler_opened.SEND or not butler_opened.answered(record):
+            continue
+        home = projects.managed_place(state_dir, topic)
+        if home is not None and home.id == project_id:
+            found[topic] = f"{record.get('title') or ''} {record.get('prompt_head') or ''}"
+    return found
+
+
 def guard(state_dir, place, row, rows) -> None:
-    """The topics this turn returned the work to (a member's own turn: itself) get GUARD_LINE; the lead reads which."""
-    sent = [each for each in rows if each.job == row.job and rework.is_return(each)]
-    at_entry = [each for each in sent if rework.same_entry(each.entry, row.entry)]
-    into = {each.topic for each in at_entry or (sent if len({each.topic for each in sent}) == 1 else ())}
-    if place.role != projects.LEAD:
+    """GUARD_LINE for the topics that this turn's work on ``row``'s entry went to (a member's own turn: itself): the ones
+    whose work names it, else the only one there is. The lead reads which, or that it is to write it itself."""
+    if place.role == projects.LEAD:
+        out = handed_out(state_dir, place.id, row, rows)
+        into = {topic for topic, work in out.items() if rework.same_entry(work, row.entry)} or set(out if len(out) == 1 else ())
+    else:
         into = {row.topic}
     labels = []
     for topic in sorted(into):
         try:
-            if criteria.write(state_dir, topic, criteria.guarded):
+            if criteria.ask_guard(state_dir, topic):
                 labels.append(topic_label(Path(state_dir), topic) or topic[:8])
-        except Unreadable:
-            continue  # Its topic.json cannot be read now: the receipt tells the lead to write it.
-    said = f"用户说“{row.entry}”的问题以前修过或说过，又出现了（{row.reason}）。"
-    said += (f"{'、'.join(labels)} 的完成标准已加“防错”一条，等它交代新加的测试名、检查脚本或不做的理由。" if labels
-             else f"派人修时 entry 写“{row.entry}”，完成标准里要写新加的测试名、检查脚本或不做的理由。")
+        except OSError:
+            continue  # Its topic.json cannot be read or written now: the receipt tells the lead to write it.
+    said = (f"用户说“{row.entry}”的问题以前修过或说过，又出现了（{row.reason}）。" if row.again else
+            f"用户指出“{row.entry}”有问题，同一原因（{row.reason}）在这里以前记过。")
+    said += (f"{'、'.join(labels)} 的完成标准已加“防错”一条，要交代新加的测试、检查脚本或不做的理由；"
+             "已经开跑的那一轮看不到，验收时你来核对。" if labels
+             else f"新开话题修时 criteria 里加这一条，退回旧话题时 entry 写“{row.entry}”：{rework.GUARD_LINE}")
     project_lead.add_passive_receipt(state_dir, place.id, RECEIPT, said, thread=row.topic, job=row.job)

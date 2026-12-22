@@ -74,7 +74,8 @@ FEATURES = {
     TIDY: Feature("整理专项", batch=True),
     BACKFILL: Feature("补话题要点", row=TIDY),  # Only inside a 整理 run (app/project/tidy_run.py), before it judges.
     LEARN: Feature("自动记记忆"),
-    CORRECTION: Feature("认出用户纠正", row=LEARN),  # app/project/corrections.py: the owner's words of a project's turn.
+    # The owner's words of a project's turn (app/project/corrections.py): a short list to match them with, no deep thought.
+    CORRECTION: Feature("认出用户纠正", row=LEARN, max_effort="low"),
     IMPORT: Feature("首次导入"),  # 全部导入 on the 首次导入 card (app/panels/first_import.py), the owner's click.
     # Plain-language editing sits on the reply delivery path and does not benefit from heavy reasoning (xhigh thinking
     # alone times out before emitting text), so cap heavy budgets to low while staying on the owner's Harness and model.

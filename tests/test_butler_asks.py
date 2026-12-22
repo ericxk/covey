@@ -20,6 +20,7 @@ from test_butler import BUTLER as MAIN_BUTLER, CHAT as MAIN_CHAT, ButlerUnifiedC
 from covey.app.butler import butler_asks as asks, config_basis
 from covey.app import prompts
 from covey.app.memory import memory_proof, memory_turn
+from covey.app.project import corrections
 from covey.app.turns import detached
 from covey.app.app import BridgeApp
 from covey.core import butler, collab, collab_records, deliveries, projects, schedules, turn_source
@@ -550,6 +551,11 @@ class TaskRunnerTest(ButlerUnifiedCase):
         self.assertEqual((record["state"], record["butler_job"]), ("sent", "om_handed"))
         detached.after_job(self.app, self.app.apps["claude"], self.job, self.ctx)  # Read twice: handed on once.
         self.assertEqual((self.app.messenger.send_text.call_count, len(self.butler_jobs())), (1, 1))
+
+    def test_its_bridge_reads_the_ended_turn_for_what_the_owner_says_is_wrong(self):
+        with mock.patch.object(corrections, "after_turn") as read:
+            detached.after_job(self.app, self.app.apps["claude"], self.job, self.ctx)
+        read.assert_called_once_with(mock.ANY, self.app.apps["claude"], self.job, self.ctx)
 
     def test_a_turn_run_in_the_bridge_itself_is_handed_on_at_its_end_as_before(self):
         self.run_turn(None)  # No task runners (a test app): process_reply_job ends the turn here.

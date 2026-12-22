@@ -40,7 +40,7 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import state_adapter
+from covey.core import rework, state_adapter
 from covey.core.locks import shared_file_lock
 from covey.core.quiet_hours import ZONE
 from covey.core.state import read_json, update_json
@@ -581,6 +581,8 @@ def _repeats(value) -> Repeats | None:
     top = tuple((_text(item.get("reason"), f"repeats.rework.top[{i}].reason", 20),
                  _nonneg(item.get("times"), f"repeats.rework.top[{i}].times"))
                 for i, item in enumerate(_records(work, "top", "repeats.rework.top", MAX_REASONS)))
+    if not all(reason in rework.REASONS for reason, _ in top):  # The card goes to a group: no words but the list's.
+        raise Unusable("repeats.rework.top 的 reason 只能是返工记录定好的那几类")
     flaky = []
     for i, item in enumerate(_items(value, "flaky", "重跑才过的测试模块 [{module, times, topics}]")):
         topics = _strings(item, "topics", f"repeats.flaky[{i}].topics", 12)

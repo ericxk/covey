@@ -765,7 +765,7 @@ def checked(state, record, cp=None) -> dict:
     if not cp:
         return {}
     out = {}
-    items, marked = criteria.read(state, str(record.get("topic_id") or "")), criteria.marks(cp)
+    items, marked = criteria.read(state, str(record.get("topic_id") or ""), record.get("created_at")), criteria.marks(cp)
     if items:
         unmet = {item: state_ for state_, item in criteria.unmet(items, cp)}
         evidence = {item: said for item, _, said in marked if said}
