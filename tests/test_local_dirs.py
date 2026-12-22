@@ -124,9 +124,11 @@ class LocalDirsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp).resolve() / f"{name}.py"
             path.write_text(MODULE.format(first=first))
+            (path.parent / "test_made_up_between.py").write_text("from support import REPO\n")
             spec = importlib.util.spec_from_file_location(name, path)
             module = importlib.util.module_from_spec(spec)
-            with mock.patch.dict(sys.modules, {name: module}), mock.patch.object(local_dirs, "TESTS", path.parent):
+            with mock.patch.dict(sys.modules, {name: module}), mock.patch.object(local_dirs, "TESTS", path.parent), \
+                    mock.patch.object(sys, "path", [str(path.parent), *sys.path]):
                 spec.loader.exec_module(module)
                 result = unittest.TestResult()
                 unittest.defaultTestLoader.loadTestsFromModule(module).run(result)
@@ -134,11 +136,12 @@ class LocalDirsTest(unittest.TestCase):
         return {test._testMethodName: text for test, text in result.failures}
 
     def test_a_module_that_writes_without_importing_support_is_named(self):
-        failed = self.failures("test_made_up_alone", "import json as supported")
+        failed = self.failures("test_made_up_alone", "def later():\n    import support")
         self.assertEqual(sorted(failed), ["test_writes_a_cache", "test_writes_logs"])
         for text in failed.values():
             self.assertIn("test_made_up_alone makes Covey write logs or caches and does not import support", text)
-        for number, first in enumerate(("from support import REPO", "import support", "from support.world import wait_for")):
+        for number, first in enumerate(("from support import REPO", "import support", "from support.world import wait_for",
+                                          "from test_made_up_between import REPO")):
             self.assertEqual(self.failures(f"test_made_up_{number}", first), {}, first)
 
     def test_one_after_the_last_test_ends_the_process_with_an_error(self):

@@ -125,9 +125,20 @@ def check() -> None:
 
 @functools.lru_cache(maxsize=None)
 def _alone(module) -> bool:
-    """Whether ``module`` is a test module of the core that does not import this package."""
+    """Whether ``module`` is a test module of the core that imports this package neither itself nor through another one."""
     path = Path(getattr(sys.modules.get(module), "__file__", None) or "/").resolve()
-    return path.parent == TESTS and not re.search(r"^\s*(?:from|import) support\b", path.read_text(encoding="utf-8"), re.MULTILINE)
+    if path.parent != TESTS:
+        return False
+    seen, names = set(), [path.stem]
+    while names:
+        name = names.pop()
+        if name not in seen:
+            seen.add(name)
+            text = (TESTS / f"{name}.py").read_text(encoding="utf-8")
+            if re.search(r"^(?:from|import) support\b", text, re.MULTILINE):
+                return False
+            names += re.findall(r"^(?:from|import) (test_\w+)", text, re.MULTILINE)
+    return True
 
 
 def _folders() -> set[Path]:
