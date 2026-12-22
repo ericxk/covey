@@ -184,7 +184,7 @@
   .cv.m .mq-plink{display:inline-flex;align-items:center;gap:var(--sp-1);min-height:var(--hit);margin-left:auto;padding:0 var(--sp-2);
     font-size:var(--fs-sub);color:var(--ui-brand-ink);text-decoration:none}
   .cv.m .mq-pnote{margin:0;padding:var(--sp-1) var(--sp-4) var(--sp-2);background:var(--ui-inset);font-size:var(--fs-note);line-height:var(--lh-note);color:var(--ui-ink-3)}
-  .cv.m .mq-pwhy{margin:0;padding:var(--sp-1) var(--sp-4) var(--sp-2);background:var(--ui-inset);font-size:var(--fs-note);line-height:var(--lh-note);color:var(--ui-err-ink)}
+  .cv.m .mq-pwhy{display:flex;flex-direction:column;gap:2px;margin:0;padding:var(--sp-1) var(--sp-4) var(--sp-2);background:var(--ui-inset);font-size:var(--fs-note);line-height:var(--lh-note);color:var(--ui-err-ink)}
   .cv.m .mq-pwarn{margin:var(--sp-1) 0 0;color:var(--t2);overflow-wrap:anywhere}
   .cv.m .mq-modebar{flex-direction:column;align-items:stretch;gap:var(--sp-2);padding:var(--sp-3) var(--sp-4)}
   .cv.m .mq-mode-top{display:flex;align-items:flex-start;gap:var(--sp-2)}
@@ -225,6 +225,9 @@
   .cv.m .mq-m.none .n,.cv.m .mq-m.off .n,.cv.m .mq-m.stale .n{font-weight:var(--fw-normal);color:var(--ui-ink-3)}
   .cv.m .mq-m :is(.n,.t){font-family:var(--mono)}
   .cv.m .mq-m .t{color:var(--ui-ink-3)}
+  /* 手机端带「受限」或「剩余倒计时」的长时刻：挪到满宽次行右对齐，进度条不再被挤成 0px，也避免末尾孤字折行 */
+  .cv.m .mq-m.has-sub{grid-template-columns:44px minmax(0,1fr) 44px;row-gap:2px}
+  .cv.m .mq-m.has-sub .t{grid-column:1 / -1;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:0 var(--sp-2)}
   /* 手机操作菜单抽屉（每项真高 >= 44px）与切号确认抽屉 */
   .cv.m .mq-sheet-menu-body{display:flex;flex-direction:column;gap:2px;padding:var(--sp-2) var(--sp-4) var(--sp-4)}
   .cv.m .mq-sheet-item{display:flex;align-items:center;gap:var(--sp-2);width:100%;min-height:var(--hit);padding:var(--sp-2) var(--sp-3);

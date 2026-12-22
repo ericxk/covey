@@ -976,3 +976,16 @@ test('切号回归：浮层重渲染防重置、耗尽/冷却不可切、无损�
   assert.match(controls, /data-testid="quota-switch-scope"/u);
   assert.match(controls, /确认交接强切（\$\{aff\.count\} 个活跃话题）/u);
 });
+
+test('账号额度页排版防错：红字告警按段纵向排布防行尾悬空分隔点，手机端长恢复时刻挪到满宽次行防压扁进度条与孤字折行', () => {
+  const panel = read('Quota.tsx');
+  assert.match(panel, /alert\.split\(' · '\)\.map/u, 'mq-why 与 mq-pwhy 须按分隔段拆分渲染，避免行尾悬空 ·');
+  assert.match(panel, /const hasExtra: boolean = Boolean\(c\.off \|\| \(c\.kind === 'out' && c\.left\)\);/u, '手机端带受限或倒计时的额度行须标记 has-sub');
+  assert.match(panel, /hasExtra \? 'has-sub' : ''/u);
+  assert.doesNotMatch(panel, /<span className="mq-left"> · \{c\.left\}<\/span>/u, '手机端恢复时刻与倒计时改弹性间距，不再拼裸中点');
+  assert.match(read('quota.css'), /small\.mq-why\{display:flex;flex-direction:column;gap:2px;/u);
+  const phoneCss = read('m/board-settings.css');
+  assert.match(phoneCss, /\.cv\.m \.mq-pwhy\{display:flex;flex-direction:column;gap:2px;/u);
+  assert.match(phoneCss, /\.cv\.m \.mq-m\.has-sub\{grid-template-columns:44px minmax\(0,1fr\) 44px;row-gap:2px\}/u);
+  assert.match(phoneCss, /\.cv\.m \.mq-m\.has-sub \.t\{grid-column:1 \/ -1;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:0 var\(--sp-2\)\}/u);
+});

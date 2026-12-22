@@ -93,8 +93,8 @@
 .cv .mq-name .reddot,.cv .mq-gdot{width:8px;height:8px;border-radius:50%;background:var(--ui-err);flex:none}
 .cv .mq-gdot{margin-left:6px}
 .cv .mq-grp small.mq-hint{flex-basis:100%;margin-left:20px;color:var(--ui-ink-3);font-size:11px;white-space:normal}
-/* 组名下一行：来源读不到时的原因（读数停在几点 · 为什么），占满一行，红字 */
-.cv .mq-grp small.mq-why{flex-basis:100%;margin-left:20px;color:var(--ui-err-ink);white-space:normal}
+/* 组名下一行：来源读不到时的原因（读数停在几点 / 为什么），按段纵向排布，避免折行时行尾悬空分隔点 */
+.cv .mq-grp small.mq-why{display:flex;flex-direction:column;gap:2px;flex-basis:100%;margin-left:20px;color:var(--ui-err-ink);white-space:normal}
 /* 来源自己附带的提醒（令牌快到期、去控制台看、来源暂时降级），占满一行，次字；长串在任意处折行，不撑宽表格 */
 .cv .mq-grp small.mq-warn{flex-basis:100%;margin-left:20px;color:var(--ui-ink-2);font-size:12px;white-space:normal;overflow-wrap:anywhere}
 /* 第 3 列是时刻：最长的“12月31日 15:02 恢复”一行放得下；表窄到放不下时（下面的 @container 720px）时刻换到条下面一行 */

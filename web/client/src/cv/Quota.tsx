@@ -449,12 +449,14 @@ const AccountRow: React.FC<{
 /* ---------- 手机 ---------- */
 const Meter: React.FC<{ c: Cell; kind: QuotaCol }> = ({ c, kind }) => {
   const numText: string = c.kind === 'none' ? '—' : c.cool ? '冷却' : c.kind === 'out' ? '用完' : `${c.pct}%`;
+  const hasExtra: boolean = Boolean(c.off || (c.kind === 'out' && c.left));
   const cls: string = [
     'mq-m',
     c.cool ? 'cool' : c.kind === 'out' ? 'out' : c.tight ? 'tight' : '',
     c.stale ? 'stale' : '',
     c.off ? 'off' : '',
     c.kind === 'none' ? 'none' : '',
+    hasExtra ? 'has-sub' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -464,9 +466,9 @@ const Meter: React.FC<{ c: Cell; kind: QuotaCol }> = ({ c, kind }) => {
       <span className="b">{c.kind === 'none' ? <span className="qb" /> : <Bar c={c} />}</span>
       <span className="n">{numText}</span>
       <span className="t">
-        {c.off ? '受限 · ' : ''}
-        {c.at}
-        {c.kind === 'out' && c.left ? <span className="mq-left"> · {c.left}</span> : null}
+        {c.off ? <span className="mq-t-seg">受限</span> : null}
+        {c.at ? <span className="mq-t-seg">{c.at}</span> : null}
+        {c.kind === 'out' && c.left ? <span className="mq-left">{c.left}</span> : null}
       </span>
     </div>
   );
@@ -630,7 +632,11 @@ const PhoneSource: React.FC<{
         {s.link ? <a className="mq-plink" href={s.link} target="_blank" rel="noopener noreferrer">运维台<ExternalLink size={12} aria-hidden="true" /></a> : null}
       </div>
       {note || hints.note ? <p className="mq-pnote" title={usableTitle(s) || undefined}>{[note, alert ? '' : hints.note].filter(Boolean).join(' · ')}</p> : null}
-      {alert ? <p className="mq-pwhy" role="status">{alert}</p> : null}
+      {alert ? (
+        <p className="mq-pwhy" role="status">
+          {alert.split(' · ').map((part: string, i: number) => <span key={i}>{part}</span>)}
+        </p>
+      ) : null}
       {notice ? <p className="mq-pnote mq-pwarn" data-testid="quota-notice">{notice}</p> : null}
       {ctrl.modeBar ? (
         <ModeBar desktop={false} source={s} bar={ctrl.modeBar} busy={actCtx.anyBusy} onBackAuto={onBackAuto} />
@@ -697,7 +703,11 @@ const SourceBlock: React.FC<{
             </a>
           ) : null}
           {!alert && hints.note ? <small className="mq-hint" title={hints.noteTitle || undefined}>{hints.note}</small> : null}
-          {alert ? <small className="mq-why" role="status">{alert}</small> : null}
+          {alert ? (
+            <small className="mq-why" role="status">
+              {alert.split(' · ').map((part: string, i: number) => <span key={i}>{part}</span>)}
+            </small>
+          ) : null}
           {notice ? <small className="mq-warn" data-testid="quota-notice">{notice}</small> : null}
         </div>
         {cols.map((k: QuotaCol) => (sums ? <CellView key={k} c={avgCell(s, k, now)} lab={LAB[k]} /> : <span key={k} />))}
