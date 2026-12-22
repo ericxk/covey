@@ -267,10 +267,10 @@
   .cv .st-ov-val{font-size:var(--fs-sm);font-weight:var(--fw-medium);color:var(--ui-ink);overflow-wrap:anywhere}
   .cv .st-ov-arrow{font-weight:var(--fw-semibold);color:var(--ui-warn-ink)}
   .cv .st-ov-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px var(--sp-2);font-size:var(--fs-xs);line-height:1.45;color:var(--ui-ink-3)}
-  .cv .st-ov-code{padding:1px 5px;border-radius:4px;background:var(--ui-surface);color:var(--ui-ink-2);font:11px/1.4 var(--mono);overflow-wrap:anywhere}
+  .cv .st-ov-code{padding:1px 6px;border-radius:4px;background:var(--ui-surface);color:var(--ui-ink-2);font:11px/1.4 var(--mono);overflow-wrap:anywhere}
   .cv .st-ov-guide{margin-top:var(--sp-3);padding-top:var(--sp-2);border-top:1px solid var(--ui-line)}
   .cv .st-ov-gh{font-size:var(--fs-xs);font-weight:var(--fw-semibold);color:var(--ui-ink-2);margin-bottom:4px}
-  .cv .st-ov-steps{list-style:decimal;margin:0;padding-left:18px;font-size:var(--fs-xs);line-height:1.6;color:var(--ui-ink-2);overflow-wrap:anywhere}
+  .cv .st-ov-steps{list-style:decimal;margin:0;padding-left:20px;font-size:var(--fs-xs);line-height:1.6;color:var(--ui-ink-2);overflow-wrap:anywhere}
   .cv .st-ov-steps li+li{margin-top:4px}
   .cv .st-addc{padding:var(--sp-3) 0}
   .cv .st-addc .st-addr{display:flex;align-items:center;gap:8px;padding:0;border-top:0}
