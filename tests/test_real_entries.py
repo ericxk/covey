@@ -51,6 +51,11 @@ class PageEntryTest(unittest.TestCase):
         said = bridge.click(*args, **payload)
         self.assertEqual(said["state"], "done", said)
 
+    @staticmethod
+    def ask(question):
+        """The command with which a turn asks the owner ``question``."""
+        return ["covey", "checkpoint", "ask", json.dumps({"questions": [question]}, ensure_ascii=False)]
+
     def launched(self, bridge, text, ends="done", **payload):
         """A new topic whose first turn is ``text``, once that turn is ``ends``; its key."""
         self.done(bridge, "launch", model="claude:model-a", effort="high", text=text, **payload)
@@ -101,14 +106,13 @@ class PageEntryTest(unittest.TestCase):
     def test_a_recap_feishu_refused_goes_out_at_the_next_look(self):
         """The recap of what was answered while the owner was away, refused by Feishu once. The next try, 30 s later, was
         taken for a repeat of the first and dropped, and the recap was written down as sent (2026-12-13).
-        Replaced: lark-cli, claude, the site."""
+        Replaced: lark-cli, claude, the site, this process's ``time.time`` (``clock_ahead``) while the owner is away."""
         name = {"id": "name", "header": "文件名", "question": "导出的文件叫什么名字？", "kind": "other", "night_auto": True,
                 "options": [{"label": "report（推荐）", "description": "不选它会和旧文件对不上名字"},
                             {"label": "export", "description": "和旧文件不同名"}]}
         bridge = self.bridge("claude:model-a", rules=(
             {"match": "report（推荐）", **FINE},  # The turn that has the answer: the request is in its prompt too.
-            {"match": "导出一份", "text": "做到这里，等你定",
-             "checkpoint": {"phase": "等文件名", "requires_user": True, "questions": [name]}}, FINE))
+            {"match": "导出一份", "text": "做到这里，等你定", "run": [self.ask(name)]}, FINE))
         self.done(bridge, "settings", what="row", kind="bridge_main_quiet_hours", option="off")  # At night the recap waits for morning.
         self.done(bridge, "settings", what="autonomy", op="scope", default_mode="all_except")
         self.done(bridge, "settings", what="autonomy", op="temp_start", span=60, level="standard", wait_minutes=5)
@@ -136,11 +140,12 @@ class PageEntryTest(unittest.TestCase):
         bridge = self.bridge("claude:model-a", rules=(
             {"match": "两半都做", "text": "两半都做完了",
              "run": [["covey", "checkpoint", "set", '{"questions": [], "requires_user": false}']]},
-            {"match": "分两半做", "text": "做到这里，等你定", "run": [["covey", "checkpoint", "ask", json.dumps({"questions": [{
+            {"match": "分两半做", "text": "做到这里，等你定", "run": [self.ask({
                 "id": "route", "header": "先后", "question": "先做哪一半？", "kind": "decision",
                 "options": [{"label": "前一半（推荐）", "description": "不选它要多等一天"},
-                            {"label": "后一半", "description": "晚一天看到结果"}]}]}, ensure_ascii=False)]]}, FINE))
+                            {"label": "后一半", "description": "晚一天看到结果"}]})]}, FINE))
         topic = self.launched(bridge, "分两半做", ends="waiting_user")
+        bridge.settled(topic)
         self.assertEqual(len(bridge.questions(topic_id=topic, status="pending")), 1)
 
         self.done(bridge, "say", topic, text="两半都做，不用问")
@@ -156,14 +161,13 @@ class PageEntryTest(unittest.TestCase):
         bridge = self.bridge("claude:model-a")
         origin = self.launched(bridge, "写一份方案")
         branch = self.launched(bridge, "换个写法试试", from_topic=origin)
+        bridge.settled(branch)
         self.done(bridge, "branch_merge", branch, text="结论：换个写法更短", mode="next_turn")
 
         self.done(bridge, "branch_discard", branch, reason="并回去了")
 
-        def gone():
-            return [row["key"] for push in list(bridge.site.upserts) for row in push.get("deleted") or ()]
-        bridge.wait(lambda: branch in gone(), "the page to be told that the branch is gone")
-        self.assertNotIn(origin, gone())
+        bridge.wait(lambda: branch in bridge.site.deleted(), "the page to be told that the branch is gone")
+        self.assertNotIn(origin, bridge.site.deleted())
         self.done(bridge, "say", origin, text="接着写")
         self.assertIn("换个写法更短", bridge.wait(lambda: bridge.turns("接着写"), "the topic's next turn")[0]["prompt"])
 
@@ -172,7 +176,7 @@ class QuietTurnTest(unittest.TestCase):
     """A message in a group that the model chose not to answer: ``no_reply`` on its checkpoint and no text. Every model tool
     ends such a turn as a failure without output, and the group was told that the turn had failed (2026-12-19, and again
     after a repair of the same day). One test for each, as each has its own way of saying that there is no text.
-    Replaced: lark-cli and that model tool."""
+    Replaced: lark-cli, that model tool, the site (the page's, and the gateway that dsh reads its model from)."""
 
     def quiet(self, harness, *models):
         bridge = RealBridge(self, harnesses=(harness,))

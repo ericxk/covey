@@ -193,6 +193,13 @@ def add_listener(callback) -> None:
             _listeners.append(callback)
 
 
+def remove_listener(callback) -> None:
+    """``callback`` (``add_listener``) is told no more."""
+    with _listeners_lock:
+        if callback in _listeners:
+            _listeners.remove(callback)
+
+
 def _tell(data) -> None:
     """Each listener told of ``data``; one that raises is logged and the others still told."""
     with _listeners_lock:

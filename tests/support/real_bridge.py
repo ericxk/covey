@@ -12,15 +12,19 @@ What is replaced is outside the repository, and only that:
 - the web page's site: an HTTP server on the loopback address that hands out the operations a test puts there and keeps
   what is sent to it.
 
-Everything Covey writes is in a temporary directory: its state, its data root, its home, HOME. The settings are the ones of a
-deployment that set none (the tests' own ``UNSET_OFF`` is taken back). Task runners are the real ones, started from this
-process's local copy of the checkout (support/checkout.py).
+Everything Covey writes is in a temporary directory: its state, its data root, its home, and HOME, which is on a disk of the
+machine's own wherever the others are (``local_tempdir``: Covey would keep its caches in the real one). The settings are the
+ones of a deployment that set none (tests/support/__init__.py drops the shell's, the tests' own ``UNSET_OFF`` is taken back).
+Task runners are the real ones, started from this process's local copy of the checkout (support/checkout.py).
+
+What it started ends with the test, however far its start got, in the order of app/unified.py main's ``stop``.
 """
 from __future__ import annotations
 
 import contextlib
 import json
 import os
+import shlex
 import signal
 import sys
 import tempfile
@@ -30,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from support import FIXTURES, UNSET_OFF, exec_tempdir
+from support import FIXTURES, UNSET_OFF, local_tempdir
 from support.checkout import local_checkout
 from support.processes import child_pids
 
@@ -40,14 +44,14 @@ SITE_KEY = "fake-site-key"
 GATEWAY_MODEL = {"id": "gateway-a", "protocol": "anthropic-messages", "supported_reasoning_levels": ["high"],
                  "default_reasoning_level": "high"}
 # A turn starts a few dozen processes, and one open of a file on a network disk may stand still for a minute (support/checkout.py).
-WAIT = 240.0  # Nothing here waits this long when it works.
+WAIT = 240.0  # Nothing here waits this long when it works. scripted_cli.py's ``hang`` is longer.
 # What a shell's own accounts, gateways and proxies would change in the CLIs' runs or in the calls to the loopback site.
 FOREIGN = ("ANTHROPIC_", "CLAUDE", "CODEX_", "DSH_", "AGY_", "ACME_", "GEMINI_", "OPENAI_", "LARKSUITE_", "XDG_", "TMUX")
 
 
 class Site:
-    """The page's /openapi/sync as Covey calls it: ``click`` puts an operation in its inbox, ``acks`` are the outcomes it was
-    told, ``upserts`` every push. The same server lists the one model of the gateway dsh runs on."""
+    """The page's /openapi/sync as Covey calls it: ``put`` an operation in its inbox, ``acks`` are the outcomes it was told,
+    ``deleted`` what the pushes took off the page. The same server lists the one model of the gateway dsh runs on."""
 
     def __init__(self):
         self.outbox, self.acks, self.upserts, self.lock = [], {}, [], threading.Lock()
@@ -92,6 +96,15 @@ class Site:
                 self.upserts.append(json.loads(body))
             return {"ok": True}
 
+    def put(self, **operation):
+        with self.lock:
+            self.outbox.append({"seq": len(self.outbox) + 1, "created_at": time.time(), **operation})
+
+    def deleted(self):
+        """The keys of what the page was told is gone."""
+        with self.lock:
+            return [row["key"] for push in self.upserts for row in push.get("deleted") or ()]
+
     def close(self):
         self.server.shutdown()
         self.server.server_close()
@@ -104,13 +117,15 @@ class RealBridge:
 
     def __init__(self, case, harnesses=("claude",), runners=True):
         from covey.app.unified import UnifiedBridgeApp
+        from covey.core import local_paths
 
-        self.case, self.logs, self.clicks, self.children = case, [], 0, child_pids()
-        folder, programs = tempfile.TemporaryDirectory(), exec_tempdir()
+        self.case, self.logs, self.clicks, self.children, self.scheduler = case, [], 0, child_pids(), None
+        folder, local = tempfile.TemporaryDirectory(), local_tempdir()
         case.addCleanup(folder.cleanup)
-        case.addCleanup(programs.cleanup)
-        self.root, self.bin = Path(folder.name).resolve(), Path(programs.name).resolve()
-        self.world, self.state, self.home = self.root / "world", self.root / "data" / "state", self.root / "home"
+        case.addCleanup(local.cleanup)
+        self.root, self.local = Path(folder.name).resolve(), Path(local.name).resolve()
+        self.world, self.state = self.root / "world", self.root / "data" / "state"
+        self.home, self.bin = self.local / "home", self.local / "bin"
         for path in (self.world, self.state, self.home, self.root / "work", self.bin / "covey"):
             path.mkdir(parents=True, mode=0o700)
         (self.root / "data" / "bin").symlink_to(self.bin / "covey")  # The ``covey`` command is executed too.
@@ -120,6 +135,7 @@ class RealBridge:
         environment = mock.patch.dict(os.environ, self._environment(), clear=True)
         environment.start()
         case.addCleanup(environment.stop)
+        case.assertEqual(local_paths.real_home(), self.home, "Covey would write in the account's own home")
         self.rules({"text": "好的"})
         release = local_checkout()
         argv = self._settings(harnesses)
@@ -129,7 +145,6 @@ class RealBridge:
         if runners:
             self.runtime.cli_argv = argv
         self.ctx = self.app.build_context(self.app.build_parser().parse_args(argv))
-        case.addCleanup(self._stop)
         self._start(release)
 
     # -- what it is set up with
@@ -139,7 +154,7 @@ class RealBridge:
             here = self.world / script  # Each call opens it again: not in the checkout, as local_checkout's are not.
             here.write_text((FIXTURES / "harness" / script).read_text(encoding="utf-8"), encoding="utf-8")
             path = self.bin / name
-            words = " ".join(f"'{word}'" for word in (sys.executable, "-S", "-E", here, *args))
+            words = shlex.join(map(str, (sys.executable, "-S", "-E", here, *args)))
             path.write_text(f'#!/bin/sh\nexec {words} "$@"\n')
             path.chmod(0o755)
 
@@ -179,13 +194,17 @@ class RealBridge:
         from covey.core.locks import configure_card_locks
         from covey.feishu.transport import configure_receipts
 
+        # Before anything is started, the last first: each is done whatever became of the start and of the others, and what
+        # the threads use (the locks, the receipts, HOME, the state) goes after they have ended.
+        self.case.addCleanup(self._forget)
         self.case.addCleanup(configure_card_locks, configure_card_locks(self.ctx.state_dir))
         self.case.addCleanup(configure_receipts, configure_receipts(self.ctx.state_dir))
+        for step in (self._end_processes, live.stop_hub, self._join, self.app.stop_children, self.runtime.jobs.cancel_all,
+                     self._finish_clicks, self.runtime.shutdown.set):
+            self.case.addCleanup(step)
         home.ensure_shim(tool_bin=release / "bin")
         migrate(self.ctx.state_dir, log=self.runtime.log, workdir=self.ctx.default_workdir)
-        hub = live.start_hub(self.ctx.state_dir, self.runtime.log)
-        if hub is not None:
-            self.case.addCleanup(live.stop_hub)
+        live.start_hub(self.ctx.state_dir, self.runtime.log)
         self.app.init_target(self.ctx)
         self.app._register_feishu_channel(self.ctx)
         self.app.harnesses[self.app.topics.default].ensure_started(self.ctx)
@@ -193,29 +212,62 @@ class RealBridge:
         self.scheduler = threading.Thread(target=self.app.reply_worker_loop, args=(self.ctx,), daemon=True)
         self.scheduler.start()
 
-    def _stop(self):
-        self.runtime.shutdown.set()
-        self.app.stop_children()
-        self.scheduler.join(15)
-        for kind in (signal.SIGTERM, signal.SIGKILL):  # The task runners, each the leader of its session; it ends its CLI.
-            for pid in child_pids() - self.children:
+    def _finish_clicks(self):
+        """What was accepted before the stop: the clicks' follow-ups, the page's operations, the group messages looked at."""
+        if self.app.card_lanes is not None:
+            self.app.card_lanes.drain(queues=self.runtime.card_queues)
+        end = time.monotonic() + 10
+        while self.app.web_sync.op_lanes.active and time.monotonic() < end:
+            time.sleep(0.02)
+        self.app.group_gate.close()
+        self.app.group_gate.drain(timeout=2.0)
+
+    def _join(self):
+        if self.scheduler is not None:
+            self.scheduler.join(15)
+
+    def _end_processes(self):
+        """The task runners, each the leader of a group with its CLI in it, and the CLIs the Bridge started itself, in the test's
+        own group: each by its pid, and one that is a leader with its group."""
+        for kind in (signal.SIGTERM, signal.SIGKILL):
+            for pid in (left := self._processes()):
                 with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(pid, kind)
+                    (os.killpg if os.getpgid(pid) == pid else os.kill)(pid, kind)
             end = time.monotonic() + 10
-            while child_pids() - self.children and time.monotonic() < end:
-                time.sleep(0.02)
+            while left and (left := self._processes()) and time.monotonic() < end:
+                time.sleep(0.05)
+        self.case.assertEqual(left, set(), "still running after SIGKILL")
+
+    def _processes(self):
+        """Its processes that still run: this process's new children, and those that have its programs on their PATH, whoever
+        their parent is now (a CLI outlives a runner that was killed)."""
+        found = child_pids() - self.children
+        for environ in Path("/proc").glob("[0-9]*/environ"):
+            with contextlib.suppress(OSError):
+                if os.fsencode(self.bin) in environ.read_bytes():
+                    found.add(int(environ.parent.name))
+        return found - {os.getpid()}
+
+    def _forget(self):
+        """What the app put into this process's own lists, which the next test's writes would reach."""
+        from covey.core import desk_state, sidebar_store
+        sidebar_store.remove_listener(self.app.web_sync.sidebar_changed)
+        desk_state.remove_listener(self.app.web_sync.desk_changed)
 
     # -- what comes in
 
     def rules(self, *rules):
         """What the models do from now on (scripted_cli.py); the last rule has no ``match``."""
-        path = self.world / "rules.json"
-        path.with_suffix(".new").write_text(json.dumps(rules, ensure_ascii=False))
-        path.with_suffix(".new").replace(path)  # Whole at every moment: a turn may be reading it.
+        self._write("rules.json", rules)
+
+    def _write(self, name, value):
+        path = self.world / name
+        path.with_suffix(".new").write_text(json.dumps(value, ensure_ascii=False))
+        path.with_suffix(".new").replace(path)  # Whole at every moment: a program may be reading it.
 
     def refuse(self, *match, times=1, **error):
         """Feishu refuses the next ``times`` calls whose arguments hold every one of ``match``, with ``error``."""
-        (self.world / "lark-rules.json").write_text(json.dumps([{"match": match, "times": times, "error": error}]))
+        self._write("lark-rules.json", [{"id": time.time_ns(), "match": match, "times": times, "error": error}])
 
     def say(self, text, message, chat=CHAT, sender=OWNER, **fields):
         """A message from Feishu, as its event consumer hands it on; in a group it @s the bot."""
@@ -235,9 +287,7 @@ class RealBridge:
         """An operation of the web page, from its inbox to its outcome: the acknowledgement the page got."""
         self.clicks += 1
         op = f"op-{self.clicks:04d}"
-        with self.site.lock:
-            self.site.outbox.append({"seq": self.clicks, "op_id": op, "kind": kind, "topic_key": topic, "project_key": project,
-                                     "payload": payload, "created_at": time.time()})
+        self.site.put(op_id=op, kind=kind, topic_key=topic, project_key=project, payload=payload)
         self.app.web_sync.inbox_once()
         return self.wait(lambda: self.site.acks.get(op), f"the page's {kind} to be acknowledged")
 
@@ -284,10 +334,15 @@ class RealBridge:
         return value
 
     def story(self) -> str:
-        """The Bridge's last lines, each task's record, runner log and turn, for a test that failed."""
-        jobs = [f"job {row.get('message_id')}: {row.get('status')} {row.get('status_message')} {row.get('timings')}\n"
-                + "\n".join(log.read_text(encoding="utf-8", errors="replace")[-2000:]
-                            for log in (self.state / "runs" / str(row.get("message_id"))).glob("runner.log"))
-                for row in self.jobs()]
-        turns = [f"turn of {turn['cli']}: …{turn['prompt'][-200:]!r} ran {turn['ran']}" for turn in self.turns()]
-        return "\n".join(map(str, [*self.logs[-40:], *jobs, *turns]))
+        """The Bridge's last lines, each task's record, each runner's log and each turn, for a test that failed."""
+        from covey.app.turns.runner_spawn import runner_log_path
+
+        def end(text, most=2000):
+            return text if len(text) <= most else f"… ({len(text) - most} characters before)\n{text[-most:]}"
+
+        jobs = [f"job {row.get('message_id')}: {row.get('status')} {row.get('status_message')} {row.get('timings')}" for row in self.jobs()]
+        runners = [f"runner {log.parent.name}:\n{end(log.read_text(encoding='utf-8', errors='replace'))}"
+                   for log in (runner_log_path(self.state, directory) for directory in sorted((self.state / "runs").glob("*/")))
+                   if log.is_file()]
+        turns = [f"turn of {turn['cli']}: {end(turn['prompt'], 200)!r} ran {turn['ran']}" for turn in self.turns()]
+        return "\n".join([end("\n".join(map(str, self.logs)), 6000), *jobs, *runners, *turns])

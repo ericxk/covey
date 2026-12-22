@@ -386,9 +386,10 @@ python3 -B scripts/brand_assets.py demo --out /absolute/covey/docs/media --work 
 
 有几个入口出过同一类事：测试一直是绿的，因为它把出错的那个函数换掉了。这些入口登记在 `tests/test_structure.py` 的 `REAL_ENTRIES`，每个指到一条走真实路径的测试（现在都在 `tests/test_real_entries.py`）；还补不了的写在 `REAL_ENTRIES_DUE`，说明在等什么。
 
-- 夹具是 `support/real_bridge.py` 的 `RealBridge`：真的 `UnifiedBridgeApp`、任务进程、网页同步和 `covey` 命令，只换三样仓外的东西：`lark-cli`、五家模型 CLI（`tests/fixtures/harness/` 下的两个脚本程序）和网页站点（本机回环地址上的 HTTP 服务）。状态、数据根和 HOME 都在临时目录。
-- `click(操作, 话题, 专项, **参数)` 是网页点一下，返回网页收到的回执；`say` 是飞书来一条消息；`rules` 定模型每一轮做什么；`refuse` 让飞书拒掉接下来几次调用。要等几分钟的事，给那一轮传 `now`，或用 `clock_ahead` 拨快本进程的时钟。
-- `RealEntryTest` 从登记的测试出发，顺着它用到的测试代码（基类、助手、夹具，连同这些模块导入时做的事）找替身，本仓的东西被换掉就失败；换标准库的（`time.time`、`os.environ`）不算。它只管登记的测试，别的测试照常可以用替身。它看不出手写的假对象被当参数传进去，这一种靠审查。
+- 夹具是 `support/real_bridge.py` 的 `RealBridge`：真的 `UnifiedBridgeApp`、任务进程、网页同步和 `covey` 命令，换掉的是三样仓外的东西：`lark-cli`、五家模型 CLI（`tests/fixtures/harness/` 下的两个脚本程序）和网页站点（本机回环地址上的 HTTP 服务，dsh 用的测试网关也由它答）。测试包 `tests/support/__init__.py` 给所有测试做的几处设置照旧生效：不传头像、多一个测试网关 `acme`、不读本机装的扩展，逐条列在 `RealEntryTest.KEPT`。
+- 状态和数据根在临时目录；HOME 另放在本机磁盘上的临时目录（`support.local_tempdir`），因为 HOME 在 `/dev/shm` 或网络盘上时，Covey 会把缓存和日志写进真实家目录。夹具起的线程和进程随测试结束，启动到一半失败也一样；这些由 `test_real_bridge` 看着。
+- `click(操作, 话题, 专项, **参数)` 是网页点一下，返回网页收到的回执；前三项只能按位置给，写成 `topic=...` 会变成这次操作的参数。`say` 是飞书来一条消息；`rules` 定模型每一轮做什么；`refuse` 让飞书拒掉接下来几次调用。要等几分钟的事，给那一轮传 `now`，或用 `clock_ahead` 拨快本进程的时钟。
+- `RealEntryTest` 从登记的测试出发，顺着它用到的测试代码（基类、助手、夹具，连同这些模块导入时做的事）找替身，本仓的东西被换掉就失败，先存进变量、换个写法或原地改（`apps = bridge.app.apps; apps["claude"] = None`）也一样；换标准库的（`time.time`、`os.environ`）不算，但动 `sys.modules`、`sys.path` 这些决定加载哪份代码的算。可以留的写进 `KEPT`，按次数核对。它只管登记的测试，别的测试照常可以用替身。它看不出来的列在 `support/stand_ins.py` 开头，主要是手写的假对象被当参数传进去，这些靠审查。
 - 又有入口这样出事时：先写测试，用 `python3 -B scripts/test_map.py prove --base <修复前的提交> <测试>` 确认它在修复前会失败、失败的原因就是那个 Bug，再登记进表，并在说明里用一句 `Replaced:` 写清换掉了什么。
 
 ### 任务进程协议与跨版本检查

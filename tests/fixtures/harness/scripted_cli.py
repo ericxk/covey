@@ -5,13 +5,13 @@ It speaks each CLI's wire protocol just far enough for one turn. What a turn doe
 rules; the first whose ``match`` is in the prompt is used, the last one has none:
 
 - ``run``: commands the model runs, one after another, in the turn's own environment (``covey checkpoint ...``);
-- ``checkpoint``: what it writes itself into the checkpoint file its prompt names, without the command;
-- ``hang``: the turn then goes on until it is stopped;
+- ``hang``: the turn then goes on until it is stopped (longer than a test waits for anything, real_bridge.py ``WAIT``);
 - ``text``: its answer; '' ends the turn cleanly with no text at all.
 
 Each turn is one line of ``<world>/turns.jsonl`` once its commands have run: the CLI, its arguments, the prompt and what
 each command answered.
 """
+import fcntl
 import json
 import os
 import subprocess
@@ -39,14 +39,12 @@ def act(prompt):
     for argv in rule.get("run", ()):
         done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         ran.append({"argv": argv, "code": done.returncode, "out": done.stdout, "err": done.stderr})
-    if "checkpoint" in rule:
-        with open(prompt.split("本任务检查点文件：")[1].split("\n")[0].strip(), "w", encoding="utf-8") as handle:
-            json.dump(rule["checkpoint"], handle, ensure_ascii=False)
     row = {"cli": KIND, "args": ARGS, "prompt": prompt, "ran": ran, "pid": os.getpid()}
     with open(os.path.join(WORLD, "turns.jsonl"), "a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)  # Whole lines, whoever else writes one now.
         handle.write(json.dumps(row, ensure_ascii=False) + "\n")
     if rule.get("hang"):
-        time.sleep(120)
+        time.sleep(600)
     return rule.get("text", "")
 
 

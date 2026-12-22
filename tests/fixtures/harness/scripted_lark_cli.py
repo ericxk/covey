@@ -4,6 +4,7 @@ tests/support/real_bridge.py puts a wrapper of it on PATH as ``lark-cli``.
 Each call is one line of ``<world>/lark.jsonl``: its arguments and what it answered. A call whose arguments hold every word
 of a rule's ``match`` in ``<world>/lark-rules.json`` is refused with the rule's ``error`` the first ``times`` times.
 """
+import fcntl
 import json
 import os
 import sys
@@ -20,20 +21,23 @@ def refused():
     except FileNotFoundError:
         return None
     line = " ".join(ARGS)
-    for number, rule in enumerate(rules):
+    for rule in rules:
         if all(word in line for word in rule["match"]):
             for turn in range(rule["times"]):
                 try:  # One file a refusal: calls of several processes at once are counted right.
-                    os.close(os.open(os.path.join(WORLD, f"refused-{number}-{turn}"), os.O_CREAT | os.O_EXCL))
+                    os.close(os.open(os.path.join(WORLD, f"refused-{rule['id']}-{turn}"), os.O_CREAT | os.O_EXCL))
                     return rule["error"]
                 except FileExistsError:
                     pass
     return None
 
 
+def has(*words):
+    return all(any(word in arg for arg in ARGS) for word in words)
+
+
 def answer():
     new = f"{time.time_ns():x}{os.getpid():x}"
-    has = lambda *words: all(any(word in arg for arg in ARGS) for word in words)  # noqa: E731
     if ARGS[:2] == ["auth", "status"] or has("auth", "status"):
         return {"appId": APP, "verified": True, "identities": {"user": {"openId": OWNER, "status": "ready", "userName": "Owner"}}}
     if has("/bot/v3/info"):
@@ -50,6 +54,7 @@ def answer():
 error = refused()
 said = {"ok": False, "error": error} if error else answer()
 with open(os.path.join(WORLD, "lark.jsonl"), "a", encoding="utf-8") as handle:
+    fcntl.flock(handle, fcntl.LOCK_EX)  # Whole lines, whoever else writes one now.
     handle.write(json.dumps({"args": ARGS, "answer": said, "at": time.time()}, ensure_ascii=False) + "\n")
 print(json.dumps(said, ensure_ascii=False))
 sys.exit(1 if error else 0)

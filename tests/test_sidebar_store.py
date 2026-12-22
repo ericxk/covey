@@ -66,7 +66,7 @@ class ApplyTest(unittest.TestCase):
         self.state = state_dir(self)
         self.told = []
         sidebar_store.add_listener(self.told.append)
-        self.addCleanup(sidebar_store._listeners.remove, self.told.append)
+        self.addCleanup(sidebar_store.remove_listener, self.told.append)
 
     def test_without_a_file_it_is_the_default_and_revision_0(self):
         self.assertEqual(sidebar_store.read(self.state), sidebar_store.empty())
@@ -115,10 +115,12 @@ class ApplyTest(unittest.TestCase):
         def fail(data):
             raise RuntimeError("down")
 
-        sidebar_store.add_listener(fail)
-        sidebar_store.add_listener(lambda data: held.append(holding_shared_file_lock()))
-        self.addCleanup(sidebar_store._listeners.remove, fail)
-        self.addCleanup(lambda: sidebar_store._listeners.pop())
+        def hold(data):
+            held.append(holding_shared_file_lock())
+
+        for listener in (fail, hold):
+            sidebar_store.add_listener(listener)
+            self.addCleanup(sidebar_store.remove_listener, listener)
         with self.assertLogs(sidebar_store.logger, "WARNING") as said:
             with shared_file_lock(self.state / "outer.json"):  # One the caller holds: the listeners wait for it too.
                 sidebar_store.apply(self.state, change(op="set_sort", sort="recent"))

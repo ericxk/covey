@@ -3668,7 +3668,8 @@ REAL_ENTRIES = {
         "test_real_entries.PageEntryTest.test_a_discarded_branch_leaves_the_page",),
 }
 REAL_ENTRIES_DUE = {
-    "网页：停止任务": "停止正在收成一个入口（app/project/topic_stop.py），那次改动带端到端测试；它合入时把测试登记到上面",
+    "网页：停止任务": "停止正在收成一个入口（app/project/topic_stop.py），等它合入再补。那次改动自己的测试换掉了把停止发给任务进程的那一步，"
+                      "或者用假的 app、由测试写任务记录，都不能登记；要用 tests/support/real_bridge.py 另写一条，从网页点停止走到任务进程停下",
     "Hub：写命令": "写命令还没有进主干；新版方案定下保留哪些之后，跟着那次改动补",
 }
 
@@ -3677,22 +3678,21 @@ class RealEntryTest(unittest.TestCase):
     """REAL_ENTRIES 里的测试都在，不会被跳过，说明里写了换掉的是什么；它和它用到的测试代码（夹具、基类、助手，连同这些模块导入时
     做的事）都没有把本仓的东西换掉。怎么找见 tests/support/stand_ins.py；它看不出手写的假对象被当参数传进去，这一种靠审查。"""
 
-    # "<模块>::<所在函数>::<换掉的东西>"。名单里是今天还在的写法和它为什么可以，只减不增。
+    # "<模块>::<所在函数>::<换掉的东西>": 有几处。名单里是今天还在的写法和它为什么可以，只减不增；同一个函数里再多一处也算新的。
     KEPT = {
-        # tests/support/__init__.py 给所有测试做的：不往飞书传头像；网关固定成一个测试网关，不读本机装的扩展。
-        "support::<module>::_avatars.image_key",
-        "support::ensure_acme_gateway::gateways.configure", "support::ensure_acme_gateway::gateways.manifests",
-        "support::ensure_acme_gateway::configure.keeps_acme",
+        # tests/support/__init__.py 给所有测试做的：找得到本仓和扩展的测试；不往飞书传头像；网关固定成一个测试网关，不读本机装的扩展。
+        "support::<module>::sys.path.insert": 1, "support::<module>::sys.path.extend": 1,
+        "support::<module>::_avatars.image_key": 1,
+        "support::ensure_acme_gateway::gateways.configure": 1, "support::ensure_acme_gateway::gateways.manifests": 1,
         # 同样给所有测试做的两道检查：外面包一层，里面还是调原来的函数。
-        *("support.form_transitions::install" + rest for rest in (
-            "::state.write_private_text", "::store.note_change", "::write_private_text.form_check",
-            ".write_private_text::_writing.path")),
-        *("support.readonly_records::install::" + name for name in (
-            "file_cache.read_object_cached", "memstore.review_items", "query.readonly_checked", "query.unchecked",
-            "read_object_cached.unchecked", "review_items.unchecked", "store.JsonDirectoryStore.query")),
+        "support.form_transitions::install::state.write_private_text": 1,
+        "support.form_transitions::install::store.note_change": 1,
+        "support.readonly_records::install::file_cache.read_object_cached": 1,
+        "support.readonly_records::install::memstore.review_items": 1,
+        "support.readonly_records::install::store.JsonDirectoryStore.query": 1,
         # 启动参数和日志出口：是设置，不是函数。前一个 app/unified.py main 起真服务时也这样填。
-        "support.real_bridge::RealBridge.__init__::self.runtime.cli_argv",
-        "support.real_bridge::RealBridge.__init__::self.runtime.log_sink",
+        "support.real_bridge::RealBridge.__init__::self.runtime.cli_argv": 1,
+        "support.real_bridge::RealBridge.__init__::self.runtime.log_sink": 1,
     }
 
     @staticmethod
@@ -3709,7 +3709,7 @@ class RealEntryTest(unittest.TestCase):
         for entry, tests in REAL_ENTRIES.items():
             for name in tests:
                 with self.subTest(entry=entry, test=name):
-                    module, cls, method = name.split(".")
+                    module, cls, method = name.rsplit(".", 2)
                     tree = parse(self.source_of(module) or "")
                     owner = next((node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == cls), None)
                     test = next((node for node in getattr(owner, "body", ()) if getattr(node, "name", "") == method), None)
@@ -3718,20 +3718,25 @@ class RealEntryTest(unittest.TestCase):
                                   "说明里用一句 Replaced: 写清换掉了哪些仓外的东西")
 
     def test_the_entries_tests_replace_nothing_of_this_repository(self):
-        found = set(stand_ins([name for tests in REAL_ENTRIES.values() for name in tests], self.source_of))
-        self.assertEqual(sorted(found - self.KEPT), [],
+        found = stand_ins([name for tests in REAL_ENTRIES.values() for name in tests], self.source_of)
+        self.assertEqual(self.unlisted(found), [],
                          "这个入口就是因为测试换掉了出错的函数才漏掉 Bug 的：只换仓外的东西（见 tests/support/real_bridge.py）")
-        self.assertEqual(sorted(self.KEPT - found), [], "这几处已经不换了：把它们从 KEPT 里删掉")
+        self.assertEqual([f"{key}：登记 {times} 处，现在 {len(found.get(key, []))} 处" for key, times in self.KEPT.items()
+                          if len(found.get(key, [])) < times], [], "这几处已经不换了：从 KEPT 里删掉，或把次数改小")
+
+    def unlisted(self, found):
+        """``found``（``stand_ins`` 的结果）里比 KEPT 多出来的，带上行号。"""
+        return [f"{key}（第 {'、'.join(map(str, lines))} 行）" for key, lines in found.items() if len(lines) > self.KEPT.get(key, 0)]
 
     def caught(self, name, source, others=None):
         """登记的测试 ``name`` 所在模块换成 ``source`` 之后，多认出来的替换（去掉模块名和函数名）。"""
-        sources = {name.split(".")[0]: source, **(others or {})}
+        sources = {name.rsplit(".", 2)[0]: source, **(others or {})}
         found = stand_ins([name], lambda module: sources.get(module) or self.source_of(module))
-        return sorted(key.split("::", 2)[2] for key in set(found) - self.KEPT)
+        return sorted(key.split("::", 2)[2].rpartition("（")[0] for key in self.unlisted(found))
 
     def with_line(self, name, line):
         """``name`` 所在模块的源码，在那条测试的开头加上 ``line``。"""
-        module, cls, method = name.split(".")
+        module, cls, method = name.rsplit(".", 2)
         tree = ast.parse(self.source_of(module))  # Not support.source_cache's: this one is changed.
         owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == cls)
         test = next(node for node in owner.body if getattr(node, "name", "") == method)
@@ -3748,11 +3753,11 @@ class RealEntryTest(unittest.TestCase):
         name = next(iter(REAL_ENTRIES.values()))[0]
         for line, what in (
                 ("mock.patch.object(bridge.app.web_sync, 'inbox_once').start()", ["bridge.app.web_sync.inbox_once"]),
-                ("mock.patch.multiple('covey.core.home', ensure_shim=None).start()", ["covey.core.home"]),
+                ("mock.patch.multiple('covey.core.home', ensure_shim=None).start()", ["covey.core.home.ensure_shim"]),
                 ("mock.patch.dict('covey.core.harness.HARNESS_REGISTRY', {}).start()", ["covey.core.harness.HARNESS_REGISTRY"]),
                 ("mock.patch(f'covey.app.{where}.run').start()", ["f'covey.app.{where}.run'"]),
                 ("mock.patch(target=where).start()", ["where"]),
-                ("put = mock.patch.object\nput(bridge.app, 'handle_event')", ["patch.object"]),
+                ("put = mock.patch.object\nput(bridge.app, 'handle_event')", ["bridge.app.handle_event", "patch.object"]),
                 ("from covey.app import runner_ipc as ipc\nipc.forward_card_action = print", ["ipc.forward_card_action"]),
                 ("import importlib\nimportlib.import_module('covey.core.home').ensure_shim = print",
                  ["importlib.import_module('covey.core.home').ensure_shim"]),
@@ -3762,17 +3767,72 @@ class RealEntryTest(unittest.TestCase):
                 ("bridge.app.apps['claude'] = None", ["bridge.app.apps['claude']"]),
                 ("from covey.app.project.project_loop import ProjectLoop\nclass Loop(ProjectLoop):\n    def tick(self): pass",
                  ["class Loop(covey.app.project.project_loop.ProjectLoop)"]),
+                ("class Loop(bridge.app.project_loop.__class__):\n    def tick(self): pass", []),  # 看不出来的一种：基类要跑起来才知道。
                 ("bridge.app.handle_event({}, mock.Mock())", ["Mock"]),
                 ("from types import SimpleNamespace as Fake\nbridge.app.topics = Fake(default='claude')",
                  ["SimpleNamespace", "bridge.app.topics"]),
                 ("self.skipTest('later')", ["skip"]),
+                # 先存进变量、换个写法、原地改，都一样。
+                ("setattr(self, 'f', mock.Mock())\nbridge.app.handle_event({}, self.f)", ["Mock"]),
+                ("import builtins\nbuiltins.setattr(bridge.app, 'handle_event', print)", ["bridge.app.handle_event"]),
+                ("put = setattr\nput(bridge.app, 'handle_event', print)", ["bridge.app.handle_event", "setattr"]),
+                ("bridge.app.__setattr__('handle_event', print)", ["bridge.app.handle_event"]),
+                ("object.__setattr__(bridge.app, 'handle_event', print)", ["bridge.app.handle_event"]),
+                ("import sys\nsys.modules.update({'covey.core.home': None})", ["sys.modules.update"]),
+                ("import sys\nmock.patch.object(sys, 'modules', {}).start()", ["sys.modules"]),
+                ("import sys\nmock.patch.multiple(sys, modules={}).start()", ["sys.modules"]),
+                ("import sys\nmock.patch.dict(sys.modules, {'covey.core.home': None}).start()", ["sys.modules"]),
+                ("import sys\nsys.meta_path.insert(0, print)", ["sys.meta_path.insert"]),
+                ("import sys\nsys.path.insert(0, 'elsewhere')", ["sys.path.insert"]),
+                ("mock.patch('builtins.__import__').start()", ["builtins.__import__"]),
+                ("mock.patch('importlib.import_module').start()", ["importlib.import_module"]),
+                ("bridge.app.__dict__.update({'handle_event': print})", ["bridge.app.__dict__.update"]),
+                ("dict.update(bridge.app.__dict__, handle_event=print)", ["dict.update(bridge.app.__dict__)"]),
+                ("vars(bridge.app)['handle_event'] = print", ["vars(bridge.app)['handle_event']"]),
+                ("d = bridge.app.__dict__\nd['handle_event'] = print", ["d['handle_event']"]),
+                ("apps = bridge.app.apps\napps['claude'] = None", ["apps['claude']"]),
+                ("(apps := bridge.app.apps)['claude'] = None", ["(apps := bridge.app.apps)['claude']"]),
+                ("apps, other = bridge.app.apps, {}\napps |= {'claude': None}\nother['a'] = 1", ["apps"]),
+                ("self.apps = bridge.app.apps\nself.apps['claude'] = None", ["self.apps['claude']"]),
+                ("for app in bridge.app.apps.values():\n    app['turns'] = None", ["app['turns']"]),
+                ("for app in [bridge.app]:\n    app.tick = print", ["app.tick"]),
+                ("from covey.core.harness import HARNESS_REGISTRY as known\nknown.pop('claude')", ["known.pop"]),
+                ("from unittest.mock import *\npatch('covey.core.home.ensure_shim').start()", ["from unittest.mock import *"]),
+                ("m = mock\nm.patch('covey.core.home.ensure_shim').start()", ["covey.core.home.ensure_shim"]),
+                ("getattr(mock, 'patch')('covey.core.home.ensure_shim').start()", ["covey.core.home.ensure_shim"]),
+                ("make = mock.MagicMock\nbridge.app.handle_event({}, make())", ["MagicMock"]),
+                ("bridge.app.handle_event({}, mock.mock_open())", ["mock_open"]),
+                ("from covey.app.project.project_loop import ProjectLoop\nclass Loop(ProjectLoop): tick = lambda self: None",
+                 ["class Loop(covey.app.project.project_loop.ProjectLoop)"]),
+                ("from covey.app.project.project_loop import ProjectLoop\nBase = ProjectLoop\nclass Loop(Base):\n    def tick(self): pass",
+                 ["class Loop(covey.app.project.project_loop.ProjectLoop)"]),
+                ("from covey.app.project.project_loop import ProjectLoop\nclass Loop(PageEntryTest, ProjectLoop): pass",
+                 ["class Loop(covey.app.project.project_loop.ProjectLoop)"]),
+                ("from covey.app.project.project_loop import ProjectLoop\ntype('Loop', (ProjectLoop,), {'tick': print})",
+                 ["class 'Loop'(covey.app.project.project_loop.ProjectLoop)"]),
+                ("from unittest.case import SkipTest\nraise SkipTest('later')", ["skip"]),
                 # 仓外的、测试自己的：照常可以。
                 ("mock.patch('time.time', mock.Mock(return_value=1)).start()", []),
                 ("import subprocess\nmock.patch.object(subprocess, 'run').start()", []),
-                ("import os\nmock.patch.dict(os.environ, {'A': '1'}).start()\nos.environ['A'] = '2'", []),
-                ("setattr(self, 'a', 1)\nself.a = 2\nrows = {}\nrows['a'] = 3", [])):
+                ("import os\nmock.patch.dict(os.environ, {'A': '1'}).start()\nos.environ['A'] = '2'\nos.environ.update(B='3')", []),
+                ("setattr(self, 'a', 1)\nself.a = 2\nrows = {}\nrows['a'] = 3\nrows.update(b=4)", []),
+                ("import threading\nthread = threading.Thread()\nthread.daemon = True\nsetattr(thread, 'name', 'x')", []),
+                ("row = json.loads('{}')\nrow['a'] = 1\nrow.setdefault('b', []).append(2)", []),
+                ("from covey.core import projects\nprojects.update(bridge.state, 'p')", []),
+                ("def go(): pass\ngo.seen = True\ndef hold(value: mock.Mock): pass", []),
+                ("from covey.core.harness import JobCancelled\nclass Stopped(JobCancelled):\n    \"\"\"The test's own name for it.\"\"\"", [])):
             with self.subTest(line=line):
                 self.assertEqual(self.caught(name, self.with_line(name, line)), what)
+
+    def test_a_second_one_where_one_is_listed_is_caught(self):
+        name, line = next(iter(REAL_ENTRIES.values()))[0], "        self.runtime.log_sink = self.logs.append\n"
+        source = self.source_of("support.real_bridge")
+        self.assertEqual(source.count(line), 1)
+        for again in ("        mock.patch.object(self.runtime, 'log_sink', side_effect=print).start()\n", line, line.rstrip() + "; " + line.lstrip()):
+            with self.subTest(again=again.strip()):
+                twice = source.replace(line, again if ";" in again else line + again)
+                self.assertEqual(self.caught(name, self.source_of("test_real_entries"), {"support.real_bridge": twice}),
+                                 ["self.runtime.log_sink"])
 
     def test_a_replacement_behind_the_test_is_caught_and_another_tests_is_not(self):
         put = "mock.patch('covey.core.home.ensure_shim').start()"
@@ -3787,6 +3847,21 @@ class RealEntryTest(unittest.TestCase):
                 ("装饰器", "@mock.patch('covey.core.home.ensure_shim')\nclass T(Base):\n    def test_a(self, shim): pass", quiet, None),
                 ("模块导入时", f"{put}\nclass T(Base):\n    def test_a(self): pass", quiet, None),
                 ("setUpModule", f"def setUpModule(): {put}\nclass T(Base):\n    def test_a(self): pass", quiet, None),
+                ("预期失败", "class T(Base):\n    @unittest.expectedFailure\n    def test_a(self): pass", quiet, ["skip"]),
+                ("别的测试的装饰器", "class T(Base):\n    def test_a(self): pass\n    @mock.patch('covey.core.home.ensure_shim')\n"
+                 "    @unittest.skip('later')\n    def test_b(self, shim): pass", quiet, []),
+                ("没调用的函数的默认值", f"class T(Base):\n    def test_a(self): pass\ndef other(shim={put}): pass", quiet, None),
+                ("没调用的函数的装饰器", "class T(Base):\n    def test_a(self): pass\n@put_off()\ndef other(): pass",
+                 beside % ("pass", put), None),
+                ("别的类的类体", f"class T(Base):\n    def test_a(self): pass\nclass Other:\n    shim = {put}", quiet, None),
+                ("子类改写的步骤", f"class T(Base):\n    def step(self): {put}\n    def test_a(self): self.go()",
+                 beside % ("def go(self): self.step()\n    def step(self): pass", "pass"), None),
+                ("super 里的步骤", "class T(Base):\n    def go(self): super().go()\n    def test_a(self): self.go()",
+                 beside % (f"def go(self): {put}", "pass"), None),
+                ("自己的别名", f"class T(Base):\n    def go(self): {put}\n    def test_a(self):\n        case = self\n        case.go()", quiet, None),
+                ("基类的别名", "Other = Base\nclass T(Other):\n    def test_a(self): pass", beside % (f"def setUp(self): {put}", "pass"), None),
+                ("转手的 mock", "from support.beside import mock as m\nclass T(Base):\n    def test_a(self): m.patch('covey.core.home.ensure_shim')",
+                 quiet, None),
                 ("基类的 setUp", "class T(Base):\n    def test_a(self): pass", beside % (f"def setUp(self): {put}", "pass"), None),
                 ("基类里的测试", "class T(Base): pass", beside % (f"def test_a(self): {put}", "pass"), None),
                 ("公共助手", "class T(Base):\n    def test_a(self): beside.put_off()", beside % ("pass", put), None),
@@ -3797,3 +3872,11 @@ class RealEntryTest(unittest.TestCase):
                 self.assertEqual(found, ["covey.core.home.ensure_shim"] if what is None else what)
         with self.assertRaises(KeyError):
             self.caught("made_up.T.test_gone", head + "class T(Base): pass", {"support.beside": quiet})
+
+    def test_a_module_in_a_folder_is_followed(self):
+        """登记的测试在子目录里、公共代码在包里，相对导入也认得出。"""
+        put = "mock.patch('covey.core.home.ensure_shim').start()"
+        test = "import unittest\nfrom folder.inner import go\nclass T(unittest.TestCase):\n    def test_a(self): go()"
+        others = {"folder.__init__": "", "folder": "", "folder.inner.__init__": "from .deep import go", "folder.inner": "from .deep import go",
+                  "folder.inner.deep": "from ..far import go", "folder.far": f"from unittest import mock\ndef go(): {put}"}
+        self.assertEqual(self.caught("folder.test_made_up.T.test_a", test, others), ["covey.core.home.ensure_shim"])

@@ -239,6 +239,21 @@ def exec_tempdir() -> tempfile.TemporaryDirectory:
     return tempfile.TemporaryDirectory(dir=os.environ.get("BRIDGE_TEST_EXEC_TMPDIR") or None)
 
 
+def local_tempdir() -> tempfile.TemporaryDirectory:
+    """A temporary directory on a disk of this machine's own, whose files may be executed: one to use as HOME.
+
+    Covey keeps its caches and logs under HOME only when that is such a disk, and in the account's real home otherwise
+    (core/local_paths.py ``real_home``). The usual temporary directory often is none: /dev/shm under ``scripts/test_map.py``,
+    a network disk where TMPDIR names one, which ``exec_tempdir`` then does as well.
+    """
+    from covey.state import fs
+
+    for place in (os.environ.get("BRIDGE_TEST_EXEC_TMPDIR"), tempfile.gettempdir(), "/var/tmp"):
+        if place and (disk := fs.inspect(place)).tier == "local" and disk.writable and not disk.noexec:
+            return tempfile.TemporaryDirectory(dir=place)
+    raise RuntimeError("no temporary directory on a disk of this machine's own: name one in BRIDGE_TEST_EXEC_TMPDIR")
+
+
 def make_context(root: Path, profile: str | None = "unit", **overrides):
     """A BridgeContext whose state, history and sessions all live under ``root``."""
     from covey.core.harness import BridgeContext
