@@ -1244,11 +1244,12 @@ class MemberAskRoutingTest(Case):
         upsert_job_record(self.state, "om_err", status="done", verified_reply_authorized=True, job_id=83,
                           topic_id=TOPIC, chat_id=CHAT, message_id="om_err", sender_id=OWNER,
                           user_text="请同专项配合排查", checkpoint_path=str(cp))
-        with mock.patch("covey.app.project.member_asks.write_private_text", side_effect=OSError("disk full")):
+        with mock.patch("covey.core.projects.write_private_text", side_effect=OSError("disk full")), \
+                self.assertLogs("covey.core.projects", "WARNING") as logged:
             self.assertTrue(member_asks.collect(
                 self.gateway, SimpleNamespace(message_id="om_err", job_id=83, topic_id=TOPIC, chat_id=CHAT), self.ctx,
             ))
-        self.assertTrue(any("member ask full text not saved" in line for line in self.logs))
+        self.assertTrue(any("project full text not saved" in line for line in logged.output))
 
         projects.update(self.state, self.PID, lambda d: d.update(state=projects.PAUSED, state_reason=projects.OWNER_STOP))
         cp2 = self.state / "om_paused.cp.json"

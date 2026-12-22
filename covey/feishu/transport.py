@@ -497,6 +497,26 @@ def data_of(payload):
     return payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
 
 
+@contextmanager
+def collect_sent():
+    """The list of message ids this thread sends inside the ``with``, in order, each once, filled as they go
+    (``note_sent``): what a turn's answer went out as, several cards, Markdown parts and a file alike
+    (app/turns/turn_delivery.py). One inside another keeps its own: a notice sent in it is not in the outer one's list."""
+    outer = getattr(_local, 'sent', None)
+    _local.sent = []
+    try:
+        yield _local.sent
+    finally:
+        _local.sent = outer
+
+
+def note_sent(message_id) -> None:
+    """``message_id``, just sent by this thread (or sent before under the same key), for ``collect_sent``."""
+    ids = getattr(_local, 'sent', None)
+    if ids is not None and message_id and message_id not in ids:
+        ids.append(message_id)
+
+
 def message_id_of(payload) -> str:
     """The message ID Feishu's answer to a send names (``message_id`` or ``messageId``, in ``data`` or at the top),
     '' when none."""

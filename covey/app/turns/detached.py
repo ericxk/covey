@@ -68,6 +68,7 @@ from covey.core.run_dir import (DONE, EXIT, HANDOFF, INBOX, QUEUED, READ_PAUSES,
                                          restart_blockers as _restart_blockers, run_dir, run_lock_held,
                                          runner_alive as alive, runner_here as here, runner_info, take)
 from covey.core.saved_results import run_began
+from covey.feishu.transport import collect_sent
 from covey.app.turns.policy_guard import requested
 from covey.app.runner_ipc import remote_control, serve_requests, write_inbox
 from covey.app.turns.runner_spawn import RunnerAlive, compaction_launch, dump_job, load_job, start_runner
@@ -664,19 +665,20 @@ def settle_plain_turn(gateway, app, job, ctx) -> None:
                 )
                 saved = rebuilt_job(record, record["chat_id"], target_ctx.topic_id, reply_to)
                 delivery_key = f"{app.harness.spec.idempotency_prefix}-plain-{record['key']}"
-                sent, answer_mid = saved_send.send_plain_saved(
-                    gateway.runtime,
-                    dataclasses.replace(target_ctx, reply_to_message_id=reply_to),
-                    saved,
-                    saved_send.with_fact_note(record, text, isolated),
-                    delivery_key,
-                    kind="answer",
-                )
+                with collect_sent() as sent_ids:
+                    sent, answer_mid = saved_send.send_plain_saved(
+                        gateway.runtime,
+                        dataclasses.replace(target_ctx, reply_to_message_id=reply_to),
+                        saved,
+                        saved_send.with_fact_note(record, text, isolated),
+                        delivery_key,
+                        kind="answer",
+                    )
                 if sent:
                     record = upsert_job_record(
                         ctx.state_dir, record["key"],
                         delivery_ok=True, delivery_error="", status=exec_status,
-                        **({"answer_message_id": answer_mid} if answer_mid else {}),
+                        **saved_send.answer_fields(answer_mid, sent_ids, record),
                     )
             elif exec_status == "cancelled":
                 record = upsert_job_record(

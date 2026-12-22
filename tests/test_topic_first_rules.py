@@ -1,9 +1,9 @@
 """话题优先's rules (COVEY_TOPIC_FIRST=1, core/topic_first.py; T993 DIRECTION sections 3 and 4) and the lead's single-line
 downgrade: a topic's checkpoint contract with the Harness's subagents, the three tiers of asking and a second model's look
 (core/checkpoint.py TOPIC_FIRST_RULES, app/turns/runs.py checkpoint_rules); the butler's threshold for a project (app/prompts.py
-OPEN_RULE, core/butler_tool_specs.py START_PROJECT_FIRST); the lead's rules (app/project/project_lead.py TOPIC_FIRST_LINES) and
+OPEN_RULE, core/butler_tool_specs.py START_PROJECT_FIRST); the lead's rules (app/project/project_lead.py, one version whatever the switch) and
 project_downgrade (app/project/project_tools.py, by app/project/project_clicks.py downgrade), after which a topic the lead handed on while the
-owner was there still relays its conclusion (app/butler/relay_targets.py). Off, every one of them is word for word as before."""
+owner was there still relays its conclusion (app/butler/relay_targets.py). Off, all but the lead's rules are word for word as before."""
 from __future__ import annotations
 
 import itertools
@@ -85,14 +85,13 @@ class OffTest(unittest.TestCase):
             self.assertNotIn(text, topic_rules())
         self.assertEqual(checkpoint.checkpoint_rules(topic_first=False), checkpoint.checkpoint_rules())
 
-    def test_the_butlers_and_the_leads_rules_and_tools_are_the_ones_before(self):
+    def test_the_butlers_rules_and_the_tools_are_the_ones_before_and_the_leads_rules_have_one_version(self):
         with mock.patch.dict(os.environ, {projects.ENV: "1"}):
             self.assertEqual(prompts.project_rules(), (prompts.PROJECT_RULE, prompts.ASKED_RULE))
             self.assertNotIn(prompts.OPEN_RULE, prompts.butler_rules())
             rules = project_lead.lead_rules()
-        self.assertIn(project_lead.IDENTITY[1], rules)
-        self.assertIn(project_lead.TOOL_RULES[0], rules)
-        self.assertNotIn("project_downgrade", rules)
+            with mock.patch.dict(os.environ, ON):
+                self.assertEqual(rules, project_lead.lead_rules())
         environ = {projects.ENV: "1", "COVEY_BUTLER_RULES": "1", topic_first.SWITCH: "0"}
         start = next(tool for tool in butler_tool_specs.listed(environ) if tool["name"] == "topic_start")
         self.assertIs(start["input_schema"]["properties"]["project"], butler_tool_specs.START_PROJECT)
@@ -281,11 +280,10 @@ class LeadRulesTest(unittest.TestCase):
                       "方案冲突", "整体验收", "按代价分三档", "只读验收话题", "换模型", "project_downgrade",
                       "两个以上话题不能降"):
             self.assertIn(words, rules)
-        self.assertNotIn(project_lead.IDENTITY[1], rules)
         self.assertEqual(rules.count(project_lead.TOOL_RULES[0]), 1)  # How to hand work out, once; the split follows it.
         self.assertNotIn("要用户定的事（范围、取舍、部署这一批、要不要停）用 project_ask 问", rules)
-        self.assertIn(project_lead._line(project_lead.TOOL_RULES, "- 部署和其他要用户点头的事"), rules)  # 部署攒批 stays.
-        self.assertIn(project_lead.FINISH_LINE, rules)  # The gate's words stay; the check before the end follows them.
+        self.assertIn("- 部署和其他要用户点头的事", rules)  # 部署攒批 stays.
+        self.assertIn("project_finish", rules)  # The gate's words stay; the check before the end follows them.
         self.assertTrue(project_lead.WOKEN in rules or project_lead.NOT_WOKEN in rules)
         self.assertNotIn("project_checklist", rules)  # 协作 off: not the lead's tool.
 
@@ -313,11 +311,10 @@ class LeadRulesTest(unittest.TestCase):
                 self.assertEqual(names(butler_mcp.tool_list(environ)), names(tools))
 
     def test_the_new_lines_name_the_five_kinds_once_and_no_retired_word_or_code(self):
-        for lines in project_lead.TOPIC_FIRST_LINES.values():
-            for text in lines:
-                self.assertEqual(five_by_hand(text), [], text[:40])
-                self.assertIsNone(RETIRED.search(text), text[:40])
-                self.assertEqual(CODE.findall(text), [], text[:40])
+        for text in (*project_lead.IDENTITY, *project_lead.TOOL_RULES):
+            self.assertEqual(five_by_hand(text), [], text[:40])
+            self.assertIsNone(RETIRED.search(text), text[:40])
+            self.assertEqual(CODE.findall(text), [], text[:40])
 
 
 class DowngradeToolTest(upgrade_tests.UpCase):

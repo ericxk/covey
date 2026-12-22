@@ -21,8 +21,8 @@ from covey.feishu import cardkit, sdk
 from covey.feishu.delivery import safe_idempotency_key, send_message_with_fallback
 from covey.feishu.message_request import message_argv, runner as message_runner
 from covey.feishu.transport import (CARD_EXPIRED, NOT_SENT, RATE_LIMIT_CODES, SENT, UNCERTAIN, CardErrorCode,
-                                    CardWriteError, Failure, call, card_error_code, data_of, last_failure, lark_argv,
-                                    message_id_of, outcome, reason, run_cli, set_failure)
+                                    CardWriteError, Failure, call, card_error_code, collect_sent, data_of, last_failure,
+                                    lark_argv, message_id_of, outcome, reason, run_cli, set_failure)
 
 _PATH_ID = re.compile(r"[A-Za-z0-9_-]+")  # An id put in an API path (a reaction id) as it is.
 
@@ -430,9 +430,10 @@ class Messenger:
         told.add(message_id)
         local.telling = True
         try:
-            self.send_message(profile, chat_id, not_updated_text(what, failure, how, where),
-                              voice.safe_key(voice.key("card-not-updated", message_id)), reply_to_message_id=target,
-                              voice=voice)
+            with collect_sent():  # About a card, no part of the answer being sent.
+                self.send_message(profile, chat_id, not_updated_text(what, failure, how, where),
+                                  voice.safe_key(voice.key("card-not-updated", message_id)), reply_to_message_id=target,
+                                  voice=voice)
         except Exception as exc:  # noqa: BLE001 - the card's outcome is what the caller asks about
             self.log(f"card not updated line not sent ({type(exc).__name__})")
         finally:

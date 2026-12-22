@@ -17,8 +17,8 @@ from covey.core.attachments import (ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED
 from covey.core.state import ensure_private_dir, write_private_text
 from covey.feishu import message_read
 from covey.feishu.events import REPLY_CONTEXT, with_parent
-from covey.feishu.forward import (MERGE_FORWARD_TYPE, new_forward_state, render_merge_forward_detail,
-                                           render_replied_message_context)
+from covey.feishu.forward import (MERGE_FORWARD_TYPE, keep_original, new_forward_state,
+                                           render_merge_forward_detail, render_replied_message_context)
 from covey.feishu.mentions import drop_mentions, render_mentions
 from covey.feishu.message_parts import (CARD_NO_TEXT, collect_message_parts_named, is_card_fallback_content,
                                         is_card_fallback_image_file, resource_specs, text_message_texts)
@@ -132,8 +132,9 @@ def _merge_forward_message(
     display = f"[合并转发 {state['messages']} 条" + (f"，{received}" if received else "")
     omitted = list(dict.fromkeys(state["omitted"]))
     display += (f"；未完整展开：{'、'.join(omitted)}]" if omitted else "]")
+    original = keep_original(media_dir, message_id, detail, state)
     note = document_link_note(text)
-    text += ("\n\n" + note if note else "")
+    text = "\n\n".join(part for part in (text, original, note) if part)
     return EnrichedIncomingMessage(text, enriched_event, display, text)
 
 

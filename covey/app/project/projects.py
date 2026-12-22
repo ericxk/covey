@@ -673,17 +673,17 @@ class Projects:
         """What the lead of a project 整理专项 made, or of a group the owner opened a lead on, is told: the goal and the topics
         it takes over, each with where it stands."""
         name = cut(record.get("name"), 30)
-        parts = [f"用户在网页上给分组「{name}」开了负责人，分组里的话题交给你跟进"
-                 if (record.get("origin") or {}).get("kind") == "group"
-                 else f"用户同意把这几个已有的话题建成专项「{name}」，你接手跟进"]
-        if record.get("goal"):
-            parts.append("目标：" + cut(record["goal"], 600))
-        parts.extend(topic_line(state, topic) for topic in record.get("threads") or ())
+        head = (f"用户在网页上给分组「{name}」开了负责人，分组里的话题交给你跟进"
+                if (record.get("origin") or {}).get("kind") == "group"
+                else f"用户同意把这几个已有的话题建成专项「{name}」，你接手跟进")
+        parts = [topic_line(state, topic) for topic in record.get("threads") or ()]
         kept = kept_autonomy(state, record.get("threads") or ())
         if kept:
             parts.append(kept)
         parts.append(GROUPED_NOTE if (record.get("origin") or {}).get("kind") == "group" else GATHERED_NOTE)
-        return "；".join(parts)
+        goal = str(record.get("goal") or "")
+        return project_lead.receipt_words(state, record["id"], goal, before=head + ("；目标：" if goal.strip() else ""),
+                                          after="；" + "；".join(parts), name="goal")
 
     def gather(self, *, chat, name, goal, topics, key, why="", owner_named=False) -> str:
         """整理专项's 建专项: a project of the existing ``topics`` (GATHER_STEPS), named ``name``; its id, '' when MAX_ACTIVE
@@ -721,23 +721,19 @@ class Projects:
         origin = record.get("origin") or {}
         topic = origin["topic_id"]
         label, title = topic_label(state, topic), topic_title(state, topic)
-        parts = ["接手一个已在进行的事：话题 " + " ".join(part for part in (label, f"「{cut(title, 30)}」" if title else "") if part)]
-        if record.get("goal"):
-            parts.append("用户要的：" + cut(record["goal"], 600))
+        head = "接手一个已在进行的事：话题 " + " ".join(part for part in (label, f"「{cut(title, 30)}」" if title else "") if part)
+        goal, parts = str(record.get("goal") or ""), [""]
         attachments = attachments_from_dicts(origin.get("attachments"))
         if attachments:
             parts.append(f"用户随附附件：{summary(attachments)}（本机路径列在唤醒消息下方）")
         job = project_facts.newest_job(state, topic) or {}
         if job:
             parts.append("现在：" + cut(" ".join(part for part in (str(job.get("status") or ""), str(job.get("status_message") or "")) if part), 120))
-        text = "；".join(parts)
         req_file = str(origin["request_file"] or "") if "request_file" in origin else ""
-        if req_file:
-            if projects.read_full_text_file(req_file) is None:
-                text += "\n" + projects.unreadable_full_text_notice(req_file)
-            else:
-                text += f"（原话全文见 {req_file}）"
-        return text
+        lost = bool(req_file) and projects.read_full_text_file(req_file) is None
+        text = project_lead.receipt_words(state, record["id"], goal, before=head + ("；用户要的：" if goal.strip() else ""),
+                                          after="；".join(parts), name="goal", path="" if lost else req_file)
+        return text + ("\n" + projects.unreadable_full_text_notice(req_file) if lost else "")
 
     # Direct ----------------------------------------------------------------------------------------------------------
 

@@ -31,7 +31,7 @@ from covey.core.saved_results import (authorized_delivery, display_saved_reply,
 from covey.core.topics import resolve_reply_target
 from covey.core.turn_words import retry_hint
 from covey.feishu.delivery import card_tried, markdown_tried
-from covey.feishu.transport import NOT_SENT, Failure, last_failure, set_failure
+from covey.feishu.transport import NOT_SENT, Failure, collect_sent, last_failure, set_failure
 from covey.feishu.transport import outcome as send_outcome
 
 
@@ -151,7 +151,7 @@ class Redelivery:
                 saved_job = rebuilt_job(record, chat_id, ctx.topic_id, reply_to)
                 delivery_ctx = delivery_context(ctx, record, saved_job)
                 text = display_saved_reply(reply, outcome)
-                answer_message = ""
+                answer_message, sent_ids = "", []
                 isolated = is_isolated_external(self.runtime, record, delivery_ctx)
                 waiting = needs_question(record)
                 if record.get('delivery_ok') is True:
@@ -178,9 +178,10 @@ class Redelivery:
                         plain_text = saved_send.preferred_plain_text(record, text, reply=reply, outcome=outcome)
                         plain_text = saved_send.with_fact_note(record, plain_text, isolated)
                         plain_key = saved_delivery_key(self.harness.spec.idempotency_prefix, record["key"], reply)
-                        sent, answer_message = saved_send.send_plain_saved(
-                            self.runtime, delivery_ctx, saved_job, plain_text, plain_key, kind="answer",
-                        )
+                        with collect_sent() as sent_ids:
+                            sent, answer_message = saved_send.send_plain_saved(
+                                self.runtime, delivery_ctx, saved_job, plain_text, plain_key, kind="answer",
+                            )
                 else:
                     # The card its first send sent, under the same key (app/turns/saved_send.py).
                     outgoing = self.saved_outgoing(ctx, record, saved_job, reply, outcome, text)
@@ -189,9 +190,10 @@ class Redelivery:
                                          "its first send tried a card that was not kept")
                         self.attempted(ctx, record['key'], Failure('reconciliation_required'))
                         return TRIED_NOT_KEPT
-                    sent, answer_message = saved_send.send_saved(
-                        dataclasses.replace(ctx, reply_to_message_id=saved_job.reply_to_message_id), saved_job,
-                        text, outgoing, send=self.send_message, artifacts=self.artifacts, log=self.runtime.log)
+                    with collect_sent() as sent_ids:
+                        sent, answer_message = saved_send.send_saved(
+                            dataclasses.replace(ctx, reply_to_message_id=saved_job.reply_to_message_id), saved_job,
+                            text, outgoing, send=self.send_message, artifacts=self.artifacts, log=self.runtime.log)
                     if sent and outgoing.files and hasattr(self.artifacts, "refresh_answer_cards"):
                         voice = getattr(self.artifacts, "voice", None)
                         has_ledger = voice is not None and answer_cards.ledger_of(ctx.state_dir, record, voice) is not None
@@ -205,7 +207,7 @@ class Redelivery:
                     status='waiting_user' if waiting else outcome.job_status,
                     status_message="保存的结果已重新投递；执行事实与续接限制不变",
                     **({"reply_to_message_id": reply_to} if reply_to != (record.get("reply_to_message_id") or "") else {}),
-                    **({"answer_message_id": answer_message} if answer_message else {}))
+                    **saved_send.answer_fields(answer_message, sent_ids, record))
                 if needs_question(record):
                     if not self.questions.deliver_checkpoint_questions(delivery_ctx, saved_job, False):
                         self._start_missing_artifacts(ctx, saved_job, record)
@@ -240,6 +242,7 @@ class Redelivery:
                     paused_key = paused_question_delivery_key(
                         self.harness.spec.idempotency_prefix, current["key"], current["paused_question_delivery"]
                     )
+                    sent_ids = []
                     if agent_command.web_reply(current) == agent_command.PAGE:
                         sent = True  # On the page alone (redeliver_verified_result).
                     elif not is_external_channel(current, delivery_ctx) and not self._topic_feishu_ok(ctx, chat_id):
@@ -249,22 +252,25 @@ class Redelivery:
                             sent = True
                         else:
                             plain_text = saved_send.preferred_plain_text(current, text)
-                            sent, _ = saved_send.send_plain_saved(
-                                self.runtime, delivery_ctx, saved_job, plain_text, paused_key, kind="answer",
-                            )
+                            with collect_sent() as sent_ids:
+                                sent, _ = saved_send.send_plain_saved(
+                                    self.runtime, delivery_ctx, saved_job, plain_text, paused_key, kind="answer",
+                                )
                     else:
                         # Where its first send puts it (app/turns/turn_delivery.py TurnDelivery._question_apart): at the top level
                         # only for a quiet butler turn that sent no card (core/placement.py ``aside``), a long one as a file where
                         # it replies.
                         replying = dataclasses.replace(ctx, reply_to_message_id=saved_job.reply_to_message_id)
                         bare = not current.get("card_message_id") and placement.aside(ctx.state_dir, current)
-                        sent = saved_send.send_paused(
-                            replying, dataclasses.replace(ctx, reply_to_message_id="") if bare else replying, saved_job,
-                            text, paused_key, send=self.send_message, artifacts=self.artifacts)
+                        with collect_sent() as sent_ids:
+                            sent = saved_send.send_paused(
+                                replying, dataclasses.replace(ctx, reply_to_message_id="") if bare else replying, saved_job,
+                                text, paused_key, send=self.send_message, artifacts=self.artifacts)
                     if not sent:
                         self.attempted(ctx, current['key'], last_failure())
                         return "问题正文仍未送达，请稍后重试；不会执行任务。"
-                    upsert_job_record(ctx.state_dir, current["key"], delivery_ok=True)
+                    upsert_job_record(ctx.state_dir, current["key"], delivery_ok=True,
+                                      **saved_send.answer_fields("", sent_ids, current))
                 if not self.questions.deliver_checkpoint_questions(delivery_ctx, saved_job, False):
                     upsert_job_record(ctx.state_dir, current["key"], status="failed", question_delivery_ok=False)
                     self.attempted(ctx, current['key'], last_failure())
@@ -339,32 +345,33 @@ class Redelivery:
         # same message when clicked again, never a second copy (rule 6).
         key = functools.partial(redelivery_key, self.voice, record["key"])
         set_failure(None)
-        if not sent:
-            execution_hint = record.get("execution_status") or "done"
-            if agent_command.web_reply(record) == agent_command.PAGE:
-                sent = True  # On the page alone (redeliver_verified_result).
-            elif is_external_channel(record, delivery_ctx):
-                isolated = is_isolated_external(self.runtime, record, delivery_ctx)
-                if isolated and execution_hint != "done":
-                    sent = True
+        with collect_sent() as sent_ids:
+            if not sent:
+                execution_hint = record.get("execution_status") or "done"
+                if agent_command.web_reply(record) == agent_command.PAGE:
+                    sent = True  # On the page alone (redeliver_verified_result).
+                elif is_external_channel(record, delivery_ctx):
+                    isolated = is_isolated_external(self.runtime, record, delivery_ctx)
+                    if isolated and execution_hint != "done":
+                        sent = True
+                    else:
+                        plain_text = saved_send.preferred_plain_text(record, visible)
+                        # Keyed by the reply's text: a 实查 line written after an earlier try is the same message.
+                        sent, _ = saved_send.send_plain_saved(
+                            self.runtime, delivery_ctx, saved_job, saved_send.with_fact_note(record, plain_text, isolated),
+                            key("redeliver", plain_text), kind="answer",
+                        )
+                        display_only_sent = bool(sent and visible != text)
+                elif not self._topic_feishu_ok(ctx, chat_id):
+                    sent = True  # A chat or quiet branch no Feishu message goes to: the saved reply is on the page.
                 else:
-                    plain_text = saved_send.preferred_plain_text(record, visible)
-                    # Keyed by the reply's text: a 实查 line written after an earlier try is the same message.
-                    sent, _ = saved_send.send_plain_saved(
-                        self.runtime, delivery_ctx, saved_job, saved_send.with_fact_note(record, plain_text, isolated),
-                        key("redeliver", plain_text), kind="answer",
-                    )
-                    display_only_sent = bool(sent and visible != text)
-            elif not self._topic_feishu_ok(ctx, chat_id):
-                sent = True  # A chat or quiet branch no Feishu message goes to: the saved reply is on the page.
-            else:
-                if self.cards.exceeds_stream_card_limit(visible):
-                    sent = self.artifacts.send_result_file(delivery_ctx, saved_job, text)
-                if not sent:
-                    sent = self.messenger.reply(delivery_ctx, chat_id, visible, key("redeliver", visible), voice=self.voice)
-                    display_only_sent = bool(sent and visible != text)
-                if not sent and not unconfirmed_send():  # One that may have landed is not sent again as a file.
-                    sent = self.artifacts.send_result_file(delivery_ctx, saved_job, text)
+                    if self.cards.exceeds_stream_card_limit(visible):
+                        sent = self.artifacts.send_result_file(delivery_ctx, saved_job, text)
+                    if not sent:
+                        sent = self.messenger.reply(delivery_ctx, chat_id, visible, key("redeliver", visible), voice=self.voice)
+                        display_only_sent = bool(sent and visible != text)
+                    if not sent and not unconfirmed_send():  # One that may have landed is not sent again as a file.
+                        sent = self.artifacts.send_result_file(delivery_ctx, saved_job, text)
 
         def restore_original_if_needed():
             # A failed form must not leave the sole question removed from
@@ -373,14 +380,17 @@ class Redelivery:
             if not display_only_sent or not text.strip() or not self._topic_feishu_ok(ctx, chat_id):
                 return True
             # As the first send restores it (app/turns/turn_delivery.py deliver_questions); no task card here to paint.
-            return saved_send.restore_original(delivery_ctx, saved_job, text, text, key=key("redeliver-original", text),
-                                               send=self.send_message, artifacts=self.artifacts,
-                                               log=self.runtime.log)
+            with collect_sent() as restored_ids:
+                restored = saved_send.restore_original(delivery_ctx, saved_job, text, text, key=key("redeliver-original", text),
+                                                       send=self.send_message, artifacts=self.artifacts,
+                                                       log=self.runtime.log)
+            sent_ids.extend(restored_ids)
+            return restored
         if not sent:
             return REDELIVERY_UNCONFIRMED if unconfirmed_send() else "结果仍未能发送，请稍后重试。"
         execution_status = record.get("execution_status") or "done"
         # Keep the failed delivery status until the deferred form is also sent.
-        upsert_job_record(ctx.state_dir, record["key"], delivery_ok=True)
+        upsert_job_record(ctx.state_dir, record["key"], delivery_ok=True, **saved_send.answer_fields("", sent_ids, record))
         if execution_status == "waiting_user" and (saved_job.checkpoint_question_error
                 or saved_job.checkpoint_question_registration_pending):
             try:
@@ -414,7 +424,8 @@ class Redelivery:
                 upsert_job_record(ctx.state_dir, record["key"], status="failed", question_delivery_ok=False,
                     delivery_ok=original_ok, checkpoint_question_error="问题登记失败（" + type(exc).__name__ + "）",
                     checkpoint_question_tries=tries,
-                    status_message=f"问题登记失败；原始回复已保留，{retry_hint()} 可重新投递")
+                    status_message=f"问题登记失败；原始回复已保留，{retry_hint()} 可重新投递",
+                    **saved_send.answer_fields("", sent_ids, record))
                 return ("正文已重新投递，问题仍未能登记，请稍后重试。" if original_ok
                         else f"原始回复仍未能完整发送，问题登记也未完成；请稍后{retry_hint()}。")
         try:
@@ -425,7 +436,8 @@ class Redelivery:
         if not question_ok:
             original_ok = restore_original_if_needed()
             upsert_job_record(ctx.state_dir, record["key"], status="failed", question_delivery_ok=False,
-                              delivery_ok=original_ok, status_message=f"问题卡发送失败；原始回复已保留，{retry_hint()} 可重新投递")
+                              delivery_ok=original_ok, status_message=f"问题卡发送失败；原始回复已保留，{retry_hint()} 可重新投递",
+                              **saved_send.answer_fields("", sent_ids, record))
             return ("正文已重新投递，问题卡仍未能发送，请稍后重试。" if original_ok
                     else f"原始回复仍未能完整发送，问题卡也未送达；请稍后{retry_hint()}。")
         upsert_job_record(ctx.state_dir, record["key"], status=execution_status,

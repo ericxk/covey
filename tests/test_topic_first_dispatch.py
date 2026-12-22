@@ -1,8 +1,7 @@
-"""话题优先 (COVEY_TOPIC_FIRST, T993 一期包 C): a lead's hand-on in a turn the owner is in quotes his words of it after the
-lead's task (app/butler/butler_topics.py lead_heard, handed; app/butler/butler_handoff.py LEAD_QUOTE), 专项的问题分流 is off unset while the
+"""A lead's hand-on in a turn the owner is in quotes his words of it, whole, after the lead's task (app/butler/butler_topics.py
+lead_heard, handed; app/butler/butler_handoff.py LEAD_QUOTE), whatever COVEY_TOPIC_FIRST says; 专项的问题分流 is off unset while the
 switch is on (core/triage.py enabled, handed_value; core/butler.py mcp_config), and a question record says whether the owner
-picked the 推荐 option (app/answers.py chose_recommended, app/questions/questions.py; not behind the switch). Off, the hand-on is the
-lead's task alone, word for word as before."""
+picked the 推荐 option (app/answers.py chose_recommended, app/questions/questions.py; not behind the switch)."""
 from __future__ import annotations
 
 import json
@@ -92,7 +91,7 @@ class OwnerWordsTest(LeadCase):
         self.assert_quoted(job.prompt_text, WORDS, MORE)
         self.assertIn("用户原话", job.prompt_text)
         self.assertIn("用户随后补充（", job.prompt_text)
-        self.assertIn(butler_handoff.only_this("负责人"), job.prompt_text)
+        self.assertIn(butler_handoff.CHECK_WORDS, job.prompt_text)
         # The card, the history and the thread: the lead's task, as before.
         self.assertEqual(job.user_text, TASK)
         self.assertEqual(json.loads(job.history_path.read_text().splitlines()[-1])["content"], TASK)
@@ -207,24 +206,19 @@ class OwnerWordsTest(LeadCase):
 
 
 class SwitchOffTest(LeadCase):
-    def test_off_the_hand_on_is_the_leads_task_alone_word_for_word(self):
-        self.lead_turn("om_owner_to_lead")
-        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}), \
-                mock.patch.object(butler_topics, "lead_heard", side_effect=AssertionError("read with the switch off")):
-            data, job = self.start()
-        self.assert_alone(job)
-        label = data["label"]
-        self.assertEqual(job.prompt_text, butler_handoff.handoff_prompt(
-            butler_handoff.START, label=label, title="记忆 P0 止血", task=TASK, owner=butler_handoff.Asked(lead="迁移账单")))
-        # The butler's own line before his words is the one it always was.
-        self.assertEqual(butler_handoff.ONLY_THIS, "原话里如果还有别的事，管家另有安排，你只做任务说明里的这件。")
+    """The switch once decided whether his words went on at all; it does not now."""
 
-    def test_off_project_send_keeps_no_message_number(self):
+    def test_off_the_hand_on_quotes_his_words_all_the_same(self):
+        self.lead_turn("om_owner_to_lead")
         with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
-            self.assertEqual(butler_projects.said_number(SimpleNamespace(args={"message": 2})), {})
-        with mock.patch.dict(os.environ, ON):
-            self.assertEqual(butler_projects.said_number(SimpleNamespace(args={})), {})
-            self.assertEqual(butler_projects.said_number(SimpleNamespace(args={"message": "2"})), {"message": 2})
+            _, job = self.start()
+        self.assert_quoted(job.prompt_text, WORDS)
+
+    def test_off_project_send_keeps_the_message_number_all_the_same(self):
+        for switch in ("0", "1"):
+            with self.subTest(switch), mock.patch.dict(os.environ, {topic_first.SWITCH: switch}):
+                self.assertEqual(butler_projects.said_number(SimpleNamespace(args={})), {})
+                self.assertEqual(butler_projects.said_number(SimpleNamespace(args={"message": "2"})), {"message": 2})
 
 
 class TriageDefaultTest(unittest.TestCase):

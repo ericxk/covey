@@ -12,7 +12,7 @@ from collections.abc import Callable
 
 from covey.feishu import message_request
 from covey.feishu.message_request import message_argv
-from covey.feishu.transport import INTERNAL_SERVER_CODES, call, last_failure, message_id_of, tried
+from covey.feishu.transport import INTERNAL_SERVER_CODES, call, last_failure, message_id_of, note_sent, tried
 
 # A card refused with these is not refused for what it shows: Markdown would fare no better (authentication),
 # or the key's earlier try must be settled first (rule 1), so the answer stays on the card's route.
@@ -72,6 +72,7 @@ def resolve_message_format(default_format: str, valid_formats: set[str], fallbac
 def _learn(payload, on_sent) -> None:
     """Hand ``on_sent`` the message ID in Feishu's answer to a send, when it names one."""
     message_id = message_id_of(payload)
+    note_sent(message_id)
     if on_sent is not None and message_id:
         on_sent(message_id)
 

@@ -36,7 +36,7 @@ from covey.core.text import feishu_reply_id
 from covey.core.topics import resolve_reply_target
 from covey.feishu.drive import DriveError, drive_call, drive_link, drive_upload, upload_chat_file
 from covey.feishu.message_request import reply_in_thread
-from covey.feishu.transport import CardErrorCode, CardWriteError, classify, set_failure
+from covey.feishu.transport import CardErrorCode, CardWriteError, classify, message_id_of, note_sent, set_failure
 
 DRIVE_ROOT_FOLDER = "Harness Bridge 产物"
 FOLDER = ("folder_token",)  # What a +create-folder answer must carry (drive_call ``need``).
@@ -429,6 +429,7 @@ class Artifacts:
             with resource_lock("artifact-delivery", str(ledger)):
                 saved = read_json(ledger) if state_router.exists(ledger) else {}
                 if saved.get("sent"):
+                    note_sent(str(saved.get("message_id") or ""))
                     return "该版本文件已发送到本话题，无需重复发送。"
                 if not saved.get("file_key"):
                     file_key = upload_chat_file(ctx.profile, source.name, temp)
@@ -451,7 +452,9 @@ class Artifacts:
                         params={"receive_id_type": "chat_id"})
                 if result is None:
                     raise ValueError("文件已上传但未能发送，请重试；不会重新执行原任务")
-                saved["sent"] = True
+                message_id = message_id_of(result)
+                note_sent(message_id)
+                saved.update(sent=True, **({"message_id": message_id} if message_id else {}))
                 write_json(ledger, saved)
             return ""
         finally:

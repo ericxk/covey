@@ -70,7 +70,7 @@ from covey.app.steer import source_watch
 from covey.core import agent_command, device_reap, group_reply, inbound_ledger, placement, storage_watch, turn_words
 from covey.core.run_dir import run_dir
 from covey.core.jobs import BridgeReplyJob as ReplyJob
-from covey.core.jobs import context_for_job, find_job_record, job_key, record_bridge_job_state, recover_stale_jobs
+from covey.core.jobs import ANCHOR_FIELDS, context_for_job, find_job_record, job_key, record_bridge_job_state, recover_stale_jobs
 from covey.core import timing
 from covey.core.spoken import said
 from covey.core.metrics import mark
@@ -343,8 +343,11 @@ class BridgeApp:
             if flat_lines:
                 body_text = "同话题串连续消息（合并判定）：\n" + "\n".join(flat_lines) + "\n\n" + enriched_text
         prompt = (access.sender_label(event) + "\n\n" + body_text) if group else enriched_text
+        # Where the message itself stands in Feishu (what it quotes, its thread): kept with the turn or the supplement it
+        # becomes, as the topic's history line keeps it.
+        anchor = {name: str(enriched.event[name]) for name in ANCHOR_FIELDS if enriched.event.get(name)}
         if supplement is not None:  # The butler's (app/butler/butler.py): a task of its family running may take the words.
-            taken = supplement(ctx, prompt, message_id, content=content, sender=sender, spoken=spoken)
+            taken = supplement(ctx, prompt, message_id, content=content, sender=sender, spoken=spoken, anchor=anchor)
             if isinstance(taken, type(ctx)):
                 ctx = taken  # A supplement the task refused: a track of its own, queued in its topic (app/butler/butler_tracks.py).
             elif taken:
@@ -375,6 +378,7 @@ class BridgeApp:
         listen_thread = str(event.get("thread_id") or "") if group_listen else ""
         listen_token = str(event.get("_group_listen_token") or "") if group_listen else ""
         submit = dict(prompt_content=sent, received_at=received_at, sender_id=sender, spoken=spoken,
+                      **({"anchor": anchor} if anchor else {}),
                       steer=(supplement is None and not group_uncertain),
                       **({"hold": apply_hold} if apply_hold else {}), **({"top": top} if top else {}),
                       **({"group_card_hold": True} if group_defer else {}),

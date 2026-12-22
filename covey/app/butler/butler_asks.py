@@ -67,7 +67,6 @@ _log = logging.getLogger(__name__)
 LEAD_FIELD = "ask_lead"
 FOLDER = "butler-asks"
 ASK_CHARS, WHY_CHARS, WORDS_CHARS = 400, 120, 200
-OWNER_WORDS_MAX = 8000  # Saved full owner words cap on a butler-asks record (truncated with ellipsis if longer).
 HANDOVER_HOPS = 12  # Cycle/depth bound when walking back answer- and retry_of chains.
 HANDOVER_RECENT_SECONDS = 24 * 3600  # Completed/failed handovers shown in a project lead's state pack.
 STATUS_RECEIPTS_KEPT = 6
@@ -485,10 +484,10 @@ def owner_words(state_dir, topic_id, message_id, key, *, steered: Asked = Asked(
     return asked(state_dir, key).words
 
 
-def summarize_words(words, limit=WORDS_CHARS) -> str:
-    """Short one-line preview of the owner's words for display: when a question-card answer skipped questions
-    (``answers.SKIPPED``), prioritize actual answers and owner supplements ahead of the skipped-question boilerplate so
-    the owner's real directive is never chopped off at ``limit``."""
+def summarize_words(words, limit: int | None = WORDS_CHARS) -> str:
+    """The owner's words on one line, for display at most ``limit`` characters (None: all of them): when a question-card
+    answer skipped questions (``answers.SKIPPED``), prioritize actual answers and owner supplements ahead of the
+    skipped-question boilerplate so the owner's real directive is never chopped off at ``limit``."""
     raw = str(words or "")
     if answers.SKIPPED in raw and raw.lstrip().startswith(answers.ANSWER_START):
         parts = answers.answer_parts(raw)
@@ -518,8 +517,9 @@ def summarize_words(words, limit=WORDS_CHARS) -> str:
             if skipped:
                 segments.append(f"跳过 {skipped} 题")
             if segments:
-                return cut("；".join(segments), limit)
-    return cut(" ".join(raw.split()), limit)
+                raw = "；".join(segments)
+    line = " ".join(raw.split())
+    return line if limit is None else cut(line, limit)
 
 
 def message_text(label, ask, words) -> str:
@@ -690,8 +690,6 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
         full_words = whole_words(record, words, state, shown=shown_said, steered=steered)
         full_owner = full_words or words
         saved_owner = model_words(full_owner)
-        if len(saved_owner) > OWNER_WORDS_MAX:
-            saved_owner = saved_owner[:OWNER_WORDS_MAX - 1].rstrip() + "…"
         items = carried(state, record, chat, steered=steered)
         text = message_text(label, ask["ask"], words)
         prompt = butler_prompt(text, label, full_words, items,

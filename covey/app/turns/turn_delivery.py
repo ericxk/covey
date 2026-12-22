@@ -31,7 +31,7 @@ from covey.core.history_storage import append_history
 from covey.core.text import cut, local_links, safe_text
 from covey.core.butler import traits_of, worded
 from covey.core.paths import tool_root
-from covey.feishu.transport import Failure, last_failure, set_failure
+from covey.feishu.transport import Failure, collect_sent, last_failure, set_failure
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE, record_attempt
 from covey.app import topic_links
 from covey.app.channels.plain_presenter import (
@@ -142,6 +142,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         # The answer card sent on its own (_answer_apart), saved as the job's answer_message_id: the pinned board
         # pins it for a 话题区's result (app/panels/pins.py).
         self.answer_message = ""
+        self.answer_fields: dict = {}  # The record's fields for every message the reply went out as (saved_send.answer_fields).
         self.audit_file = False  # Feishu's audit refused the saved reply: it went as a file (AnswerParts.refused_as_file).
         access = getattr(runtime, "access", None)
         from covey.app.access import topic_feishu_deliverable
@@ -220,11 +221,15 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.note_standalone_result(standalone_verified and not self.in_place and not self.silent, standalone_question)
         mark(job, 'delivery_started')
         set_failure(None)
-        delivered, updated = self.send(final_card, display_text, delivery_text, standalone_verified,
-                                       standalone_question)
-        if (self.lead_quiet or (not self.quiet_revisit and not self.in_place and project_loop.should_report_out(self))) \
-                and turn_source.behavior(job).own_delivery:
-            project_loop.report_out(self)  # Never raises; its questions still go as cards (deliver_questions).
+        with collect_sent() as sent_ids:
+            delivered, updated = self.send(final_card, display_text, delivery_text, standalone_verified,
+                                           standalone_question)
+            if (self.lead_quiet or (not self.quiet_revisit and not self.in_place and project_loop.should_report_out(self))) \
+                    and turn_source.behavior(job).own_delivery:
+                project_loop.report_out(self)  # Never raises; its questions still go as cards (deliver_questions).
+        # The task card first when it shows the reply itself.
+        on_card = str(getattr(job.progress, "message_id", "") or "") if self.in_place or updated else ""
+        self.answer_fields = saved_send.answer_fields(self.answer_message, [on_card, *sent_ids] if on_card else sent_ids)
         if not delivered and quick_held(job):
             # A quick answer that did not go out: its held card now, which says so with 重新投递 (finish_card).
             cards.reveal_held(ctx, job, "undelivered")
@@ -234,7 +239,10 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         # A polished reply's line keeps the reply as written, the polished one beside it: the web page shows the full one
         # first and can switch (data contract v97); Feishu got the polished one. Polishing only takes a completed reply,
         # whose delivered text is the final text.
-        history_meta: dict[str, Any] = {"job_id": job.job_id}
+        # Which messages carry the reply too, for a reader that starts from one (the line's own ``message_id`` stays unset:
+        # readers take that for the message it answers).
+        history_meta: dict[str, Any] = {"job_id": job.job_id, "job_key": job_key(job.message_id, job.job_id),
+                                        "answer_message_ids": self.answer_fields.get("answer_message_ids")}
         if self.plain_text:
             history_meta["plain_body"] = self.plain_text
         if self.quiet_skip:
@@ -265,7 +273,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                              final_text=turn.final_text, execution_status=execution_status, delivery_ok=bool(delivered),
                              delivery_error=delivery_failure.category if delivery_failure and not delivered else '',
                              delivery_retry_after=delivery_failure.retry_after if delivery_failure and not delivered else 0,
-                             **({"answer_message_id": self.answer_message} if self.answer_message else {}),
+                             **self.answer_fields,
                              **({"quiet_skip": True,
                                  "quiet_skip_reason": str(getattr(turn, "quiet_skip_reason", "") or "")}
                                 if self.quiet_skip else {}),
@@ -482,7 +490,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         heading = external_source_heading(self.ctx.state_dir, self.job.topic_id)
         body = f"【{heading}】\n{str(text or '').strip()}"
         try:
-            return bool(self.send_text(dataclasses.replace(self.ctx, reply_to_message_id=""), owner_chat, body, key))
+            with collect_sent():  # The owner's notice, not the answer the outside conversation gets.
+                return bool(self.send_text(dataclasses.replace(self.ctx, reply_to_message_id=""), owner_chat, body, key))
         except Exception as exc:  # noqa: BLE001 - private owner notice is best-effort
             self.runtime.log(f"isolated external owner notice failed job=#{self.job.job_id}: {type(exc).__name__}")
             return False
@@ -592,9 +601,11 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                                     and self._paint(original_card, "original-result")
                                     and not cards.body_cut(job))
                     # As a redelivery restores it (app/turns/redelivery.py), which has no task card to paint.
-                    delivered = saved_send.restore_original(
-                        ctx, job, turn.final_text, delivery_text, key=f"{prefix}-original-result-{job.message_id}",
-                        send=send_text, artifacts=artifacts, log=runtime.log, paint=paint)
+                    with collect_sent() as sent_ids:
+                        delivered = saved_send.restore_original(
+                            ctx, job, turn.final_text, delivery_text, key=f"{prefix}-original-result-{job.message_id}",
+                            send=send_text, artifacts=artifacts, log=runtime.log, paint=paint)
+                    self.answer_fields = saved_send.answer_fields(self.answer_message, sent_ids, self.answer_fields)
                 try:
                     failed_line = worded(f"任务 #{job.job_id} 的问题卡未能发送；原始回复已保留，请{retry_hint()} 重新投递。", job)
                     if self.isolated_external:
@@ -610,7 +621,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                 except Exception as exc:
                     runtime.log(f"question delivery notice failed: {exc}")
             record_job_state(ctx, job, turn.status, turn.status_message, delivery_ok=bool(delivered),
-                                 question_delivery_ok=bool(question_ok))
+                                 question_delivery_ok=bool(question_ok), **self.answer_fields)
         return delivered
 
     def delivered_note(self, fallback=DELIVERED_ELSEWHERE):

@@ -1,13 +1,19 @@
 """The model text of a quoted message (render_replied_message_context) and of a merged forward, nested forwards included
-(render_merge_forward_detail): each message's sender, time and text, and its images and files, downloaded."""
+(render_merge_forward_detail): each message's sender, time and text, and its images and files, downloaded. What Feishu
+returned for a merged forward is kept whole beside the topic's history (keep_original)."""
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
+from covey.core.attachments import MEDIA_DIR
+from covey.core.history_storage import FULL_TEXT_DIR
+from covey.core.locks import resource_lock
+from covey.core.state import read_for_write, write_json
 from covey.feishu import message_read
 from covey.feishu.mentions import quote_label_lines, with_mention_names
 from covey.feishu.message_parts import (CARD_NO_TEXT, collect_message_parts_named, content_field,
@@ -20,7 +26,10 @@ _log = logging.getLogger(__name__)
 
 
 MERGE_FORWARD_TYPE = "merge_forward"
-MAX_MERGE_FORWARD_ITEMS = 50
+MAX_MERGE_FORWARD_ITEMS = 500
+_SAFE_FORWARD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+# The line the model gets when something of a merged forward was left out: where the whole of it is (``keep_original``).
+ORIGINAL_HEAD = "合并转发原始记录（含上面省略的部分）："
 # Feishu replaces forwards nested past its own limit with this text.
 FEISHU_HIDDEN_FORWARD = "转发层数过多"
 
@@ -213,10 +222,12 @@ def render_replied_message_context(
         return "\n".join(lines)  # What is left of it is Feishu's placeholder, not the sender's words.
 
     if msg_type == MERGE_FORWARD_TYPE:
+        state = new_forward_state(owner=owner_id)
         lines.append(render_merge_forward_detail(parent_detail, parent_message_id=parent_id,
             media_dir=media_dir, profile=profile, downloader=(None if topic_root else downloader),
-            message_detail_fetcher=message_detail_fetcher, owner_id=owner_id))
-        return "\n".join(lines)
+            message_detail_fetcher=message_detail_fetcher, _state=state))
+        original = keep_original(media_dir, parent_id, parent_detail, state)
+        return "\n".join([*lines, original] if original else lines)
     body_text, specs = _merge_child_parts(item)
     resource_lines: list[str] = []
     if topic_root:
@@ -243,9 +254,43 @@ def render_replied_message_context(
     return "\n".join(lines)
 
 
-def _forward_failure(detail: Any, state: dict) -> str | None:
+def _omit(state: dict, reason: str, message_id: str) -> None:
+    """Something of the forward was left out: ``reason`` for the card, and with the message it is of for the kept original."""
+    state["omitted"].append(reason)
+    state["omitted_details"].append(f"{reason}（message_id={message_id}）" if message_id else reason)
+
+
+def keep_original(media_dir: Path, message_id: str, detail: Any, state: dict) -> str:
+    """Keep what Feishu returned for the merged forward ``message_id`` beside the topic's history, as
+    ``messages/<message id>-forward.json``: ``detail`` whole, the nested forwards read apart (``nested_details``), what the
+    model's text leaves out (``omitted``) and the forwards that could not be read (``failed``). A later reading replaces it
+    only when it got more of it. Returns the line for the model when something was left out and the file has it, else ''."""
+    folder = Path(media_dir)
+    if folder.name != MEDIA_DIR or not _SAFE_FORWARD_ID.fullmatch(message_id):
+        return ""
+    path = folder.parent / FULL_TEXT_DIR / f"{message_id}-forward.json"
+    record = {"message_id": message_id, "total_children": state["total"],
+              "omitted": list(dict.fromkeys(state["omitted_details"])), "failed": list(dict.fromkeys(state["unread"])),
+              "detail": detail, "nested_details": state["nested_details"]}
+
+    def missing(kept) -> tuple:
+        failed = kept.get("failed") or ()
+        return message_id in failed, len(failed)
+    try:
+        with resource_lock("forward-original", str(path)):
+            kept = read_for_write(path)
+            if not kept or missing(record) < missing(kept):
+                write_json(path, record, ensure_ascii=False, indent=1)
+    except (OSError, TypeError, ValueError) as exc:
+        _log.warning("merged forward original not saved message=%s error=%s", message_id, type(exc).__name__)
+        return ""
+    return f"{ORIGINAL_HEAD}`{path}`" if record["omitted"] and message_id not in record["failed"] else ""
+
+
+def _forward_failure(detail: Any, state: dict, message_id: str) -> str | None:
     """The whole text for a forward whose detail cannot be expanded, or None."""
     if not isinstance(detail, dict):
+        _omit(state, "详情格式异常", message_id)
         return "[合并转发详情格式异常，未展开]"
     if detail.get("ok") is False:
         error = detail.get("error")
@@ -253,7 +298,7 @@ def _forward_failure(detail: Any, state: dict) -> str | None:
             error_text = error.get("message") or error.get("msg") or json.dumps(error, ensure_ascii=False)
         else:
             error_text = str(error or "unknown error")
-        state["omitted"].append("展开失败")
+        _omit(state, "展开失败", message_id)
         return f"收到一条合并转发消息，但展开失败：{error_text}。可能是机器人无权查看原消息，这部分内容没有传给模型。"
     return None
 
@@ -266,8 +311,8 @@ def _is_forward_child(item: dict[str, Any], parent_message_id: str, tree: bool) 
     return not (tree and item.get("upper_message_id") != parent_message_id)
 
 
-def _forward_limit_line(state: dict, max_items: int) -> str:
-    state["omitted"].append(f"累计超过 {max_items} 条")
+def _forward_limit_line(state: dict, max_items: int, message_id: str) -> str:
+    _omit(state, f"累计超过 {max_items} 条", message_id)
     return f"[合并转发累计达到 {max_items} 条限制，后续未展开]"
 
 
@@ -278,10 +323,10 @@ def _nested_forward_refusal(child_id: str, state: dict, depth: int, max_depth: i
     if child_id in state["seen"]:
         return "[重复或循环引用的合并转发，已跳过]"
     if depth + 1 >= max_depth:
-        state["omitted"].append(f"嵌套超过 {max_depth} 层")
+        _omit(state, f"嵌套超过 {max_depth} 层", child_id)
         return f"[嵌套达到 {max_depth} 层限制，后续未展开]"
     if state["remaining"] <= 0:
-        return _forward_limit_line(state, max_items)
+        return _forward_limit_line(state, max_items, child_id)
     return None
 
 
@@ -345,7 +390,7 @@ def _forward_message_lines(
     if body_text:
         lines.append(body_text)
         if FEISHU_HIDDEN_FORWARD in body_text:
-            state["omitted"].append("飞书隐藏了过深的转发层")
+            _omit(state, "飞书隐藏了过深的转发层", item_id)
     elif msg_type == "interactive" and not resource_lines:
         lines.append(CARD_NO_TEXT)
     lines.extend(resource_lines)
@@ -376,7 +421,7 @@ def _nested_forward_lines(
     if tree and any(other.get("upper_message_id") == child_id for other in items):
         nested = detail  # Already in this response.
     else:
-        nested = fetch_detail_or_error(fetcher, child_id, profile)
+        nested = state["nested_details"][child_id] = fetch_detail_or_error(fetcher, child_id, profile)
     lines = [f"—— 嵌套转发 · 第 {depth + 2} 层 ——"]
     lines.append(render_merge_forward_detail(nested, parent_message_id=child_id,
         media_dir=media_dir, profile=profile, max_items=max_items, downloader=downloader,
@@ -406,8 +451,9 @@ def render_merge_forward_detail(
     if parent_message_id in state["seen"]:
         return "[重复或循环引用的合并转发，已跳过]"
     state["seen"].add(parent_message_id)
-    failure = _forward_failure(detail, state)
+    failure = _forward_failure(detail, state, parent_message_id)
     if failure is not None:
+        state["unread"].append(parent_message_id)
         return failure
 
     items = message_items(detail)
@@ -418,20 +464,24 @@ def render_merge_forward_detail(
     tree = any(item.get("upper_message_id") for item in items)
     children = [item for item in items if _is_forward_child(item, parent_message_id, tree)]
     if not children:
+        state["unread"].append(parent_message_id)
+        _omit(state, "没有可展开的子消息", parent_message_id)
         return "收到一条合并转发消息，但消息详情里没有可展开的子消息。"
 
     total = len(children)
+    if _depth == 0:
+        state["total"] = total
     truncated = total > max_items
     selected = children[:max_items]
     lines = [f"合并转发消息，共 {total} 条记录。"]
     if truncated:
         lines.append(f"仅解析前 {max_items} 条，后续内容已省略。")
-        state["omitted"].append(f"超过 {max_items} 条")
+        _omit(state, f"超过 {max_items} 条", parent_message_id)
     lines.append("")
 
     for idx, item in enumerate(selected, 1):
         if state["remaining"] <= 0:
-            lines.append(_forward_limit_line(state, max_items))
+            lines.append(_forward_limit_line(state, max_items, str(item.get("message_id") or "")))
             break
         state["remaining"] -= 1
         state["messages"] += 1
@@ -454,4 +504,5 @@ def render_merge_forward_detail(
 
 def new_forward_state(max_items: int = MAX_MERGE_FORWARD_ITEMS, owner: str = "") -> dict:
     return {"remaining": max_items, "seen": set(), "media_index": 0, "messages": 0,
-            "images": 0, "files": 0, "failed": 0, "omitted": [], "owner": owner, "names": {}}
+            "images": 0, "files": 0, "failed": 0, "omitted": [], "owner": owner, "names": {},
+            "total": 0, "omitted_details": [], "unread": [], "nested_details": {}}  # Those the kept original has (keep_original).

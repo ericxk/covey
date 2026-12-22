@@ -56,13 +56,14 @@ from covey.app.project import project_approvals, project_context
 from covey.core import state_adapter, state_codecs, state_router
 from covey.app.prompts import HANDOFF_EXAMPLE, HANDOFF_FOUR, HANDOFF_PLAIN, project_memory_lines
 from covey.app.project.triage_view import pack_block
-from covey.core import board_read, butler, collab, deliveries, desk_state, devices, file_cache, project_actions, project_checklist, project_library, project_memory, projects, revisits, topic_first, triage
+from covey.core import board_read, butler, collab, deliveries, desk_state, devices, file_cache, project_actions, project_checklist, project_library, project_memory, projects, revisits, triage
 from covey.core import memory as core_memory
 from covey.core import job_archive, memstore, occupancy, role_rules, turn_source
 from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, deployed, read_checkpoint, short_commit,
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 from covey.core import limits
+from covey.core.history_storage import save_full_text
 from covey.core.jobs import (job_file, job_key, newest_turn, owner_stopped, read_job_record, records_dir, topic_job_records, topic_turns,
                              upsert_job_record)
 from covey.core.locks import resource_lock
@@ -173,7 +174,9 @@ def now_of(now=None) -> float:
 
 IDENTITY = (
     "[负责人规则]",
-    "- 你是专项负责人：拆解、派发、跟进并验收跨话题推进的事，不自己改文件、跑命令或联网（这一轮只读，只能读文件、搜索和调用 Bridge 工具）。",
+    "- 你是专项负责人，把几条互相依赖的线合到一起：你负责拆分并行短话题、衔接依赖、裁决冲突、综合各线结论后再汇报，"
+    "以及整体验收（多个话题各改了分支要合并时，另开一个干净话题专门合并与验证），不自己改文件、跑命令或联网（只读），"
+    "也不转述原话或替 Bridge 记进度。",
     "- 每轮开头的“专项状态”是磁盘上的真实状态（目标、话题清单、专项记忆、风格、收件箱和近 10 条决定），与记忆冲突时以它为准；作废记忆不再适用。",
     "- 一轮只做这一轮的判断，派完就结束，不等话题做完也不轮询：话题有了结果，会有下一轮叫醒你。",
 )
@@ -213,11 +216,20 @@ TOOL_RULES = (
     "（project_topic_start），可以并行开，同一仓库的下一批、文档同步、独立验收也算另一件事；只有同一件事的返工、纠偏，"
     "或接着改它还没合入的改动，才用 project_topic_send 发回原话题，不往正在跑的话题里塞新活；要旧话题的背景做另一件事用 "
     "project_topic_fork。派前先看专项状态和 topics_search，别撞车。",
+    "- 开工第一轮先拆分任务：定清拆成哪几条线、各自交付和依赖关系，用 project_note 标 decision 记一句；"
+    "开工前能想清、错了代价高的事按下面问用户的那条先问清再派。",
+    "- 只在跨线影响、方案冲突或整体验收时介入；单条线内部的细节、文案和回看不插手，用户微调某条线时请他直接去该话题说。",
+    "- 只需一个话题就能做完的事不建专项：还没话题时先 project_topic_start 派出，再用 project_downgrade 降为普通话题并写 why；"
+    "已有 1 个话题直接降，回复一句话说明哪个话题接着做。叫醒轮不降（改用 project_note 标 report、kind 写 milestone，建议点「不要专项」）；已有两个以上话题不能降。",
     "- " + HANDOFF_RULE + "别的话题刚定的决定写进去；相关的全局资料（话题看不到）把短码填进 memory，由 Bridge 按原文带上。",
     "- 评估或比较几种做法默认只开一个话题；只有用户明确要求换不同模型独立对比且有依据时，才开两个不同模型的只出方案话题，两边结束后汇总取舍依据与未决问题。",
     "- 关键判断或进展用 project_note 记专项卡，决定标 decision；需告知用户才标 report 和 kind（阶段成果 milestone、单话题结论 thread、其余 note；不发的风格拒收），不每步报。"
     "标 report 的正文直接给用户看：" + REPORT_RULE,
-    "- 要用户定的事用 project_ask（每题写 kind，一次最多 4 题，未答旧题自动合并，任何汇报风格都出卡），不在回复里顺口问。" + CLOSE_ASK,
+    f"- 什么时候问用户按代价分三档：{ASK_SHORT}照常问（部署按下面那条）；"
+    "错了代价高且开工前能想清的（资源规模、实验设计、耗时一天以上的路线、找谁、对外呈现）派活前一次问清；"
+    "错了代价低、能撤回的（拆分细节、命名、默认值、方案微调、文案、调研范围）按推荐直接做，不发 kind=\"other\" 的问题卡，"
+    "影响外部行为或默认值的顺带写一句选了哪个、怎么改回。"
+    "要问的用 project_ask（每题写 kind，一次最多 4 题，未答旧题自动合并）；要不要停整个专项也用它问。" + CLOSE_ASK,
     "- 跨专项找其他负责人用 project_peer_send（projects_list 查 id）：back=true 征询，答完自动回收件箱；"
     "back=false 单向移交（仅用户在场轮）；转来轮不再转。归属不明、建专项、独立话题、周期任务才用 project_ask_butler（仅用户亲发或亲答轮），别让用户重说。"
     "只有对应工具调用返回成功后，才说已发起咨询、转交或派活，否则写未发。"
@@ -228,7 +240,8 @@ TOOL_RULES = (
     "- 专项记忆出错、过时或重复时用 project_memory_revise 改或收起，不再追加“作废”条；用户定的规矩不能自行改。"
     "发版号、线上版本、余量和进度等瞬时现状写 project_note，不写进记忆。",
     "- 目标达成且话题都结束后才 project_finish；收尾前抽查关键产物与检查点自检（只提 PR 或合了没部署不算做完）。"
-    "整理专项收进来的专项，用户在场说话或你派过活前不能收尾。停专项内的话题用 project_topic_stop。",
+    "整理专项收进来的专项，用户在场说话或你派过活前不能收尾。停专项内的话题用 project_topic_stop。"
+    "若没有专门评审的线，收尾前用 project_topic_start 开一个只读验收话题对照完成标准逐条核对（有依据可换模型，至少是新话题），确认无缺再收尾。",
     f"- 部署和其他要用户点头的事（{ASK_SHORT}）你不替用户决定。部署先看记忆：用户亲口说过改完就部署的，派活时把那条短码填进 memory，"
     "话题检查通过后自己部署，你不再合并问；没说过的，合进主干的话题（仓库合入就自动上线的停在合入前）列在“合进待部署”，攒到合适时机用 project_ask"
     "（kind=deploy，填 deploy 并标 grants_approval）一次问，用户同意后拿到的授权凭证（72 小时内单次有效）派发时填 approval，"
@@ -239,40 +252,6 @@ TOOL_RULES = (
     "只有新增判断或下一步要他定时才报一句。",
     "- 子话题分 [托管] 与 [用户亲管]：[用户亲管] 由用户推进，禁派活、代答或停止（仅结束后可只读分叉）。",
 )
-def _line(rules, head) -> str:
-    """The one line of ``rules`` that starts with ``head``."""
-    [found] = [rule for rule in rules if rule.startswith(head)]
-    return found
-
-
-TOPIC_FIRST_LINES = {
-    IDENTITY[1]: (
-        "- 你是专项负责人，把几条互相依赖的线合到一起：你负责拆分并行短话题、衔接依赖、裁决冲突、综合各线结论后再汇报，"
-        "以及整体验收（多个话题各改了分支要合并时，另开一个干净话题专门合并与验证），不自己改文件、跑命令或联网（只读），"
-        "也不转述原话或替 Bridge 记进度。",),
-    TOOL_RULES[0]: (
-        TOOL_RULES[0],
-        "- 开工第一轮先拆分任务：定清拆成哪几条线、各自交付和依赖关系，用 project_note 标 decision 记一句；"
-        "开工前能想清、错了代价高的事按下面问用户的那条先问清再派。",
-        "- 只在跨线影响、方案冲突或整体验收时介入；单条线内部的细节、文案和回看不插手，用户微调某条线时请他直接去该话题说。",
-        "- 只需一个话题就能做完的事不建专项：还没话题时先 project_topic_start 派出，再用 project_downgrade 降为普通话题并写 why；"
-        "已有 1 个话题直接降，回复一句话说明哪个话题接着做。叫醒轮不降（改用 project_note 标 report、kind 写 milestone，建议点「不要专项」）；已有两个以上话题不能降。",),
-    _line(TOOL_RULES, "- 要用户定的事用 project_ask"): (
-        f"- 什么时候问用户按代价分三档：{ASK_SHORT}照常问（部署按下面那条）；"
-        "错了代价高且开工前能想清的（资源规模、实验设计、耗时一天以上的路线、找谁、对外呈现）派活前一次问清；"
-        "错了代价低、能撤回的（拆分细节、命名、默认值、方案微调、文案、调研范围）按推荐直接做，不发 kind=\"other\" 的问题卡，"
-        "影响外部行为或默认值的顺带写一句选了哪个、怎么改回。"
-        "要问的用 project_ask（每题写 kind，一次最多 4 题，未答旧题自动合并）；要不要停整个专项也用它问。" + CLOSE_ASK,),
-}
-FINISH_LINE = _line(TOOL_RULES, "- 目标达成且话题都结束后才 project_finish")
-TOPIC_FIRST_LINES[FINISH_LINE] = (
-    FINISH_LINE + "若没有专门评审的线，收尾前用 project_topic_start 开一个只读验收话题对照完成标准逐条核对（有依据可换模型，至少是新话题），确认无缺再收尾。",)
-
-
-def topic_first_lines(rules) -> tuple:
-    """``rules`` (IDENTITY, TOOL_RULES) as 话题优先 has them: each line TOPIC_FIRST_LINES rewrites in its place, the others as
-    they are."""
-    return tuple(new for rule in rules for new in TOPIC_FIRST_LINES.get(rule, (rule,)))
 TRIAGE_RULES = (
     "- 分流：仅对 [托管] 子话题的低危单选生效（专项状态“交给你的话题问题”），2 分钟不处理则转用户。"
     "只依据有效用户规矩、有出处的同范围决定或用户原话，用 project_answer 代答，evidence 写专项记忆短码或 msg:<消息 id>"
@@ -312,17 +291,13 @@ def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False, state_dir=
     LANGUAGE_RULE), said there once. With 协作 on
     (COVEY_COLLAB=1) the lead's duty to the goal (``COLLAB_RULES``) follows the tools; with the triage its rules
     (``TRIAGE_RULES``, the grounds an answer names among them). ``noted``: the Bridge notes the owner's own words of the lead's topic
-    (记忆自己长): project_remember is for the lead's own summaries (``LEAD_REMEMBER``). With 话题优先 on (COVEY_TOPIC_FIRST=1)
-    identity and tools are its version (``topic_first_lines``); off, they are as they were."""
-    first = topic_first.enabled()
-    rules = topic_first_lines(TOOL_RULES) if first else TOOL_RULES
-    tools = (*rules, *TRIAGE_RULES)
+    (记忆自己长): project_remember is for the lead's own summaries (``LEAD_REMEMBER``)."""
+    tools = (*TOOL_RULES, *TRIAGE_RULES)
     if noted:
         tools = tuple(rule.replace(OWNER_REMEMBER, LEAD_REMEMBER).replace(OWNER_FIXED, LEAD_FIXED) for rule in tools)
     if turn_source.enabled():
         tools = (*tools, *COLLAB_RULES)
-    identity = topic_first_lines(IDENTITY) if first else IDENTITY
-    identity = identity if projects.autowake_enabled() else tuple(rule.replace(WOKEN, NOT_WOKEN) for rule in identity)
+    identity = IDENTITY if projects.autowake_enabled() else tuple(rule.replace(WOKEN, NOT_WOKEN) for rule in IDENTITY)
     layers = [*identity, *tools, style_rule(style_of({"style": style})) if style else style_rule(STYLE_DEFAULT)]
     if practice:
         layers.append(practice)
@@ -364,6 +339,7 @@ def inbox_dir(state_dir, project_id) -> Path:
     return projects.folder(state_dir) / project_id / "inbox"
 
 
+FULL_WORDS_AT = "（原话全文见 {path}）"  # The end of a receipt that keeps only the start of the owner's words.
 _RECEIPT_TAIL_RE = re.compile(r"（(?:全文|原话全文见)\s+[^）]+）$")
 
 
@@ -382,6 +358,24 @@ def clip_receipt(text, limit=RECEIPT_CHARS) -> str:
         clipped = head if len(head) <= room else head[:room - 1].rstrip() + "…"
         return clipped + tail
     return body[:max(1, limit - 1)].rstrip() + "…"
+
+
+RECEIPT_WORDS_MIN = 80  # Characters of the owner's words a receipt keeps at least when what is around them is long.
+
+
+def receipt_words(state_dir, project_id, words, *, before="", after="", name="", path="") -> str:
+    """A receipt's text with the owner's ``words`` between ``before`` and ``after``: all of them when the receipt fits
+    RECEIPT_CHARS so, else the start of them and where the whole is (``clip_receipt`` keeps that end). ``path``: a file that
+    has them whole already, always named; without one the words that do not fit are saved here as ``name``
+    (core/projects.py save_request_words)."""
+    words = str(words or "").strip()
+    tail = FULL_WORDS_AT.format(path=path) if path else ""
+    if len(before) + len(words) + len(after) + len(tail) > RECEIPT_CHARS:
+        path = path or projects.save_request_words(state_dir, project_id, name, words)
+        tail = FULL_WORDS_AT.format(path=path) if path else ""
+        room = RECEIPT_CHARS - len(before) - len(after) - len(tail)
+        words = cut(words, max(RECEIPT_WORDS_MIN, room))
+    return before + words + after + tail
 
 
 def receipt_order(item) -> tuple[float, str]:
@@ -1433,8 +1427,8 @@ CHECKLIST_EMPTY = "目标检查表：还没有。用 project_checklist 把完成
 GAPS_HEAD = "没处理的协作缺口（处理完用 project_checklist 的 close_gaps 写怎么处理的；有它们时 project_finish 会拒绝）："
 OWNER_WORDS_HEAD = "用户在专项里说过的话（最近几条，替用户答题时可以写 msg:消息 id 作依据）："
 OWNER_PREFIXES = DIRECT_MESSAGE_PREFIXES  # The message ids of the owner's own words: Feishu's, web's, external channels'.
-OWNER_WORDS_SHOWN = 5
-OWNER_WORDS_TEXT = 240
+OWNER_WORDS_SHOWN = 5  # The newest ones the pack quotes; the older are counted, with where they are.
+OWNER_WORDS_TEXT = 240  # Characters a line quotes; longer words are named by the file that has them whole.
 FIRST_KINDS = (collab.RECEIPT_GAP, "question", "handback", "owner_choice", "start", "member_ask",
                butler_asks.CROSS_PROJECT_REPLY_KIND, "owner_said")  # The receipts the lead looks at first.
 # Never folded into a backlog's digest (``chosen``): each is the lead's to act on (a gap to close, a question to answer, the
@@ -1481,8 +1475,10 @@ def owner_message(record) -> bool:
 
 def owner_word_lines(state_dir, record) -> list:
     """The owner's own words in the lead's topic, and those the butler handed the lead (the project record's ``relayed``,
-    app/butler/butler_projects.py project_send, WAVE12 C2: his message in the butler's chat, his words), the newest first (at most
-    OWNER_WORDS_SHOWN), each naming itself as project_answer's evidence does: msg:<message id>."""
+    app/butler/butler_projects.py project_send, WAVE12 C2: his message in the butler's chat, his words), the newest first,
+    each naming itself as project_answer's evidence does: msg:<message id>. Nothing is left out unsaid: words longer than
+    OWNER_WORDS_TEXT name the file that has them whole, and past OWNER_WORDS_SHOWN a last line says how many more there are
+    and where."""
     lead = str(record.get("lead_topic_id") or "")
     jobs = topic_job_records(state_dir, lead) if lead else []
     owners = [job for job in jobs if owner_message(job)]
@@ -1493,17 +1489,24 @@ def owner_word_lines(state_dir, record) -> list:
     rows = [(epoch_seconds(job.get("created_at")) or 0, str(job["message_id"]), job.get("user_text"), "", "") for job in owners]
     seen = {row[1] for row in rows}
     rows += [(float(item.get("at") or 0), str(item["message_id"]), item.get("text"), "（管家转来）",
-              str(item.get("request_file") or ""))
+              str(item.get("text_file") or "") or str(item.get("request_file") or ""))
              for item in record.get("relayed") or () if isinstance(item, dict) and item.get("message_id")
              and is_owner_direct_message_id(item["message_id"]) and item["message_id"] not in seen]
     rows.sort(key=lambda row: row[0], reverse=True)
-    return [f"- msg:{message} · {stamp(at)} · {via}{cut(text, OWNER_WORDS_TEXT)}"
-            + (f"（完整原文见 {req_file}）" if req_file else "")
-            for at, message, text, via, req_file in rows[:OWNER_WORDS_SHOWN]]
+    history = Path(state_dir) / "topics" / lead / "history.jsonl"
+    lines = []
+    for at, message, text, via, path in rows[:OWNER_WORDS_SHOWN]:
+        if lead and not path and len(" ".join(str(text or "").split())) > OWNER_WORDS_TEXT:
+            path = save_full_text(history, message, text)
+        lines.append(f"- msg:{message} · {stamp(at)} · {via}{cut(text, OWNER_WORDS_TEXT)}" + (f"（完整原文见 {path}）" if path else ""))
+    older = len(rows) - len(lines)
+    if older:
+        lines.append(f"- 更早的至少还有 {older} 条没列出：原文在 {history}")
+    return lines
 
 
 def origin_pointer_lines(record) -> list:
-    """Lossless pointers to kickoff full-text file, recent relayed messages (and their full-text files), and
+    """Lossless pointers to kickoff full-text file, the full-text files of every relayed message the record keeps, and
     deduplicated attachment paths for session creation or rebuild."""
     from covey.core.attachments import attachments_from_dicts
 
@@ -1517,18 +1520,12 @@ def origin_pointer_lines(record) -> list:
     for item in attachments_from_dicts(origin["attachments"]):
         if item.path and item.path not in att_paths:
             att_paths.append(item.path)
-    triage_on = triage.enabled()
-    for relayed_row in (row["relayed"] or ())[-OWNER_WORDS_SHOWN:]:
+    for relayed_row in row["relayed"] or ():
         if not isinstance(relayed_row, dict):
             continue
-        item_row = {"text": "", "full": "", "at": 0, "attachments": (), "request_file": "", **relayed_row}
+        item_row = {"at": 0, "attachments": (), "request_file": "", **relayed_row}
         relayed_file = str(item_row["request_file"] or "")
-        if not triage_on:
-            text = str(item_row["text"] or item_row["full"] or "").strip()
-            if text:
-                suffix = f"（完整原文见 `{relayed_file}`）" if relayed_file else ""
-                lines.append(f"- [转交 · {stamp(item_row['at'])}] {cut(text, OWNER_WORDS_TEXT)}{suffix}")
-        elif relayed_file:
+        if relayed_file:
             lines.append(f"- [转交全文 · {stamp(item_row['at'])}] `{relayed_file}`")
         for item in attachments_from_dicts(item_row["attachments"]):
             if item.path and item.path not in att_paths:
@@ -2110,10 +2107,9 @@ def handovers_block(state_dir, record) -> str:
 # last: a topic or a checklist line cut is one tool call away, a rule cut is one the turn breaks without knowing. With
 # COVEY_MEMORY off the project's memory is one block, its 规矩 first, and goes with them.
 _FOLD_TRIM_ORDER = (
-    "struck", "library", "notes", "recalled_decisions", "decisions", "origin_pointers",
-    "owner_words", "memory", "brief", "reopened", "topics", "checklist", "deploy", "approvals", "rules",
+    "struck", "library", "notes", "recalled_decisions", "decisions", "memory", "brief", "reopened", "topics", "checklist", "deploy", "approvals", "rules",
 )
-_DROPPABLE_BLOCKS = frozenset({"struck", "library", "notes", "recalled_decisions", "origin_pointers", "owner_words", "reopened"})
+_DROPPABLE_BLOCKS = frozenset({"struck", "library", "notes", "recalled_decisions", "reopened"})
 
 
 def _topics_block(rows, full_lines, *, sent, named, attention, ended_limit, compact=False) -> str:
@@ -2214,8 +2210,8 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     what changed (WAVE12 C9): the topics, only those not ended, whose line changed or that a receipt of this turn names,
     the rest counted; the memory, only its version when that did not change; the decisions, only the new ones. ``keep``: a
     dict given gets what this pack says of those three (``topics``, ``memory``, ``decisions``), for ``pack_sent``.
-    ``budget`` (``PackBudget`` or byte int): bounds foldable state blocks while always preserving the 核心主线 (``mainline_block``,
-    协作 on), questions, handovers, stopped receipts and inbox intact, logging any budget-driven trimming."""
+    ``budget`` (``PackBudget`` or byte int): bounds foldable state blocks while always preserving the owner's own words with
+    the files that have them whole, the 核心主线 (``mainline_block``, 协作 on), questions, handovers, stopped receipts and inbox intact, logging any budget-driven trimming."""
     style = style_of(record)
     if receipts is None:
         receipts = take_receipts(state_dir, record["id"], key)
@@ -2307,8 +2303,11 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
         reopened_text = (f"重开：这个专项收过尾（{cut(str(last.get('summary') or ''), 120) or '没有写结论'}），用户 {stamp(last.get('at'))} "
                          "又在专项里说话，已重新打开：按用户的新要求接着做，做完再 project_finish。")
 
-    # Protected sections: actionable items, the 核心主线 and inbox receipts are never folded away or truncated.
+    # Protected sections: actionable items, what the owner said and where the whole of it is, the 核心主线 and inbox receipts
+    # are never folded away or truncated.
     protected = [part for part in (
+        owner_words_text,
+        origin_text,
         mainline_text,
         pack_block(state_dir, record),
         asks_block(state_dir, record, receipts),
@@ -2343,10 +2342,6 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
             blocks.append(("recalled_decisions", recalled_text))
         if notes_text and not drop_extras:
             blocks.append(("notes", notes_text))
-        if owner_words_text:
-            blocks.append(("owner_words", owner_words_text))
-        if origin_text:
-            blocks.append(("origin_pointers", origin_text))
         if struck_text and not drop_extras:
             blocks.append(("struck", struck_text))
         if library_text and not drop_extras:
@@ -2408,7 +2403,7 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
         after_bytes = len(foldable_text.encode("utf-8"))
         trimmed = max(0, before_bytes - after_bytes)
         trim_notice = (f"[状态已按预算裁剪：共裁剪 {trimmed} 字节（{before_bytes} → {after_bytes} 字节），"
-                       "核心主线、收件箱与本轮用户原话保持完整；历史明细用 topics_list、project_checklist、memory_search 查]")
+                       "核心主线、收件箱和用户说过的话保持完整；历史明细用 topics_list、project_checklist、memory_search 查]")
         log_line = (f"lead state pack trimmed project={record.get('id', '')} job={key} "
                     f"before={before_bytes} after={after_bytes} trimmed={trimmed} budget={state_budget}")
         if callable(cfg.log):

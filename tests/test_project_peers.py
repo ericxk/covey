@@ -213,7 +213,8 @@ class PeerSendTest(PeerCase):
         answer = self.peer(steered, ask="上限多少", back=True)
         self.assertTrue(answer["ok"], answer)
         prompt = find_job_record(self.state, answer["data"]["job_key"])["prompt_text"]
-        self.assertIn("那一轮的原话（开头）：\n评测要并发跑三组，问问配额那边上限", prompt)
+        self.assertIn("那一轮的原话（全文，和上面的说明一起核对）：\n", prompt)
+        self.assertIn("> 评测要并发跑三组，问问配额那边上限", prompt)
         self.assertNotIn("[Bridge 唤醒]", prompt)
 
         relayed = wake(32, "main-relay-peer32", "管家转来：问问配额", "")

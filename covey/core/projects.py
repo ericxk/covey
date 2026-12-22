@@ -39,7 +39,7 @@ from covey.core.process_env import env_flag
 from covey.core import limits, skill_scope
 from covey.core.locks import resource_lock
 from covey.core import state as cstate
-from covey.core.state import keyed_json_path, read_object, write_json
+from covey.core.state import keyed_json_path, read_object, write_json, write_private_text
 
 ENV = "COVEY_PROJECTS"  # ``1``: on; anything else, unset too: off.
 logger = logging.getLogger(__name__)
@@ -943,6 +943,34 @@ def read_full_text_file(path) -> str | None:
     except OSError as exc:
         logger.warning("project full-text file unreadable path=%s error=%s", path, exc)
         return None
+
+
+def save_request_words(state_dir, project_id, name, words) -> str:
+    """The owner's ``words`` whole in ``projects/<id>/requests/<name>.md``, for a record or a receipt that keeps only the start of
+    them; the file's path, '' for no words or when it could not be written (logged)."""
+    cleaned = str(words or "").strip()
+    if not cleaned:
+        return ""
+    target = folder(state_dir) / str(project_id) / "requests" / f"{name}.md"
+    try:
+        write_private_text(target, cleaned + "\n")
+    except OSError as exc:
+        logger.warning("project full text not saved project=%s name=%s error=%s", str(project_id)[:8], name, type(exc).__name__)
+        return ""
+    return str(target)
+
+
+def relayed_words(row) -> tuple[str, str]:
+    """(the owner's words, what the butler's model read of them) of a ``relayed`` row of a project's record
+    (app/butler/butler_projects.py relayed), each whole: from its file when the row keeps only the start of it. A file that
+    cannot be read is said so, with the start the row has."""
+    def whole(field) -> str:
+        kept, path = str(row.get(field) or ""), str(row.get(f"{field}_file") or "")
+        if not path:
+            return kept
+        saved = read_full_text_file(path)
+        return unreadable_full_text_notice(path, kept) if saved is None else saved
+    return whole("text"), whole("full")
 
 
 def unreadable_full_text_notice(path, fallback_text: str = "") -> str:

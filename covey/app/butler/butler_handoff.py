@@ -28,8 +28,8 @@ hand-on carries one (``Asked.grant``, app/project/project_approvals.py line: the
 carries none and how a topic of a project deploys then (core/checkpoint.py MEMBER_DEPLOY_RULE, and the extension setting
 ``deploy_notes`` for what a deployment of the company adds).
 
-With 话题优先 on (core/topic_first.py, T993), a lead's hand-on in a turn the owner is in also quotes what he said in it, after
-the lead's task, headed by LEAD_QUOTE (``only_this`` of the lead): his message in the lead's topic or on the web page, or the
+A lead's hand-on in a turn the owner is in also quotes what he said in it, after the lead's task, headed by LEAD_QUOTE
+(CHECK_WORDS: what in his words counts): his message in the lead's topic or on the web page, or the
 butler's turn whose words its project_send handed the lead (app/butler/butler_topics.py ``lead_heard``). A wake-up of the lead's,
 a 到点回来看, the continuation of an answer quote nothing. The card, the history and the thread's line still show the lead's
 task alone.
@@ -267,8 +267,8 @@ def _sender(delivery) -> str:
     return str(requeue.get("sender_id") or "") if isinstance(requeue, dict) else ""
 
 
-def _supplement_display(text) -> str:
-    """Display words of a supplement for cards and history: redact inline local paths and fold a raw merged-forward body
+def short_words(text) -> str:
+    """The short form of a message's model text for cards and history (a supplement's, a member topic's ask): redact inline local paths and fold a raw merged-forward body
     to its summary head so cards never leak local paths and ``materials`` keeps forwarded content under MATERIAL_HEAD."""
     base = redact_inline_attachments(message_words(text))
     if not _FORWARD_LEAD.match(base):
@@ -286,7 +286,7 @@ def asked(state_dir, job_key) -> Asked:
         return Asked()
     prompt = str(record.get("prompt_text") or record.get("user_text") or "")
     first, *merged = prompt.split(MERGED)
-    words = [_display_words(record.get("user_text"), first)] + [_supplement_display(part) for part in merged]
+    words = [_display_words(record.get("user_text"), first)] + [short_words(part) for part in merged]
     at = _began(record)
     said, texts = [("\n".join(word for word in words if word), at)], [prompt]
     full = ["\n\n".join(part for part in map(model_words, (first, *merged)) if part)]
@@ -306,7 +306,7 @@ def asked(state_dir, job_key) -> Asked:
                           model_words(text), listed(text), _sender(delivery)))  # In its request: taken.
     for delivery in _supplements(state_dir, record, job_key, at):
         text = str(delivery.get("text") or "")
-        said.append((_supplement_display(text), float(delivery.get("saved_at") or 0)))
+        said.append((short_words(text), float(delivery.get("saved_at") or 0)))
         full.append(model_words(text))
         texts.append(text)
         ids.append(str(delivery.get("mid") or ""))
@@ -502,15 +502,12 @@ def lead_note(kind, name, project, noun, *, grant="") -> str:
     return said + "\n" + rights + granted
 
 
-def only_this(who="管家") -> str:
-    """The line before the owner's words quoted whole, which may ask for more than this hand-on (another topic's, another
-    project's): ``who`` (the butler, a project's lead) has the rest in hand."""
-    return f"原话里如果还有别的事，{who}另有安排，你只做任务说明里的这件。"
-
-
-ONLY_THIS = only_this()
-LEAD_QUOTE = ("负责人派活时用户在场，下面附上他这一轮的原话（引用），和任务说明一起核对要求和边界，别漏掉关键约束。"
-              + only_this("负责人"))
+# The line before the owner's words quoted whole: what in them counts for this hand-on. They may ask for more than it (one
+# message often goes to several topics at once), so what is plainly another topic's is left to that topic; what bears on this
+# one counts even where the task leaves it out.
+CHECK_WORDS = ("原话里和这件事有关的要求、边界和不许做的事都算数，任务说明漏写的以原话为准；"
+               "明显是别的话题的事不用动手。")
+LEAD_QUOTE = "负责人派活时用户在场，下面附上他这一轮的原话（引用），和任务说明一起核对，别漏掉关键约束。" + CHECK_WORDS
 
 
 def note(kind, *, label, title, owner: Asked, source="") -> str:
@@ -524,14 +521,14 @@ def note(kind, *, label, title, owner: Asked, source="") -> str:
         return lead_note(kind, name, owner.lead, noun, grant=owner.grant)
     who = f"用户 {owner.clock} " if owner.clock else "用户"
     done = "你的回复就是这一轮的结论，由 Bridge 发给用户。"
-    settled = f"原话里开话题或转交的安排管家已办完，你就是{here}：直接做事，不要再试图开话题或切话题。{ONLY_THIS}"
+    settled = f"原话里开话题或转交的安排管家已办完，你就是{here}：直接做事，不要再试图开话题或切话题。{CHECK_WORDS}"
     if kind == STEER:
         current = name or "本" + noun
         return (f"{NOTE} 管家转来{who}的补充（在{where}说的），你仍在{current}的这一轮里："
-                f"把它并进手上的工作，不要再试图开话题或切话题。{ONLY_THIS}")
+                f"把它并进手上的工作，不要再试图开话题或切话题。{CHECK_WORDS}")
     if kind == NEXT:
         return (f"{NOTE} 你在{noun}{name}。管家把{who}在{where}的消息转给你作为下一轮，"
-                f"下面是任务说明和用户原话。直接做事，不要再试图开话题或切话题。{ONLY_THIS}{done}")
+                f"下面是任务说明和用户原话。直接做事，不要再试图开话题或切话题。{CHECK_WORDS}{done}")
     opened = (f"管家按{who}在{where}的消息，从 {source} 分叉出这个{noun}（带 {source} 上下文），"
               if kind == FORK and source else f"管家按{who}在{where}的消息开了这个{noun}，")
     return f"{NOTE} 你在{noun}{name}。{opened}下面是任务说明和用户原话。{settled}{done}"
@@ -564,6 +561,9 @@ def materials(words, full) -> tuple:
         typed = "\n".join(line for line in words.split("\n") if not line.startswith("[合并转发")).strip()
         head, base = (base[:-len(typed)].strip(), typed) if typed and base.endswith(typed) else (base, "")
     material = "\n\n".join(part for part in (head, tail) if part)
+    start = " ".join(words.split())
+    if start.endswith("…") and base and " ".join(base.split()).startswith(start[:-1].rstrip()):
+        return base, material  # ``words`` is the start of what he wrote, cut for display: ``full`` has all of it.
     if not material and words and full.startswith(words + "\n\n"):
         material = full[len(words):].strip()
     return (words, material) if material else (full, "")
@@ -652,8 +652,8 @@ PLAIN_DELIVERY_ANCHOR = (
 def handoff_prompt(kind, *, label, title, task, owner: Asked, items=(), extra="", source="") -> str:
     """What the topic's model gets: the Bridge's ``note``, the butler's task (its ``extra`` line after it), the owner's
     words quoted, and the attachments block of ``items`` (those handed on, by their paths: ``carry``). A lead's (``owner.lead``) hands on
-    its task; only with 话题优先 on and the owner in its turn (app/butler/butler_topics.py handed and lead_heard: ``owner.said``)
-    are his words of that turn quoted after it, headed LEAD_QUOTE."""
+    its task; with the owner in its turn (app/butler/butler_topics.py handed and lead_heard: ``owner.said``) his words of that
+    turn are quoted after it, headed LEAD_QUOTE."""
     who = "负责人" if owner.lead else "管家"
     parts = [note(kind, label=label, title=title, owner=owner, source=source),
              f"任务说明（{who}整理）：\n" + task + (f"\n{who}补充：{extra}" if extra else "")]

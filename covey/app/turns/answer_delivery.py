@@ -13,7 +13,7 @@ from covey.core import placement, projects
 from covey.app.launch.switch_handoff import topic_controls
 from covey.core.jobs import find_job_record, job_key, job_field, quick_held
 from covey.core.saved_results import FILE_BYTES, display_saved_reply, saved_delivery_key, saved_delivery_kind
-from covey.feishu.transport import last_failure, set_failure
+from covey.feishu.transport import collect_sent, last_failure, set_failure
 
 # The line after a saved reply Feishu's audit refused even masked (feishu/delivery.py), sent as a file instead (#24).
 AUDIT_FILE_NOTE = "飞书内容审核拦下了这条回答（打码后也没通过），原文作为文件发在上面。"
@@ -95,7 +95,8 @@ class AnswerParts:
         self.audit_file = True
         self.runtime.log(f"answer of job #{job.job_id} refused by Feishu's audit even masked; sent as a file")
         try:
-            self.send_text(where, job.chat_id, AUDIT_FILE_NOTE, f"{self.prefix}-audit-file-{job.message_id}")
+            with collect_sent():  # Why it is a file, not a part of the reply.
+                self.send_text(where, job.chat_id, AUDIT_FILE_NOTE, f"{self.prefix}-audit-file-{job.message_id}")
         except Exception as exc:  # noqa: BLE001 - the file is out; the line is an extra
             self.runtime.log(f"audit file note failed: {type(exc).__name__}")
         set_failure(None)

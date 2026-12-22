@@ -57,7 +57,7 @@ from covey.app.launch_models import available_models
 from covey.cards.topic_card import topic_card
 from covey.app.butler.relay_targets import said_message as said_message_of
 from covey.core import criteria, desk_state, devices, butler, butler_settings, dispatch_records, projects, reply_check, state_adapter, triage, turn_source
-from covey.core import lead_only, placement, topic_first
+from covey.core import lead_only, placement
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.store import directory_store
 from covey.core.attachments import attachment_block
@@ -370,7 +370,9 @@ def _member_ask_payload(state_dir, job_key) -> tuple[butler_handoff.Asked, tuple
             if not full_text:
                 full_text = butler_handoff.model_words(str(mine.get("owner_words") or ""))
             if full_text:
-                said.append((butler_asks.summarize_words(full_text), at))
+                # His own words apart from what came with them (``butler_handoff.materials``): as the record has them, else
+                # what the model's text says of itself (a record of before, one whose words are all of it).
+                said.append((str(mine.get("owner_said") or "") or butler_handoff.short_words(full_text), at))
                 full.append(full_text)
             if topic:
                 roots.insert(0, state / "topics" / topic / "incoming_media")
@@ -571,8 +573,7 @@ SAVED_ATTACHMENT_TTL = 24 * 3600  # Wake-up fallback only reuses owner attachmen
 def handed(env, request, ctx, *, extra_seen=()):
     """(the owner's message the request's butler turn answers, the attachments of it the call hands ``ctx``'s
     topic, by the paths the Bridge saved them at: butler_handoff.carry). A project's lead's call hands on its own words
-    (Asked with ``lead``; nothing said, but with 话题优先 on what the owner said in the lead's turn he is in, quoted
-    after its task: ``lead_heard``) and the files of its own turn (all by default when ``attachments`` is omitted; none
+    (Asked with ``lead``, what the owner said in the lead's turn he is in quoted after its task: ``lead_heard``) and the files of its own turn (all by default when ``attachments`` is omitted; none
     for ``[]``/``["none"]``; or only those named). Omitted ``attachments`` on a pure wake-up with no attachments of its
     own never pulls historical saved attachments; only explicit ``attachments`` (such as ``["图片 1"]`` or ``["all"]``)
     falls back to the latest saved owner attachments within SAVED_ATTACHMENT_TTL. Default forwarding and wake-up
@@ -581,7 +582,7 @@ def handed(env, request, ctx, *, extra_seen=()):
     lead = lead_of(env, request)
     if lead is not None:
         chosen = request.args.get("attachments")
-        heard = lead_heard(env.state_dir, request.job_key) if topic_first.enabled() else butler_handoff.Asked()
+        heard = lead_heard(env.state_dir, request.job_key)
         said = {"said": heard.said, "full": heard.full} if heard.said else {}
         grant = granted(request)
         if chosen in ("none", [], ["none"]):
@@ -814,24 +815,20 @@ def _latest_project_words(state_dir, job) -> butler_handoff.Asked:
         return butler_handoff.Asked()
     candidates = []
     for index, row in enumerate(record.get("relayed") or ()):
-        if not isinstance(row, dict):
-            continue
-        raw_text = butler_handoff.model_words(str(row.get("text") or ""))
-        raw_full = butler_handoff.model_words(str(row.get("full") or ""))
-        text = raw_text or raw_full
-        if text:
-            full = raw_full or text
-            at = float(row.get("at") or 0)
-            candidates.append((at, index, "relayed", butler_handoff.Asked(said=((text, at),), full=(full,))))
+        if isinstance(row, dict):  # Those without words (files alone) are passed over below.
+            candidates.append((float(row.get("at") or 0), index, "relayed", row))
     current_key = str((job or {}).get("key") or "")
     for prior in topic_job_records(state, topic) if topic else ():
         key = str(prior.get("key") or "")
         if key and key != current_key and _is_lead_owner_input(prior):
             candidates.append((epoch_seconds(prior.get("created_at")) or 0, len(candidates), "job", key))
     candidates.sort(key=lambda item: (item[0], item[1]))
-    for _, _, kind, payload in reversed(candidates):
+    for at, _, kind, payload in reversed(candidates):
         if kind == "relayed":
-            return payload
+            text, full = map(butler_handoff.model_words, projects.relayed_words(payload))
+            if text or full:
+                return butler_handoff.Asked(said=((text or full, at),), full=(full or text,))
+            continue
         heard = _spoken(butler_handoff.asked(state, payload))
         if heard.said:
             return heard

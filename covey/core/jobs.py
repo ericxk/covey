@@ -50,6 +50,9 @@ class RunState:
 EXTRA = {"extra": True}
 
 
+ANCHOR_FIELDS = ("parent_id", "root_id", "thread_id")  # A Feishu message event's; a job keeps each as ``incoming_<name>``.
+
+
 def _state(default=None, *, factory=None):
     """State a job gains while it is queued, run and shown, declared so no reader needs a default.
     Before it was declared it was set ad hoc, so handoff and queued files carry it in "extras", and
@@ -133,6 +136,12 @@ class BridgeReplyJob:
     # Bound when the queued card is created; never retarget an old card to an older task.
     # None is a legacy/unbound job; 0 means there was no preceding task.
     steer_target_job_id: int | None = None
+    # Where the message that started it stands in Feishu (ANCHOR_FIELDS): what it quotes, the root and the thread it is in;
+    # '' when it has none, or no Feishu message of a person's started it (``reply_to_message_id`` is where the answer goes).
+    # Saved in its record only when set; its task runner does not need them (app/turns/runner_spawn.py).
+    incoming_parent_id: str = _state("")
+    incoming_root_id: str = _state("")
+    incoming_thread_id: str = _state("")
     # Cross-channel reply routing metadata for external plain-text channels; saved only when non-empty.
     reply_channel: str = _state("")
     reply_account: str = _state("")
@@ -769,7 +778,8 @@ def record_bridge_job_state(
         payload["polished_final_text"] = str(job.polished_final_text)
     if getattr(job, "polished_source_fingerprint", ""):
         payload["polished_source_fingerprint"] = str(job.polished_source_fingerprint)
-    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id", "web_reply"):
+    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id", "web_reply",
+                     *(f"incoming_{name}" for name in ANCHOR_FIELDS)):
         val = str(getattr(job, ch_field, "") or "").strip()
         if val:
             payload[ch_field] = val

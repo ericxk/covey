@@ -751,7 +751,7 @@ cancelled、superseded：终态
   - 记下的卡带一个摘要（`digest`：卡和当时授权正文一起的 sha256），重投时用这次授权的正文重算，对不上或没有摘要（旧记录）就当没记下（规则 5）。
   - 没记下的（首发前任务进程就退了，或记录已过 7 天被清理）按任务记录和保存的执行过程重画；但这个键的卡已经发过（回执在）时不发重画的卡，记 `reconciliation_required` 停在 outbox，回复“可能已经送达”，不自动重发（规则 1、5）。
   - 以文件发的回答，文件之后跟一张产物与详情小卡（同样的头像行，你那句话收在它下面），重投也一样。
-  - 一张卡放不下的回答（JSON 超过 `ANSWER_CARD_BYTES`，按加了 T 号链接后的一次序列化 JSON 量）分几张卡发（`cards/pages.py` 的 `answer_pages`）：每张同样的头像行写“1/3”，产物和输入/输出在最后一张，放不下时跟小卡；`outgoing` 的 `pages` 记下每张卡和它那段 Markdown（只有一张卡时不记，摘要和老版本的一样），重投原样逐张发，第 n 张键 `<键>-p<n>`；`answer_message_id` 是第一张，产物和记忆行写在带产物的那张。
+  - 一张卡放不下的回答（JSON 超过 `ANSWER_CARD_BYTES`，按加了 T 号链接后的一次序列化 JSON 量）分几张卡发（`cards/pages.py` 的 `answer_pages`）：每张同样的头像行写“1/3”，产物和输入/输出在最后一张，放不下时跟小卡；`outgoing` 的 `pages` 记下每张卡和它那段 Markdown（只有一张卡时不记，摘要和老版本的一样），重投原样逐张发，第 n 张键 `<键>-p<n>`；`answer_message_id` 是第一张，产物和记忆行写在带产物的那张。`answer_message_ids` 按发出顺序列出这份回答的每一条消息（各张卡、改走 Markdown 的分段、文件、后面的小卡、直接显示回答的任务卡），任务记录和 `history.jsonl` 的回答行都有，后者另带 `job_key`；重投补发的并进任务记录（`feishu/transport.py` 的 `collect_sent`、`app/turns/saved_send.py` 的 `answer_fields`）。用户发来的消息引用了谁、在哪个串里，记在任务记录的 `incoming_parent_id`、`incoming_root_id`、`incoming_thread_id`（没有就不写）；管家把它收成补充时，记在那一行历史的 `parent_id`、`root_id`、`thread_id`。
   - 没记下、而这个键已按 Markdown 发过（老版本超长时这样发）的，重投仍整段按 Markdown 发同样的键（`feishu/delivery.py` 的 `markdown_tried`），产物与详情跟小卡。
   - 卡片可能已送达时不换格式；飞书明确拒收时改走 Markdown，同一段正文不会两条路线都可能送达。
 - **暂停的问题和恢复原文**：问题正文（超过 `FILE_BYTES` 发文件）和问题控件失败后恢复原文，首发和重投都用 `app/turns/saved_send.py` 的 `send_paused`、`restore_original`。问题正文只在没发任务卡的管家安静一轮发到顶层，其余回到它回复的位置；恢复原文先写回任务卡（重投没有任务卡可写），再发消息，最后发文件。

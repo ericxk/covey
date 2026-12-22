@@ -153,7 +153,6 @@ TOKEN_JOBS_KEPT = projects.TOKEN_JOBS_KEPT
 EXECUTING = frozenset({"running", "cancel_requested"})
 COUNTED = ENDED | {"waiting_user"}  # A turn waiting for the owner's answer has used its tokens too.
 RECEIPT_ENDS = ("done", "failed", "cancelled")  # What a member's receipt says; an interrupted turn goes on by itself.
-SAID = 600  # Characters of the owner's words in an ``owner_said`` receipt.
 RECEIPT_CHARS = project_lead.RECEIPT_CHARS  # Shared receipt budget so full-text paths are never chopped off.
 END_SUMMARY_CHARS = 600  # Characters of a member's summary kept in a ``thread_end`` receipt.
 SAID_MIN = 80  # ... which its artifacts' paths leave at least (end_receipt).
@@ -1134,10 +1133,14 @@ def heard(state_dir, topic_id, text) -> None:
         if record.get("state") not in (projects.ACTIVE, projects.PAUSED, projects.DONE):
             return
         label = topic_label(Path(state_dir), topic_id) or topic_id[:8]
+        said = " ".join(str(text or "").split())
+        # Named by its words: the same message heard twice writes the same file.
+        name = "said-" + hashlib.sha256(f"{topic_id}\n{said}".encode("utf-8")).hexdigest()[:16]
+        receipt = project_lead.receipt_words(state_dir, found.id, said, before=f"用户在 {label} 里说：", name=name)
         if desk_state.effective_custody(state_dir, topic_id) == desk_state.CUSTODY_OWNER:
-            project_lead.add_passive_receipt(state_dir, found.id, "owner_said", f"用户在 {label} 里说：{cut(text, SAID)}", thread=topic_id)
+            project_lead.add_passive_receipt(state_dir, found.id, "owner_said", receipt, thread=topic_id)
         else:
-            project_lead.add_receipt(state_dir, found.id, "owner_said", f"用户在 {label} 里说：{cut(text, SAID)}", thread=topic_id)
+            project_lead.add_receipt(state_dir, found.id, "owner_said", receipt, thread=topic_id)
         def change(data):
             data["owner_at"] = time.time()
             if projects.folded(data):

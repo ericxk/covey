@@ -14,7 +14,7 @@ from typing import Any
 from covey.core import gates
 from covey.core import agent_command, background, board_read, channel_ids, desk_state, devices, failure, home, placement, timing, turn_source, web_sync
 from covey.core.channel_ids import is_owner_direct_message_id
-from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record, topic_job_records
+from covey.core.jobs import ANCHOR_FIELDS, BridgeReplyJob, carry_device, find_job_record, topic_job_records
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.metrics import mark, run_start, took_text
 from covey.core.model_settings import recorded_model_settings, recorded_work_mode
@@ -914,6 +914,7 @@ class Submission:
         source: dict | None = None, top: str = "", handoff: dict | None = None, handoff_ref: dict | None = None,
         web_reply: str = "", group_card_hold: bool = False, group_listen: bool = False,
         group_listen_thread_id: str = "", group_listen_token: str = "", spoken: list | None = None,
+        anchor: dict | None = None,
     ) -> BridgeReplyJob | None:
         """Submit one message of ctx's topic as a new job of this Harness; ``sender_id`` is who sent it.
         ``hold``: seconds it waits before it starts (the butler's, app/butler/butler.py). ``policy_retry``: an
@@ -928,6 +929,7 @@ class Submission:
         reply of a turn the web page started in an outside 直答话题 goes (core/agent_command.py WEB_REPLY), '' for any other.
         ``spoken``: what people said themselves in it (core/spoken.py), from where the message came in; none says that nobody did
         (``content`` is then the Bridge's or an agent's wording, and no quote is proved by it).
+        ``anchor``: what the Feishu message quotes and its thread (core/jobs.py ANCHOR_FIELDS), kept in the job's record.
         In a task runner it raises RuntimeError before anything is written or sent (Runtime.refuse_new_job): a runner never
         starts a job."""
         self.runtime.refuse_new_job()
@@ -961,6 +963,8 @@ class Submission:
             recent_questions=recent_user_questions(history_snapshot, content),
             history_snapshot=history_snapshot, recovery_context=recovery_context, title=title, sender_id=sender_id,
         )
+        job.incoming_parent_id, job.incoming_root_id, job.incoming_thread_id = (
+            str((anchor or {}).get(name) or "") for name in ANCHOR_FIELDS)
         carry_device(job, ctx)
         ctx_ch = str(getattr(ctx, "channel", "") or "").strip()
         opts = getattr(ctx, "options", None) or {}

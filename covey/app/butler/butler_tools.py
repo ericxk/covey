@@ -983,17 +983,16 @@ def topic_stop(env, request):
 
 NO_OWNER_MESSAGE = ("没有代答 {topic}：这一轮不是用户的消息开的（取不到用户原话），不能替用户回答。等用户自己在话题里回答，"
                     "或用户在私聊里说了答案后再调 question_answer。")
-OWNER_WORDS = 120  # Characters of the owner's words the answer's 补充说明 quotes.
 
 
 def proxy_note(owner) -> str:
     """The 补充说明 of an answer the butler gives on the owner's words (``owner``: butler_handoff.Asked of its turn): PROXY_NOTE
-    and what he said, the start of it, so the topic and the owner see the answer's ground."""
-    words = " ".join(owner.words.split())
+    and all he said (his own words, without what he forwarded or quoted), so the topic and the owner see the answer's ground."""
+    words = owner.words.strip()
     if not words:
         return PROXY_NOTE
     clock = f"（{owner.clock}）" if owner.clock else ""
-    return PROXY_NOTE + f"用户原话{clock}：{words[:OWNER_WORDS]}{'…' if len(words) > OWNER_WORDS else ''}"
+    return PROXY_NOTE + f"用户原话{clock}：{words}"
 
 
 def _topic_display(env, topic_id) -> str:

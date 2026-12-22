@@ -549,7 +549,7 @@ class Butler:
             return str(data.get("harness_id") or app.spec.name)
 
     def supplement(self, app, chat, ctx, prompt, message, *, bare=False, content="", sender="", spoken=None, target=None,
-                   fresh=None, quoted="", late=None, submit_holder=None):
+                   fresh=None, quoted="", late=None, submit_holder=None, anchor=None):
         """True when this turn took ``prompt`` (or may have: rule 6, it is not sent again); False to queue it behind.
         One the turn then certainly never takes (refused, or ended unread) becomes a turn of its own as it would have
         been queued now (``content``, ``sender``, ``spoken``; app/steer/steering.py requeue_lost): its ``requeue`` in the record.
@@ -564,6 +564,7 @@ class Butler:
         router saw no live task, the usual path): a turn that is live now came after it, and ``late()``, a track of its
         own, is the answer, except when concurrent bare messages (such as back-to-back voice notes delayed by media
         rate limits) meet a held joinable bare job on slot 0, in which case they merge into it instead of splitting.
+        ``anchor``: where the message stands in Feishu (core/jobs.py ANCHOR_FIELDS), kept on its history line.
         All None: as ever."""
         steering = app.steering
         # Serialize back-to-back bare messages (e.g. burst voice notes) through slot-0 creation so two concurrent
@@ -611,7 +612,7 @@ class Butler:
         requeue = {"text": content or prompt, "prompt": prompt, **({"sender_id": sender} if sender else {})}
         try:
             saved = steering.deliver_steer(ctx, job, prompt, message, asked="" if bare else message_words(prompt),
-                                           requeue=requeue, spoken=spoken)
+                                           requeue=requeue, spoken=spoken, history_extra=anchor)
         except SteerUncertain:
             self.runtime.log(f"main thread supplement uncertain job=#{job.job_id} message={message[-10:]}")
             inbound_ledger.note(ctx.state_dir, message, "supplement", topic_id=job.topic_id, job_id=job.job_id)

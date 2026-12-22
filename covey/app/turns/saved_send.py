@@ -50,7 +50,7 @@ from covey.core.state import read_object, write_json
 from covey.core.topics import topic_label, topic_title
 from covey.core.trace_store import load_trace
 from covey.feishu.outgoing_images import figure_images
-from covey.feishu.transport import Failure, set_failure
+from covey.feishu.transport import Failure, note_sent, set_failure
 
 OUTGOING = "outgoing"  # The answer-cards record's field ``keep`` writes.
 TAIL_LEAD = "上面是这一轮的回答，产物和详情在这里"
@@ -257,6 +257,16 @@ def send_saved(ctx, job, text, outgoing, *, send, artifacts, log):
         if sent and listed:
             answer_cards.register(ctx.state_dir, key, "tail", sent[0], outgoing.tail, outgoing.status)
     return delivered, message
+
+
+def answer_fields(answer_message, sent, record=None) -> dict:
+    """The job record's fields naming the messages its answer went out as: ``answer_message_id``, the answer card (the
+    first of several), when there is one, and ``answer_message_ids``, every message that carries it, in order (each page,
+    Markdown part, file and the small card after it: ``sent``, feishu/transport.py collect_sent), after those an earlier
+    send of the job ``record`` saved. {} when none is known."""
+    ids = list((record or {}).get("answer_message_ids") or ())
+    ids += [message_id for message_id in dict.fromkeys((answer_message, *sent)) if message_id and message_id not in ids]
+    return {**({"answer_message_id": answer_message} if answer_message else {}), **({"answer_message_ids": ids} if ids else {})}
 
 
 def send_pages(where, chat_id, outgoing, send):
@@ -488,6 +498,8 @@ def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", we
     if report.outcome == SEND_SENT:
         set_failure(None)
         _remember_sent(runtime, ctx, target, report.message_ids)
+        for message_id in report.message_ids:
+            note_sent(message_id)
         return True, (report.message_ids[0] if report.message_ids else "")
     last = report.last_result
     code = str(getattr(last, "error_code", "") or "").strip()

@@ -16,6 +16,7 @@ The lead has its own tools (app/project/project_tools.py): ``butler_only`` refus
 Rule 6 (AGENTS.md): a steer that may have arrived is never sent twice."""
 from __future__ import annotations
 
+import hashlib
 import time
 from pathlib import Path
 
@@ -170,7 +171,7 @@ def lead_prompt(name, text, owner, items=(), *, cross_project=None) -> str:
 
     lead_head = (f"{butler_handoff.NOTE} 用户在私聊里对专项「{name}」说了话，由管家转给你；这是用户触发的一轮，不是自动唤醒，你的回复会由 Bridge "
                  "发给用户，第一行写结论或去向；只是派活、给话题加话，就一个话题一行（交给谁、做什么、结果回到哪里）。按他的意思调整专项：开话题、给话题加话、记决定或改风格就用 project_* 工具。"
-                 "原话里如果还有别的事（别的专项、别的话题的），管家另有安排，你只管这个专项里说明的这一件。")
+                 "原话和管家的说明一起核对：原话里和这个专项有关的要求、边界和不许做的事都算数，说明漏写的以原话为准；明显是别的专项、别的话题的事不用接手。")
     if isinstance(cross_project, dict) and cross_project.get("back") and cross_project.get("back_to"):
         asker = str(cross_project["back_to"])
         lead_head += (f"\n注意：这次是 {asker} 发起的征询，要结论交回它。请在本轮直接给出明确结论和依据，"
@@ -284,7 +285,7 @@ def _send(env, request, chat, state, text, path, token):
         items = butler_topics._filter_undelivered(state, (ctx,), items)
     if items and projects.memory_enabled():
         topics_root = (state / "topics").resolve()
-        for item in items[:5]:
+        for item in items:
             try:
                 fpath = Path(item.path).resolve()
                 if fpath.parent.name == "incoming_media" and topics_root in fpath.parents and fpath.is_file():
@@ -391,26 +392,25 @@ def hand_back_note(env, request, ctx, lead, text, cross_ask) -> str:
 
 
 def said_number(request) -> dict:
-    """{"message": n} for project_send's record when the call named the n-th of its turn's messages (T957) and 话题优先 is on
-    (core/topic_first.py, T993): what the lead hands on in that turn quotes that message alone (app/butler/butler_topics.py
-    lead_heard). {} otherwise: the record as before."""
+    """{"message": n} for project_send's record when the call named the n-th of its turn's messages (T957): what the lead hands
+    on in that turn quotes that message alone (app/butler/butler_topics.py lead_heard). {} otherwise."""
     from covey.app.butler.butler_handoff import message_number
-    from covey.core import topic_first
 
     number = message_number(request.args.get("message"))
-    return {"message": number} if number is not None and topic_first.enabled() else {}
+    return {"message": number} if number is not None else {}
 
 
 RELAYED = "relayed"  # The project record's list of the owner's words the butler handed its lead (WAVE12 C2).
 RELAYED_KEPT = 20
-RELAYED_TEXT = 600
-RELAYED_FULL = 1600
+RELAYED_INLINE = 1600  # Characters of the words a row keeps itself; longer ones whole in a file of their own (``*_file``).
 
 
 def relayed(state_dir, project_id, owner, job_key, *, steer, items=(), request_file="", log=None) -> None:
     """The owner's words and carried attachments of the butler turn ``owner`` handed to the lead, kept on the project record
     (``RELAYED``: message_id, text, full when longer, attachments when any, at, job, steer): read by owner_word_lines,
-    triage grounds, and wake-up follow-on dispatches. Nothing without his message (``message_id``). Never raises."""
+    triage grounds, and wake-up follow-on dispatches. The record is read all the time: words past RELAYED_INLINE are kept
+    whole beside it, the row having the start of them and the file (``text_file``, ``full_file``; core/projects.py
+    relayed_words reads them back). Nothing without his message (``message_id``). Never raises."""
     from covey.core.attachments import attachment_dicts
 
     text = owner.words.strip() or owner.model_words.strip()
@@ -419,10 +419,17 @@ def relayed(state_dir, project_id, owner, job_key, *, steer, items=(), request_f
         return
     full = owner.model_words.strip()
     saved_items = attachment_dicts(items) if items else []
+    stem = "relayed-" + hashlib.sha256(f"{owner.message_id}\n{job_key}".encode("utf-8")).hexdigest()[:16]
+
+    def kept(field, words) -> dict:
+        if len(words) <= RELAYED_INLINE:
+            return {field: words}
+        path = projects.save_request_words(state_dir, project_id, f"{stem}-{field}", words)
+        return {field: cut(words, RELAYED_INLINE), f"{field}_file": path} if path else {field: words}
     latest_at = max((float(at) for _, at in owner.said if at), default=0.0) or owner.at or time.time()
-    row = {"message_id": owner.message_id, "text": cut(text, RELAYED_TEXT), "at": latest_at,
+    row = {"message_id": owner.message_id, **kept("text", text), "at": latest_at,
            "job": str(job_key or ""), "steer": bool(steer),
-           **({"full": cut(full, RELAYED_FULL)} if full and full != text else {}),
+           **(kept("full", full) if full and full != text else {}),
            **({"request_file": str(request_file)} if request_file else {}),
            **({"attachments": saved_items} if saved_items else {}),
            **({"empty_forward": True} if empty_forward else {})}

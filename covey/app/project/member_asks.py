@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import logging
 import time
 from pathlib import Path
 
@@ -14,31 +13,9 @@ from covey.core.attachments import attachment_dicts
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import find_job_record, job_key
 from covey.core.locks import resource_lock
-from covey.core.state import read_for_write, write_json, write_private_text
+from covey.core.state import read_for_write, write_json
 from covey.core.statuses import retry_pending, retry_queued
 from covey.core.text import cut
-
-
-_log = logging.getLogger(__name__)
-
-
-def _save_member_words(state: Path, project_id: str, key: str, full_text: str, log=None) -> str:
-    """Persist lossless owner full words under ``projects/<pid>/requests/member-<hash>.md``; '' when empty."""
-    cleaned = str(full_text or "").strip()
-    if not cleaned:
-        return ""
-    digest = hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:16]
-    target = projects.folder(state) / str(project_id) / "requests" / f"member-{digest}.md"
-    try:
-        write_private_text(target, cleaned + "\n")
-        return str(target)
-    except OSError as exc:
-        msg = f"member ask full text not saved project={str(project_id)[:8]}: {type(exc).__name__}"
-        if log is not None:
-            log(msg)
-        else:
-            _log.warning("%s", msg)
-        return ""
 
 
 def _pick_member_ask(cp: dict) -> tuple[dict | None, bool]:
@@ -53,11 +30,11 @@ def _pick_member_ask(cp: dict) -> tuple[dict | None, bool]:
     return None, False
 
 
-def _build_receipt_text(label: str, ask: dict, words: str, *, full_file: str, back: bool, items: list) -> str:
-    said = butler_asks.summarize_words(words, butler_asks.WORDS_CHARS)
+def _build_receipt_text(state: Path, project_id: str, label: str, ask: dict, words: str, *, full_file: str, back: bool,
+                        items: list) -> str:
+    """The receipt of a member topic's ask in the lead's inbox, the owner's words last: whatever gives way to the receipt's
+    size is the end of them (``full_file`` has them whole), never why he asked, the files or where the result goes."""
     parts = [f"{label} 收到用户在场协作请求，请你直接接手：{ask['ask']}"]
-    if said:
-        parts.append(f"用户原话：{said}")
     if ask.get("why"):
         parts.append(f"原因：{ask['why']}")
     if items:
@@ -68,10 +45,9 @@ def _build_receipt_text(label: str, ask: dict, words: str, *, full_file: str, ba
         parts.append(f"要求做完交回 {label}（你用 project_topic_start 或 project_topic_send 派出的话题、project_peer_send（back=true）"
                      f"找的别的专项负责人做完后，Bridge 会自动把结论交回 {label}，你不用转述或等；一轮接了几个话题的求助时不自动交回，"
                      "你答完再转）")
-    body = "；".join(parts)
-    if full_file:
-        body += f"（原话全文见 {full_file}）"
-    return body
+    said = butler_asks.summarize_words(words, None)
+    return project_lead.receipt_words(state, project_id, said, before="；".join(parts) + ("；用户原话：" if said else ""),
+                                      path=full_file)
 
 
 def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict, *, redirected: bool = False) -> bool:
@@ -136,11 +112,11 @@ def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict, *, redi
         full_words = butler_asks.whole_words(record, words, state, shown=shown_said)
         full_owner = full_words or words
         saved_owner = model_words(full_owner)
-        if len(saved_owner) > butler_asks.OWNER_WORDS_MAX:
-            saved_owner = saved_owner[:butler_asks.OWNER_WORDS_MAX - 1].rstrip() + "…"
+        said = model_words(words)  # What he wrote, apart from what came with it (a forward's messages, the message he quoted).
         items = butler_asks.carried(state, record, chat)
-        full_file = _save_member_words(state, pid, key, full_owner, log=gateway.runtime.log)
-        receipt_text = _build_receipt_text(label, ask, words, full_file=full_file, back=want_back, items=items)
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+        full_file = projects.save_request_words(state, pid, f"member-{digest}", full_owner)
+        receipt_text = _build_receipt_text(state, pid, label, ask, words, full_file=full_file, back=want_back, items=items)
         mine = {
             "job_key": key, "job_id": record.get("job_id"), "topic_id": topic, "chat_id": chat,
             "message_id": mid, "ask": ask["ask"], "why": ask["why"],
@@ -150,6 +126,7 @@ def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict, *, redi
             **({"background": ask["background"]} if ask.get("background") else {}),
             **({"back": True} if want_back else {}),
             **({"owner_words": saved_owner} if saved_owner else {}),
+            **({"owner_said": said} if said and said != saved_owner else {}),
             **({"full_text_file": full_file} if full_file else {}),
             **({"attachments": attachment_dicts(items)} if items else {}),
         }

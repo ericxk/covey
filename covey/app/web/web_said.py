@@ -23,6 +23,7 @@ from covey.core.attachments import ATTACHMENTS_HEADER, FAILED_HEADER, redact_inl
 from covey.core.jobs import find_job_record
 from covey.core.message_ref import EDIT_HEAD, RECALL_HEAD
 from covey.core.text import cut
+from covey.feishu.forward import ORIGINAL_HEAD
 
 BY = ("owner", "butler", "lead", "auto")
 NOT_ANSWERED = "没答"
@@ -199,8 +200,8 @@ def _clean_quote_text(raw: str) -> tuple[str, str]:
             continue
         if _META_ID_LINE.match(stripped) or stripped.startswith(_TOPIC_ROOT_BOILERPLATE):
             continue
-        if _UPGRADE_LINE.fullmatch(stripped) or _UNUSEFUL_QUOTE.match(stripped):
-            continue
+        if _UPGRADE_LINE.fullmatch(stripped) or _UNUSEFUL_QUOTE.match(stripped) or stripped.startswith(ORIGINAL_HEAD):
+            continue  # The last names a local file, for the model alone.
         if stripped.startswith(_REPLIED_PREFIX):
             if not is_forward:
                 who = _META_TYPE_TS.sub("", stripped.split("：发送者 ", 1)[1]).strip()

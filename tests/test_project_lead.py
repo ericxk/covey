@@ -85,7 +85,7 @@ class RulesTest(Case):
     def test_the_rules_are_layered_and_end_with_the_practice_layer(self):
         base = project_lead.lead_rules()
         self.assertTrue(base.startswith("[负责人规则]"))
-        self.assertIn("这一轮只读", base)  # On whichever Harness the lead runs (core/harness.py LEAD).
+        self.assertIn("（只读）", base)  # On whichever Harness the lead runs (core/harness.py LEAD).
         self.assertNotIn("Claude Code", base)
         self.assertIn("project_topic_start", base)
         self.assertNotIn("管家规则", base)
@@ -1143,8 +1143,9 @@ class OwnerThereTest(ToolsCase):
     T831 of a conflict (project_topic_send) and opened T852 and T853 (project_topic_start). Every one of them got the
     owner's whole reply quoted, and his files, in place of the lead's task: T831 said it got words that were not its
     business, the history, the cards, the threads and the page showed them as what it was asked, and T852 hung its thread
-    under his reply and took the message's alias from the lead. A turn the lead woke up in, or one the butler handed it
-    (``main-``), had none of this: the lead's words alone. Now the lead's words are its own whatever its turn answers."""
+    under his reply and took the message's alias from the lead. Now the lead's words are its own whatever its turn answers:
+    what each of them shows. What the owner said in that turn is quoted in the topic's prompt alone, whole, after the lead's
+    task, to check it against (app/butler/butler_topics.py lead_heard)."""
 
     def setUp(self):
         super().setUp()
@@ -1178,12 +1179,21 @@ class OwnerThereTest(ToolsCase):
         self.answer = answer
         return answer["data"], self.job(request_id)
 
-    def assert_the_leads_alone(self, job, task):
-        """``job`` (a turn the lead handed on) was handed ``task`` and the lead's note alone: no word or file of the owner's."""
-        for words in (OWNER_WORDS, OWNER_MORE, "用户原话", "用户随后补充", "收到的附件", "附件：", self.image.name):
-            self.assertNotIn(words, job.prompt_text)
-            self.assertNotIn(words, job.user_text)
-        self.assertIn("任务说明（负责人整理）：\n" + task, job.prompt_text)
+    def assert_quoted_after(self, prompt, task, *words):
+        """``prompt`` gives the lead's ``task`` first, then each of ``words`` whole, as a quote of the owner's."""
+        self.assertIn("任务说明（负责人整理）：\n" + task, prompt)
+        for said in words:
+            self.assertLess(prompt.index("任务说明（负责人整理）：\n" + task), prompt.index("> " + said))
+
+    def assert_the_leads_alone(self, job, task, *words):
+        """``job`` (a turn the lead handed on) shows ``task`` alone and was handed no file of the owner's; his ``words``
+        (all he said in the lead's turn unless given) follow the task in its prompt."""
+        words = words or (OWNER_WORDS, OWNER_MORE)
+        for shown in (*words, "用户原话", "用户随后补充", "收到的附件", "附件：", self.image.name):
+            self.assertNotIn(shown, job.user_text)
+        for file in ("收到的附件", "附件：", self.image.name):
+            self.assertNotIn(file, job.prompt_text)
+        self.assert_quoted_after(job.prompt_text, task, *words)
         self.assertIn("专项「迁移账单」", job.prompt_text)
         self.assertEqual(job.user_text, task)  # The task card and the history: the lead's task.
         history = [json.loads(line) for line in job.history_path.read_text().splitlines()]
@@ -1191,16 +1201,14 @@ class OwnerThereTest(ToolsCase):
         media = job.history_path.parent / "incoming_media"
         self.assertFalse(media.exists() and any(media.iterdir()), "the owner's files were carried into the topic")
 
-    def test_a_topic_the_lead_opens_gets_its_task_alone_and_hangs_under_none_of_the_owners_messages(self):
+    def test_a_topic_the_lead_opens_shows_its_task_alone_and_hangs_under_none_of_the_owners_messages(self):
         from covey.core.topics import message_topic
 
-        # Omitting attachments defaults to forwarding the turn's attachments while keeping owner words out;
-        # explicit attachments=["none"] skips attachments altogether.
+        # Omitting attachments defaults to forwarding the turn's attachments; explicit attachments=["none"] skips them.
         first, job = self.start("r1")
         for words in (OWNER_WORDS, OWNER_MORE, "用户原话", "用户随后补充"):
-            self.assertNotIn(words, job.prompt_text)
             self.assertNotIn(words, job.user_text)
-        self.assertIn("任务说明（负责人整理）：\n修记忆 P0 的两个 Bug，清线上脏记忆", job.prompt_text)
+        self.assert_quoted_after(job.prompt_text, "修记忆 P0 的两个 Bug，清线上脏记忆", OWNER_WORDS, OWNER_MORE)
         self.assertIn("负责人转给你的附件：图片 1 张", job.prompt_text)
         second, other = self.start("r2", title="研读两篇文档", prompt="读两篇文档，评估取消工作区的方案", readonly=True,
                                    attachments=["none"])
@@ -1214,10 +1222,10 @@ class OwnerThereTest(ToolsCase):
         self.assertNotIn("用户这条提问下面", self.tool("project_topic_start", request_id="r1", title="记忆 P0 止血",
                                                      prompt="x", workspace="project", readonly=False, why="x")["text"])
 
-    def test_the_files_the_lead_names_go_to_the_topic_with_its_task_and_none_of_his_words(self):
+    def test_the_files_the_lead_names_go_to_the_topic_with_its_task_and_his_words_are_only_quoted(self):
         """The owner, 2026-11-27: 负责人转不了附件感觉不对……转不转给话题由负责人决定. The lead names them (attachments), they are
         handed to the topic by their paths as the butler's are, nothing copied; its card, history and thread say so in words;
-        his words stay out."""
+        his words are quoted in the prompt alone."""
         from covey.core.attachments import native_image_attachments
 
         data, job = self.start("r1", attachments=["图片 1"])
@@ -1228,9 +1236,8 @@ class OwnerThereTest(ToolsCase):
         self.assertEqual([item["path"] for item in native_image_attachments(job.prompt_text, media, state_dir=self.state)],
                          [str(carried)])
         self.assertFalse((media / self.image.name).exists())  # Nothing copied into the topic.
-        for words in (OWNER_WORDS, OWNER_MORE, "用户原话"):
-            self.assertNotIn(words, job.prompt_text)
         task = "修记忆 P0 的两个 Bug，清线上脏记忆"
+        self.assert_quoted_after(job.prompt_text, task, OWNER_WORDS, OWNER_MORE)
         self.assertEqual(job.user_text, task + "\n附件：图片 1 张")
         self.assertEqual(json.loads(job.history_path.read_text().splitlines()[-1])["content"], job.user_text)
         self.assertNotIn("没有转给它", self.answer["text"])
@@ -1244,7 +1251,7 @@ class OwnerThereTest(ToolsCase):
         self.assertTrue(answer["ok"] and answer["data"]["steered"], answer)
         sent = job.backend_control.steer.call_args.args[0]
         self.assertIn(f"- 图片 1: `{carried}`", sent)
-        self.assertNotIn(OWNER_WORDS, sent)
+        self.assert_quoted_after(sent, "图里那条报错也看下", OWNER_WORDS)
         self.assertEqual(self.said()[before:], ["负责人转来补充：\n图里那条报错也看下\n附件：图片 1 张"])
         # One it cannot name is refused, nothing sent.
         refused = self.tool("project_topic_send", request_id="s2", thread=data["label"], text="x", attachments=["某张图"])
@@ -1270,9 +1277,8 @@ class OwnerThereTest(ToolsCase):
         self.assertTrue(answer["ok"] and answer["data"]["steered"], answer)
         sent = job.backend_control.steer.call_args.args[0]
         self.assertIn("专项「迁移账单」的负责人给", sent)
-        self.assertIn("任务说明（负责人整理）：\n" + reminder, sent)
-        for words in (OWNER_WORDS, OWNER_MORE, "用户原话", "收到的附件"):
-            self.assertNotIn(words, sent)
+        self.assert_quoted_after(sent, reminder, OWNER_WORDS, OWNER_MORE)
+        self.assertNotIn("收到的附件", sent)
         record = read_delivery(delivery_path(self.state, data["topic_id"], "main-" + butler_topics_token("s1")))
         self.assertEqual(shown_text(record), reminder)  # The task card's 最新补充 and the history.
         self.assertEqual(json.loads(job.history_path.read_text().splitlines()[-1])["content"], reminder)
@@ -1315,11 +1321,12 @@ class OwnerThereTest(ToolsCase):
             relay_targets.ask_for(self.state, job, target)
         self.assertEqual(asked.call_args.args[1]["message_id"], OWNER_REPLY)  # "你问" is what he said to the lead.
 
-    def test_a_wake_up_turns_hand_on_is_as_it_was(self):
+    def test_a_wake_up_turns_hand_on_quotes_only_what_was_said_into_it(self):
         write_job(self.state, "lead-job", message_id="lead-pid-1", reply_to_message_id="", user_text="收件箱：T41 做完了",
                   prompt_text="收件箱：T41 做完了")
         data, job = self.start("w1")
-        self.assert_the_leads_alone(job, "修记忆 P0 的两个 Bug，清线上脏记忆")
+        self.assert_the_leads_alone(job, "修记忆 P0 的两个 Bug，清线上脏记忆", OWNER_MORE)
+        self.assertNotIn("> 收件箱：T41 做完了", job.prompt_text)  # The wake-up's own words are the Bridge's.
         from covey.app.butler import relay_targets
         self.assertIsNone(relay_targets.awaited_target(self.state, job))  # The lead's to tell, as before.
 
