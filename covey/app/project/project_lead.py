@@ -1191,16 +1191,19 @@ def _text_size(entry) -> int:
 def store_rooms(rules, decisions, notes) -> tuple:
     """((rules carried, rules past the room), (recent decisions carried, how many older left), notes carried): each part
     in its own room first (RULE_ROOM, DECISION_ROOM, NOTE_ROOM), with fixed decisions capped at ``RECENT_DECISIONS`` so
-    chronological entries never flood the stable block; unused room is lent in SPARE_ORDER (rules, fixed recent decisions,
-    notes up to REFERENCE_CAP). ``rules`` in room order (owner's first, then newest), ``decisions`` newest first,
-    ``notes`` best first."""
+    chronological entries never flood the stable block; spare between rules and fixed recent decisions is shared without
+    borrowing from NOTE_ROOM (notes change every turn, so their room must never perturb the versioned memory block);
+    remaining spare still lends to notes up to REFERENCE_CAP. ``rules`` in room order (owner's first, then newest),
+    ``decisions`` newest first, ``notes`` best first."""
     recent = list(decisions[:RECENT_DECISIONS])
     older_count = max(0, len(decisions) - len(recent))
     parts = [list(_fit(rules, RULE_ROOM, _text_size)), list(_fit(recent, DECISION_ROOM, _decision_size)),
              list(_fit(notes, NOTE_ROOM, _text_size))]
-    spare = sum(max(0, room - part[2]) for room, part in zip((RULE_ROOM, DECISION_ROOM, NOTE_ROOM), parts))
+    spare = sum(max(0, room - part[2]) for room, part in zip((RULE_ROOM, DECISION_ROOM), parts))
     for index, size in enumerate((_text_size, _decision_size, _text_size)):
         part, left = parts[index], []
+        if index == 2:
+            spare += max(0, NOTE_ROOM - part[2])
         for entry in part[1]:
             cap = core_memory.REFERENCE_CAP - part[2] if index == 2 else spare
             if size(entry) <= min(spare, cap):
@@ -1314,17 +1317,6 @@ def store_search(state_dir, record, queries, kinds=("decision", "note")) -> dict
     return grouped
 
 
-def store_notes(state_dir, record, queries) -> list:
-    """The project's 资料 ``queries`` find (core/memory_search.py, sim ≥ its DEFAULT_TAU), the best first."""
-    from covey.core import memstore
-
-    hits = store_search(state_dir, record, queries, kinds=("note",)).get("note", ())
-    if not hits:
-        return []
-    by_ref = {entry.ref: entry for entry in memstore.entries(state_dir, scope="project", owner_key=record["id"], kinds=("note",))}
-    return [by_ref[item["ref"]] for item in hits if item["ref"] in by_ref]
-
-
 def store_voided(state_dir, record, since) -> list:
     """The lines of the project's memory voided after ``since`` (the lead's previous turn), as the pack says them."""
     if since is None:
@@ -1398,7 +1390,7 @@ def store_memory(state_dir, record, *, since=None, words="", receipts=()) -> tup
         decided += [STORE_DECISIONS, *(store_line(entry, new=fresh(entry), where=_asked_where(state_dir, entry, numbers))
                                        for entry in decisions)]
         if left:
-            decided.append(f"另有 {left} 条较早的决定未常驻（本轮相关项见下方召回，其余用 memory_search 查）。")
+            decided.append(f"另有 {left} 条较早的决定未常驻（有匹配本轮语境的会在下方单独召回，其余用 memory_search 查）。")
     if recalled:
         recalled_lines += [STORE_RECALLED_DECISIONS,
                            *(store_line(entry, new=fresh(entry), where=_asked_where(state_dir, entry, numbers))

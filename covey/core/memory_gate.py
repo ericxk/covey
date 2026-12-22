@@ -392,7 +392,7 @@ def write(state_dir, *, kind, scope, owner_key="", text, title="", why="", repos
     return Written(entry=entry, review=key, said=entry.said, scope=entry.scope, flags=flags, done=done, fresh=fresh)
 
 
-def revise(state_dir, ref, action, *, proof: Proven | None, by: str, source: str, text="", why="", by_ref="") -> Written:
+def revise(state_dir, ref, action, *, proof: Proven | None, by: str, source: str, text="", why="", by_ref="", log: bool = True) -> Written:
     """The entry ``ref`` revised, through to core/memstore.py: ``update`` edits its words (``text``, ``why``);
     ``supersede`` replaces it by ``by_ref``, or by a new entry of its kind and scope saying ``text``; ``settle`` (done),
     ``archive``, ``void``; ``retire``, the tools' old word, settles a decision and archives anything else. ``proof``
@@ -418,5 +418,5 @@ def revise(state_dir, ref, action, *, proof: Proven | None, by: str, source: str
         entry = memstore.find(state_dir, by_ref)
     else:
         entry = {"settle": memstore.settle, "archive": memstore.archive, "void": memstore.void}[action](
-            state_dir, ref, who=by, because=because)
+            state_dir, ref, who=by, because=because, log=log)
     return Written(entry=entry, said=getattr(entry, "said", ""), scope=getattr(entry, "scope", ""))

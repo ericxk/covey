@@ -34,6 +34,7 @@ import {
   charCount,
   codeScope,
   decisionHit,
+  decisionWords,
   groupLine,
   indexTitle,
   keepInMemoryOp,
@@ -195,7 +196,8 @@ const EntryRow: React.FC<{ e: MemoryEntry; ctx: Ctx; meta?: string; shelf?: bool
 /** 搜索结果的一行（记忆中心和专项页「记忆」共用）：决定和收起的画成条目行，在用的点了回到画布上那一条（locate），不向界面暴露内部短码 */
 export const hitRowOf = (ctx: Ctx, locate: (h: SearchHit) => void, _withCode: boolean) => (h: SearchHit): React.ReactNode => {
   if (h.entry && (h.entry.kind === 'decision' || h.entry.status !== 'active')) {
-    return <EntryRow key={h.key} e={h.entry} ctx={ctx} meta={h.line} shelf={h.entry.kind !== 'decision'} />;
+    const canRestore: boolean = h.entry.status === 'done' || h.entry.status === 'archived';
+    return <EntryRow key={h.key} e={h.entry} ctx={ctx} meta={h.line} shelf={canRestore} />;
   }
   return (
     <li key={h.key} className="mc-row">
@@ -452,16 +454,70 @@ export const ReviewBlock: React.FC<{ rows: MemoryReviewItem[]; ctx: Ctx; elsewhe
 /* ---------- 记录 ---------- */
 const at = (sec: number): string =>
   new Date(sec * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).replace(/\//gu, '-');
+const LOG_ITEMS_FIRST = 12;
+const LogBatchItems: React.FC<{ items: MemoryEntry[]; ctx: Ctx }> = ({ items, ctx }) => {
+  const [all, setAll] = useState<boolean>(false);
+  const shown: MemoryEntry[] = all ? items : items.slice(0, LOG_ITEMS_FIRST);
+  return (
+    <div className="mc-log-items" data-testid="memory-log-items">
+      <ul className="mc-log-sub">
+        {shown.map((e: MemoryEntry) => {
+          const rid = `restore:${e.key}`;
+          const rc: Receipt | undefined = ctx.receipts[rid];
+          const busy: boolean = rc?.phase === 'sending';
+          const canRestore: boolean = e.status === 'done' || e.status === 'archived';
+          const originNum: number | undefined = e.origin?.topic_number ?? e.topic_number ?? undefined;
+          const from: string = [originNum ? `T${originNum}` : '', e.origin?.at ? mmdd(e.origin.at) : ''].filter(Boolean).join(' · ');
+          const text: string = e.kind === 'decision' ? decisionWords(e) : displayText(e);
+          return (
+            <li key={e.key} className="mc-log-subrow" data-testid="memory-log-item">
+              <div className="mc-log-submain">
+                <span className="mc-log-subtxt wrap"><TopicText text={text} /></span>
+                {from ? <span className="mc-meta">{from}</span> : null}
+                <ReceiptLine r={rc} />
+              </div>
+              <span className="mc-acts">
+                {canRestore ? (
+                  <button
+                    type="button"
+                    className="mc-act"
+                    data-testid="memory-log-restore"
+                    disabled={busy}
+                    onClick={() => void ctx.run(rid, restoreOp(e), '已放回')}
+                  >
+                    放回
+                  </button>
+                ) : (
+                  <span className="mc-off short">{e.status === 'active' ? '已在用' : '已作废'}</span>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {items.length > shown.length ? (
+        <button type="button" className="mc-link mc-more" onClick={() => setAll(true)}>
+          再看 {items.length - shown.length} 条
+        </button>
+      ) : null}
+    </div>
+  );
+};
+
 const LogView: React.FC<{ rows: MemoryLogItem[]; ctx: Ctx }> = ({ rows, ctx }) => {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   if (!rows.length) return <p className="mc-empty">还没有变更记录。</p>;
   return (
-    <ul className="mc-list">
+    <ul className="mc-list" data-testid="memory-log-list">
       {[...rows].sort((a: MemoryLogItem, b: MemoryLogItem) => b.at - a.at).map((l: MemoryLogItem, i: number) => {
         const w = logLine(l);
+        const rowKey = `${l.at}:${l.action}:${l.refs.join(',')}`;
         const id = `undo:${l.undo_token ?? i}`;
         const rc: Receipt | undefined = ctx.receipts[id];
+        const items: MemoryEntry[] = Array.isArray(l.items) ? l.items : [];
+        const isOpen: boolean = !!expanded[rowKey];
         return (
-          <li key={`${l.at}:${i}`} className="mc-row">
+          <li key={rowKey} className="mc-row" data-testid="memory-log-row">
             <div className="mc-line">
               <div className="mc-main static">
                 <span className="mc-t1">
@@ -473,12 +529,34 @@ const LogView: React.FC<{ rows: MemoryLogItem[]; ctx: Ctx }> = ({ rows, ctx }) =
                   {at(l.at)}{w.because ? <> · <TopicText text={w.because} /></> : null}
                 </span>
               </div>
-              {l.undo_token ? (
+              {items.length || l.undo_token ? (
                 <span className="mc-acts">
-                  <button type="button" className="mc-act" disabled={rc?.phase === 'sending'} onClick={() => void ctx.run(id, undoOp(l.undo_token ?? ''))}>撤销</button>
+                  {items.length ? (
+                    <button
+                      type="button"
+                      className="mc-act"
+                      aria-expanded={isOpen}
+                      data-testid="memory-log-expand"
+                      onClick={() => setExpanded((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }))}
+                    >
+                      {isOpen ? '收起明细' : `展开 ${items.length} 条`}
+                    </button>
+                  ) : null}
+                  {l.undo_token ? (
+                    <button
+                      type="button"
+                      className="mc-act"
+                      data-testid="memory-log-undo"
+                      disabled={rc?.phase === 'sending'}
+                      onClick={() => void ctx.run(id, undoOp(l.undo_token ?? ''))}
+                    >
+                      撤销
+                    </button>
+                  ) : null}
                 </span>
               ) : null}
             </div>
+            {isOpen && items.length ? <LogBatchItems items={items} ctx={ctx} /> : null}
             <ReceiptLine r={rc} />
           </li>
         );
@@ -521,18 +599,35 @@ export function useMemoryActions(pool: Pool): { receipts: Record<string, Receipt
             backups.push({ key: qk, prev });
             qc.setQueryData(qk, { ...wrapped, data: { ...d, review: nextRev } });
           }
-        } else if (payload.action in ENTRY_STATUS_OPT && Array.isArray(d.entries)) {
+        } else if (payload.action in ENTRY_STATUS_OPT && (Array.isArray(d.entries) || Array.isArray(d.log))) {
           const nextStatus: MemoryEntry['status'] = ENTRY_STATUS_OPT[payload.action];
-          const entries = d.entries as MemoryEntry[];
           let touched = false;
-          const nextEntries = entries.map((e: MemoryEntry) => {
-            if (!targetKeys.has(e.key) || e.status === nextStatus) return e;
-            touched = true;
-            return { ...e, status: nextStatus };
-          });
+          const nextData: Record<string, unknown> = { ...d };
+          if (Array.isArray(d.entries)) {
+            const entries = d.entries as MemoryEntry[];
+            nextData.entries = entries.map((e: MemoryEntry) => {
+              if (!targetKeys.has(e.key) || e.status === nextStatus) return e;
+              touched = true;
+              return { ...e, status: nextStatus };
+            });
+          }
+          if (Array.isArray(d.log)) {
+            const logRows = d.log as MemoryLogItem[];
+            nextData.log = logRows.map((row: MemoryLogItem) => {
+              if (!Array.isArray(row.items) || !row.items.length) return row;
+              let rowTouched = false;
+              const nextItems = row.items.map((e: MemoryEntry) => {
+                if (!targetKeys.has(e.key) || e.status === nextStatus) return e;
+                rowTouched = true;
+                touched = true;
+                return { ...e, status: nextStatus };
+              });
+              return rowTouched ? { ...row, items: nextItems } : row;
+            });
+          }
           if (touched) {
             backups.push({ key: qk, prev });
-            qc.setQueryData(qk, { ...wrapped, data: { ...d, entries: nextEntries } });
+            qc.setQueryData(qk, { ...wrapped, data: nextData });
           }
         }
       }

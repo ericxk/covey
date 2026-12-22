@@ -38,7 +38,7 @@ import secrets
 import time
 from pathlib import Path
 
-from covey.app.memory import memory_turn
+from covey.app.memory import memory_tidy, memory_turn
 from covey.app.prompts import memory_block
 from covey.cards.web_links import center_url as memory_card_url
 from covey.core import (knowledge, memory, memory_gate, memory_review, memory_rev, memory_usage, memstore, path_memory, principles,
@@ -512,7 +512,11 @@ def review_view(item, views) -> dict:
 
 def answered(row) -> bool:
     """Whether a change of memory/log.jsonl is the Bridge's own note of what the owner answered on a question card (a decision
-    written or settled by itself): not one of the page's (its operation's ``w-`` token), not an undo."""
+    written or settled by itself): not one of the page's (its operation's ``w-`` token), not an undo, and not an automated
+    整理记忆 archive or restore batch."""
+    because = row.get("because") if isinstance(row.get("because"), dict) else {}
+    if because.get("source") in ("memory_tidy", "tidy_undo") or row.get("action") in ("archive", "restore"):
+        return False
     refs = [str(ref) for ref in row.get("refs") or ()]
     return (bool(refs) and all(ref.startswith("decision:") for ref in refs) and row.get("action") != "undo"
             and not str(row.get("undo_token") or "").startswith("w-"))
@@ -548,12 +552,13 @@ def _batched(rows) -> list:
     return out
 
 
-def log_view(rows) -> list:
+def log_view(rows, views=None) -> list:
     """The latest changes (memory/log.jsonl, newest first) as the page reads them (MemoryLogItem), without the answers' own notes
     (``answered``: 记录 is what changed what Covey does, not every question answered): an ``undo_token`` only on a change that
     can still be taken back (not one undone already, not an undo itself). The changes of one operation of the page (its ``w-``
     token: a 记忆画布 batch) are one item: their refs together, the oldest one's title with how many there were, their action
-    when they share one (else ``edit``, 改了), one 撤销 for them all."""
+    when they share one (else ``edit``, 改了), one 撤销 for them all. Grouped 整理记忆 archive rows carry ``items`` (current
+    entry views) so the page can expand and restore single items."""
     undone = {str(row.get("undid")) for row in rows if row.get("action") == "undo" and row.get("undid")}
     out = []
     for row in _batched(rows):
@@ -570,9 +575,16 @@ def log_view(rows) -> list:
             why["quote"] = memstore.clean(because["quote"], QUOTE_SHOWN)
         if why:
             item["because"] = why
+        attached = []
+        if views and row.get("action") == "archive" and (because.get("source") == "memory_tidy" or row.get("who") == "butler"):
+            attached = [views[ref] for ref in item["refs"] if ref in views]
+            if attached:
+                item["items"] = attached
         token = str(row.get("undo_token") or "")
         review = bool(item["refs"]) and all(ref.startswith("review:") for ref in item["refs"])
-        if token and row.get("action") != "undo" and token not in undone and (not review or row.get("action") in ("accept", "reject")):
+        all_active = bool(attached) and all(entry.get("status") == "active" for entry in attached)
+        if (token and row.get("action") != "undo" and token not in undone and not all_active
+                and (not review or row.get("action") in ("accept", "reject"))):
             item["undo_token"] = token  # An item of 待审核 the Bridge closed (expired, its line gone) is not undone from here.
         out.append(item)
     return out
@@ -630,7 +642,7 @@ def keys(state_dir, store, *, now=None) -> dict:
     views = {entry.ref: store.view(entry) for entry in store.all()}
     pending = store.pending()
     out = {}
-    log = log_view([row for row in memstore.log_read(state_dir, limit=LOG_READ) if not answered(row)])[:LOG_SHOWN]
+    log = log_view([row for row in memstore.log_read(state_dir, limit=LOG_READ) if not answered(row)], views=views)[:LOG_SHOWN]
     out[GLOBAL_KEY] = fit({"key": "global", "entries": _shelved_last([views[e.ref] for e in store.globals]),
                            "review": [review_view(item, views) for item in store.review],
                            "log": log}, ("log", "entries"))
@@ -1143,6 +1155,8 @@ def edit_v43(state_dir, payload, *, token="", now=None, op_id="", home=None, pro
             return {"message": "这条已经作废了", "undo_token": "", "refs": []}
         because = {"quote": memstore.clean(why, memstore.TEXT_CHARS)} if why and why.strip() else None
         after = getattr(memstore, action)(state_dir, entry.ref, base=base, who=who, because=because, token=token, now=stamp)
+        if action == "restore" and after.kind in memory_tidy.TIDIED:
+            memory_tidy.mark_kept(state_dir, [after.ref])
         refs, message = [after.ref], f"{DONE_WORDS[action]}：" + _short_entry(after)
     elif action in REVIEW_ACTIONS or action in ALL_ACTIONS:
         edits = {name: payload.get(name) for name in ("title", "text", "kind", "scope", "project_key", "topic_key")
@@ -1175,12 +1189,35 @@ def edit_v43(state_dir, payload, *, token="", now=None, op_id="", home=None, pro
                     raise ValueError(str(exc)) from None
             elif item.get("type") == "env":  # AGENTS.md put back first (A5): one changed since keeps the item decided.
                 home_back = memory_review.undecide_env(state_dir, item, home) or home_back
+        target_rows = [row for row in memstore.log_read(state_dir, limit=LOG_READ)
+                       if row.get("undo_token") == wanted and row.get("action") != "undo"]
+        is_tidy_archive = any(isinstance(row.get("because"), dict) and row["because"].get("source") == "memory_tidy"
+                              for row in target_rows)
         try:
             back = memstore.undo(state_dir, wanted, who=who, now=stamp)
         except ValueError as exc:
-            if not decided or "找不到这一步" not in str(exc):
+            if is_tidy_archive and "这条后来又改过了" in str(exc):
+                # Some entries in this tidy batch were already individually restored: restore the remaining archived ones.
+                batch_refs = list(dict.fromkeys(str(ref) for row in target_rows for ref in row.get("refs") or ()))
+                remaining = []
+                for ref in batch_refs:
+                    cur = memstore.find(state_dir, ref)
+                    if cur is None or cur.status == "void":
+                        raise
+                    if cur.status in ("done", "archived"):
+                        remaining.append(cur)
+                if not remaining:
+                    raise ValueError("这一批里的条目都已经放回去了") from None
+                back = [memstore.restore(state_dir, cur.ref, who=who, because={"source": "tidy_undo"},
+                                         now=stamp, log=False).ref for cur in remaining]
+                memstore.log_change(state_dir, who=who, action="undo", refs=back, title="整理记忆",
+                                    extra={"undid": wanted}, now=stamp)
+            elif not decided or "找不到这一步" not in str(exc):
                 raise  # A change made since, or undone already: nothing is put back, the item stays decided too.
-            back = []  # 不要 on 待审核 wrote nothing: its item alone goes back.
+            else:
+                back = []  # 不要 on 待审核 wrote nothing: its item alone goes back.
+        if back and (is_tidy_archive or any(row.get("action") in ("archive", "settle") for row in target_rows)):
+            memory_tidy.mark_kept(state_dir, back)
         opened, kept = reopen(state_dir, wanted, who=who, now=stamp)
         words = "、".join(part for part in (f"{len(back)} 条放回原样" if back else "", f"{len(opened)} 条回到待审核" if opened else "",
                                             f"{len(kept)} 条收起建议改记为不要" if kept else "", home_back) if part)

@@ -217,6 +217,13 @@
 }
 
 @layer phone {
+  /* 记录里整理记忆整批展开的子条目清单（单条放回） */
+  .cv .mc-log-items{margin-top:8px;padding-top:8px;border-top:1px solid var(--ui-line)}
+  .cv .mc-log-sub{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+  .cv .mc-log-subrow{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:6px 8px;border-radius:var(--ui-r-ctl);background:var(--ui-inset)}
+  .cv .mc-log-submain{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+  .cv .mc-log-subtxt{font-size:13px;line-height:1.45;color:var(--ui-ink)}
+
   @media (max-width:767px){
     .cv .mc.pm{padding:8px 12px 48px}
     .cv .mc-pidx-row{flex-wrap:wrap;gap:4px 10px;min-height:48px}

@@ -1377,22 +1377,22 @@ def set_status(state_dir, key: str, status: str, *, superseded_by: str | None = 
 
 def archive(state_dir, key: str, **kwargs) -> Entry:
     """收起: not carried, still found and restorable."""
-    return set_status(state_dir, key, "archived", action="archive", **kwargs)
+    return change(state_dir, key, status="archived", action="archive", **kwargs)
 
 
 def restore(state_dir, key: str, **kwargs) -> Entry:
     """放回: active again (one superseded loses the mark)."""
-    return set_status(state_dir, key, "active", superseded_by="", action="restore", **kwargs)
+    return change(state_dir, key, status="active", superseded_by="", action="restore", **kwargs)
 
 
 def void(state_dir, key: str, **kwargs) -> Entry:
     """作废: a tombstone (an older release's delete for a line of memory.json)."""
-    return set_status(state_dir, key, "void", action="void", **kwargs)
+    return change(state_dir, key, status="void", action="void", **kwargs)
 
 
 def settle(state_dir, key: str, **kwargs) -> Entry:
     """A decision done (办完): kept and searchable, no longer carried."""
-    return set_status(state_dir, key, "done", action="settle", **kwargs)
+    return change(state_dir, key, status="done", action="settle", **kwargs)
 
 
 def supersede(state_dir, key: str, by_key: str, *, who: str = "", because=None, token: str = "", now=None) -> Entry:

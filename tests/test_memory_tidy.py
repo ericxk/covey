@@ -502,6 +502,96 @@ class OneOffBatchArchiveTest(Case):
         self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
         self.assertEqual(self.parts()["主人答：这次先用临时镜像地址吗？→先用临时地址"]["valid"], "active")
 
+    def test_undo_persists_in_top_level_kept_beyond_runs_kept_14_days(self):
+        tid = "66" * 32
+        self._write_topic_job(tid, number=506, status="done", finished_at=NOW - 48 * 3600)
+        dec = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="本次修复分支 c0ffee12 是否现在合入主干并部署本机？", answer="同意合入并部署",
+            topic_key=tid, question_ref="f6" * 8 + "-1", now=NOW - 48 * 3600,
+        )
+        tidy = self.tidy()
+        run1 = tidy.run(self.ctx, CHAT, "2026-12-01", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "done")
+        tidy.decide(self.ctx, run1["id"], "undo", now=NOW + 60)
+        self.assertIn(dec.ref, memory_tidy.load(self.state)["kept"])
+
+        # Run 16 consecutive days so run1 is completely evicted from runs[-RUNS_KEPT:].
+        for offset in range(1, 17):
+            with mock.patch("time.time", return_value=NOW + offset * DAY - 3600):
+                memory_usage.signal(self.state, [dec.ref], "show")
+            slot = f"2026-12-{1 + offset:02d}"
+            tidy.run(self.ctx, CHAT, slot, now=NOW + offset * DAY)
+
+        saved = memory_tidy.load(self.state)
+        self.assertEqual(len(saved["runs"]), memory_tidy.RUNS_KEPT)
+        self.assertNotIn(run1["id"], {run["id"] for run in saved["runs"]})
+        self.assertIn(dec.ref, saved["kept"])
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+
+    def test_design_guard_scans_answer_and_rejects_open_choice_sizing_and_borderline_decisions(self):
+        tid = "77" * 32
+        self._write_topic_job(tid, number=507, status="done", finished_at=NOW - 10 * DAY)
+        protected_cases = [
+            # Answer carries long-term / design / quota requirement even though question sounds operational.
+            ("现在是否合入本次修复并部署本机？", "同意合入，而且以后组件库统一按 Base UI 架构推进"),
+            ("是否现在重启一次本机服务？", "重启一次，顺手把并发上限和配额都按 8 档定值"),
+            # Sizing / model selection decision from cross-project audit.
+            ("现在要不要把下一版数据合成先起飞并定好选型和规模？", "先用 32B 选型与 10 万条规模起飞"),
+            # Open-choice questions in the final clause are never yes/no batch approvals.
+            ("本批卡片和网页补齐上线后，独立只读审查按完成标准换哪家模型？", "换用 Gemini 做独立只读审查"),
+            ("请选一下怎么继续：完成重授权还是直接把聊天截图发过来？", "已完成授权"),
+            ("你打算怎么继续把私聊内容补进来？", "用新配置试拉"),
+            ("本次双仓主干已前进，接下来如何切版推 stable？", "按最新提交切 v0.3.1"),
+            ("这次线上升级卡住了，接下来怎么上线？", "等网络恢复后再重跑一次"),
+            # Ownership / permanent isolation change.
+            ("全端技能隔离已在本机上线，要不要现在把全局技能收进本专项独享？", "立即切为本专项独享并移走全局入口"),
+        ]
+        entries = [
+            memstore.add_decision(
+                self.state, scope="project", owner_key=PID, question=q, answer=a,
+                topic_key=tid, question_ref=f"g{idx:015d}-1", now=NOW - 10 * DAY,
+            )
+            for idx, (q, a) in enumerate(protected_cases)
+        ]
+        run = self.tidy().run(self.ctx, CHAT, "2026-12-22", now=NOW)
+        self.assertEqual(memory_tidy.view_of(run), {})
+        for entry in entries:
+            self.assertEqual(memstore.find(self.state, entry.ref).status, "active", entry.text)
+
+    def test_topic_activity_read_error_treated_as_live_with_log_and_waiting_workspace_blocks(self):
+        tid = "88" * 32
+        self._write_topic_job(tid, number=508, status="waiting_workspace", finished_at=NOW - 48 * 3600)
+        dec = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="T508 本批修复是否现在合入主干并部署本机？", answer="同意合入并部署",
+            topic_key=tid, question_ref="h8" * 8 + "-1", now=NOW - 48 * 3600,
+        )
+        # 1. waiting_workspace (in statuses.NOT_ENDED) keeps the decision active.
+        self.tidy().run(self.ctx, CHAT, "2026-12-20", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+
+        # 2. OSError reading topic job records -> treated as live, logs warning, never archives.
+        self._write_topic_job(tid, number=508, status="done", finished_at=NOW - 48 * 3600)
+        with mock.patch("covey.core.jobs.topic_job_records", side_effect=OSError("network disk timeout")):
+            self.tidy().run(self.ctx, CHAT, "2026-12-21", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+        self.assertTrue(any("memory tidy topic activity unread" in line for line in self.logs), self.logs)
+
+        # 3. OSError looking up referenced topic by T-number -> treated as live, logs warning.
+        with mock.patch("covey.core.topics.find_topic_by_number", side_effect=OSError("topics unreadable")):
+            self.tidy().run(self.ctx, CHAT, "2026-12-22", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "active")
+        self.assertTrue(any("memory tidy topic lookup unread" in line for line in self.logs), self.logs)
+
+        # 4. Once readable again and past grace, archives cleanly and writes one grouped archive log row.
+        self.tidy().run(self.ctx, CHAT, "2026-12-23", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec.ref).status, "done")
+        archive_rows = [row for row in memstore.log_read(self.state)
+                        if row.get("action") == "archive" and (row.get("because") or {}).get("source") == "memory_tidy"]
+        self.assertEqual(len(archive_rows), 1)
+        self.assertEqual(archive_rows[0]["refs"], [dec.ref])
+
 
 if __name__ == "__main__":
     unittest.main()

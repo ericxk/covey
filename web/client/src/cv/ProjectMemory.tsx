@@ -6,7 +6,7 @@ import type { MemoryEntry, MemoryGlobalData, MemoryIndex, MemoryProjectData, Sna
 import { useMemoryIndex, useMemoryKeys, useMemoryMode, useSnapshot } from '@client/src/hooks/use-workbench';
 import { MemoryCanvas, type CanvasHandle, type SaveState } from './MemoryCanvas';
 import { ReviewBlock, SaveBar, useMemoryActions, type Ctx, hitRowOf } from './MemoryCenter';
-import { decisionsOf, decisionWords, poolOf, projectMemoryLoading, reviewOf, searchMemory, splitHits, type KeyRev, type Pool, type SearchHit } from './memoryCenter';
+import { decisionsOf, decisionWords, poolOf, projectMemoryLoading, restoreOp, reviewOf, searchMemory, splitHits, type KeyRev, type Pool, type SearchHit } from './memoryCenter';
 import { mmdd } from './memoryShared';
 import { batchOp, displayText, inScope, pendingConfirm, type CanvasScope } from './memoryCanvas';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
@@ -64,8 +64,8 @@ const PhonePending: React.FC<{ project: string; entries: MemoryEntry[]; run: Ctx
   );
 };
 
-/** 只读的「决定」一节：每条一行字，点开看出处和短码；多的收成“再看 N 条” */
-const Decisions: React.FC<{ rows: MemoryEntry[]; focus: string }> = ({ rows, focus }) => {
+/** 「决定」一节：每条一行字，点开看出处；已收起的决定支持单条放回；多的收成“再看 N 条” */
+const Decisions: React.FC<{ rows: MemoryEntry[]; focus: string; run: Ctx['run']; receipts: Ctx['receipts'] }> = ({ rows, focus, run, receipts }) => {
   const [open, setOpen] = useState<boolean>(true);
   const [all, setAll] = useState<boolean>(false);
   const [one, setOne] = useState<string>('');
@@ -90,6 +90,9 @@ const Decisions: React.FC<{ rows: MemoryEntry[]; focus: string }> = ({ rows, foc
           {shown.map((e: MemoryEntry) => {
             const on: boolean = one === e.key;
             const from: string = [e.origin?.topic_number ? `T${e.origin.topic_number}` : '', e.origin?.at ? mmdd(e.origin.at) : ''].filter(Boolean).join(' · ');
+            const canRestore: boolean = e.status === 'done' || e.status === 'archived';
+            const rid = `restore:${e.key}`;
+            const busy: boolean = receipts[rid]?.phase === 'sending';
             return (
               <li key={e.key} id={`pm-d-${e.code}`} className={`pm-drow${focus && e.code.toLowerCase() === focus.toLowerCase() ? ' hit' : ''}`}>
                 <div
@@ -126,6 +129,20 @@ const Decisions: React.FC<{ rows: MemoryEntry[]; focus: string }> = ({ rows, foc
                     ) : (
                       from || '问题卡'
                     )}
+                    {canRestore ? (
+                      <>
+                        {' · '}
+                        <button
+                          type="button"
+                          className="mc-link"
+                          data-testid="project-decision-restore"
+                          disabled={busy}
+                          onClick={() => void run(rid, restoreOp(e), '已放回')}
+                        >
+                          放回
+                        </button>
+                      </>
+                    ) : null}
                   </p>
                 ) : null}
               </li>
@@ -249,7 +266,7 @@ const Body: React.FC<{ p: SnapshotProject; index: MemoryIndex }> = ({ p, index }
       {!q && !desktop ? <PhonePending project={p.key} entries={mine} run={run} /> : null}
       <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={!!q} onState={onState}
         scope={scope} projects={others} />
-      {!q ? <Decisions rows={decisions} focus={target?.kind === 'decision' ? code : ''} /> : null}
+      {!q ? <Decisions rows={decisions} focus={target?.kind === 'decision' ? code : ''} run={run} receipts={receipts} /> : null}
       {!q && empty ? <p className="mc-empty">这个专项还没有记忆。在负责人或这个专项的话题里说“以后……”“记住……”，或直接在上面一节里写。</p> : null}
     </div>
   );

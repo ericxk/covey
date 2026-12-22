@@ -120,7 +120,7 @@ def extra_fields(path) -> set:
     if tail == "topics[]":
         return {"topic_number", "project_key"}
     if tail == "log[]":
-        return {"because", "undo_token"}
+        return {"because", "undo_token", "items"}
     if tail == "because":
         return {"topic_number", "quote"}
     if tail == "from":
@@ -536,6 +536,66 @@ class ActionsTest(Case):
         self.assertEqual((closed["action"], closed.get("undo_token")), ("archive", None))
         self.assertIn("回到待审核", self.run_op("op-u", "undo", undo_token="w-op-v"))  # The void's undo opens it again.
         self.assertIn(self.wider, [item["key"] for item in memstore.review_items(self.state)])
+
+    def test_memory_tidy_archived_decisions_visible_in_log_with_single_item_restore_and_partial_undo(self):
+        from covey.app.memory import memory_tidy
+
+        mtid = "12" * 32
+        write_topic(self.state, topic_id=mtid, chat_id=CHAT, topic_number=12, title="演示话题",
+                    project=projects.project_field(PID, projects.MEMBER))
+        projects.add_member(self.state, PID, mtid)
+        iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 48 * 3600))
+        write_job(self.state, "k-tidy-12", topic_id=mtid, chat_id=CHAT, job_id=12, status="done",
+                  created_at=iso, updated_at=iso, finished_at=iso, timings={"execution_finished": NOW - 48 * 3600})
+        dec1 = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="本次修复提交 a1b2c3d 是否现在合入主干并部署本机？", answer="同意合入并部署",
+            topic_key=mtid, question_ref="aa" * 8 + "-1", now=NOW - 48 * 3600,
+        )
+        dec2 = memstore.add_decision(
+            self.state, scope="project", owner_key=PID,
+            question="要不要现在重启一次本机服务？", answer="同意重启",
+            topic_key=mtid, question_ref="bb" * 8 + "-1", now=NOW - 48 * 3600,
+        )
+        runtime = SimpleNamespace(log=lambda *_: None)
+        ctx = SimpleNamespace(state_dir=self.state, home=self.home)
+        tidy = memory_tidy.MemoryTidy(runtime)
+        tidy.run(ctx, CHAT, "2026-12-22", now=NOW)
+        self.assertEqual(memstore.find(self.state, dec1.ref).status, "done")
+        self.assertEqual(memstore.find(self.state, dec2.ref).status, "done")
+
+        # 1. Web「记忆 → 记录」includes the tidy batch with live items & undo_token, passing golden schema check.
+        built = self.build()
+        tidy_rows = [row for row in built["memory:global"]["log"] if row["action"] == "archive" and row.get("items")]
+        self.assertEqual(len(tidy_rows), 1)
+        row = tidy_rows[0]
+        self.assertEqual({item["key"] for item in row["items"]}, {dec1.ref, dec2.ref})
+        self.assertTrue(all(item["status"] == "done" for item in row["items"]))
+        self.assertTrue(row.get("undo_token"))
+
+        # 2. Single-item 放回 on dec1 restores only dec1, persists dec1 into memory-tidy kept, and survives next day's tidy.
+        self.run_op("op-rest-1", "restore", [dec1.ref], base=memstore.rev_of(memstore.find(self.state, dec1.ref)))
+        self.assertEqual(memstore.find(self.state, dec1.ref).status, "active")
+        self.assertEqual(memstore.find(self.state, dec2.ref).status, "done")
+        self.assertIn(dec1.ref, memory_tidy.load(self.state)["kept"])
+        tidy.run(ctx, CHAT, "2026-12-23", now=NOW + 86400)
+        self.assertEqual(memstore.find(self.state, dec1.ref).status, "active")
+
+        # 3. Built log reflects dec1="active" and dec2="done" and still allows batch 撤销 for the remaining item.
+        built2 = self.build()
+        row2 = next(r for r in built2["memory:global"]["log"] if r["action"] == "archive" and r.get("items"))
+        statuses = {item["key"]: item["status"] for item in row2["items"]}
+        self.assertEqual(statuses, {dec1.ref: "active", dec2.ref: "done"})
+        self.assertEqual(row2.get("undo_token"), row["undo_token"])
+
+        # 4. Clicking batch 撤销 gracefully restores remaining dec2, records dec2 in kept, and drops stale undo_token.
+        msg = self.run_op("op-undo-rest", "undo", undo_token=row2["undo_token"])
+        self.assertIn("1 条放回原样", msg)
+        self.assertEqual(memstore.find(self.state, dec2.ref).status, "active")
+        self.assertIn(dec2.ref, memory_tidy.load(self.state)["kept"])
+        built3 = self.build()
+        row3 = next(r for r in built3["memory:global"]["log"] if r["action"] == "archive" and r.get("items"))
+        self.assertIsNone(row3.get("undo_token"))
 
 
 class PackageM2Test(Case):

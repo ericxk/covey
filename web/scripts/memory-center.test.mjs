@@ -744,3 +744,17 @@ test('旧版收起建议回退展示 text 时清洗已知条目与标题表短�
   assert.doesNotMatch(old2.why, /\b(?:R14VG|RX0MX)\b/u);
   assert.equal(old2.why, '收起这条，与同专项的另一条重复，且这条已覆盖。');
 });
+
+test('记录页整理记忆批处理展开、单条放回与搜索/专项页已收起决定放回', () => {
+  const dec = P1('D8888', 'aaaaaa', { kind: 'decision', status: 'done', text: '本次修复提交是否现在合入主干？→同意合入', rev: 'rdec1' });
+  const op = C.restoreOp(dec);
+  assert.deepEqual(op, { v: 43, action: 'restore', keys: [dec.key], base: 'rdec1' });
+  passes(op);
+  const mcSrc = readFileSync(join(SRC, 'cv', 'MemoryCenter.tsx'), 'utf8');
+  assert.match(mcSrc, /data-testid="memory-log-expand"/u);
+  assert.match(mcSrc, /data-testid="memory-log-items"/u);
+  assert.match(mcSrc, /data-testid="memory-log-restore"/u);
+  assert.match(mcSrc, /const canRestore: boolean = h\.entry\.status === 'done' \|\| h\.entry\.status === 'archived';/u);
+  const pmSrc = readFileSync(join(SRC, 'cv', 'ProjectMemory.tsx'), 'utf8');
+  assert.match(pmSrc, /data-testid="project-decision-restore"/u);
+});

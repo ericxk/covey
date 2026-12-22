@@ -5097,6 +5097,8 @@ export interface MemoryLogItem {
   at: number; who: string; action: string; refs: string[]; title: string;
   because?: { topic_number?: number; quote?: string };
   undo_token?: string;
+  /** 整理记忆整批收起时随带当前条目快照，供网页「记录」展开逐条查看与单条放回；旧 Covey 不推 */
+  items?: MemoryEntry[];
 }
 /** memory:index（小键） */
 export interface MemoryIndex {

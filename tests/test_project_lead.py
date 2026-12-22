@@ -2330,6 +2330,33 @@ class StorePackTest(Case):
         hits = memory_search.search(self.state, "M1-P4 合入主干上线", topic_id=LEAD)
         self.assertTrue(any(hit["code"] == one_off.code and hit["status"] == "done" for hit in hits), hits)
 
+    def test_note_room_spare_never_shifts_stable_block_and_zero_recall_wording_stays_accurate(self):
+        # Cleanup checks: dead store_notes removed; NOTE_ROOM spare is never lent to rules/decisions.
+        self.assertFalse(hasattr(project_lead, "store_notes"))
+        for i in range(12):
+            self.add(f"长期规矩第 {i} 条：" + "字" * 170, origin={"message_id": f"om_nr_{i}"})
+        for n in range(project_lead.RECENT_DECISIONS + 3):
+            memstore.add_decision(
+                self.state, scope="project", owner_key=PID,
+                question=f"近期决定 {n} 选什么？", answer="按默认" + "细" * 60,
+                topic_key=self.member, question_ref=f"9{n:015d}-1", now=NOW + n * 10,
+            )
+        memstore.add(self.state, kind="note", scope="project", owner_key=PID, title="命中资料",
+                     text="量子路由配置手册：" + "料" * 180, said="owner", by="owner")
+
+        keep_no_note = {}
+        pack_no_note = project_lead.state_pack(self.state, self.reload(), "lead-n1", full=True, receipts=[],
+                                               keep=keep_no_note, words="完全无关的话")
+        keep_with_note = {}
+        pack_with_note = project_lead.state_pack(self.state, self.reload(), "lead-n2", full=False, receipts=[],
+                                                 sent=keep_no_note, keep=keep_with_note, words="量子路由配置手册")
+        self.assertEqual(keep_with_note["memory"], keep_no_note["memory"])
+        self.assertIn(project_lead.MEMORY_SAME.format(version=keep_no_note["memory"]), pack_with_note)
+        self.assertIn(project_lead.STORE_NOTES, pack_with_note)
+        # With 0 recalled decisions, the stable footer never falsely promises "本轮相关项见下方召回".
+        self.assertNotIn("本轮相关项见下方召回", pack_no_note)
+        self.assertIn("有匹配本轮语境的会在下方单独召回", pack_no_note)
+
     def test_with_the_memory_off_the_pack_reads_the_three_parts_as_before(self):
         project_memory.add(self.state, PID, "发布只在周六", "constraint", "owner", origin={"message_id": "om_r1"})
         with mock.patch.dict(os.environ, {"COVEY_MEMORY": "0"}):
