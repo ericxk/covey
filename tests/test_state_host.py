@@ -18,6 +18,7 @@ import unittest
 from unittest import mock
 
 from support import REPO
+from support.checkout import local_checkout
 from support.processes import leftover_check
 from support.state_service import Home
 
@@ -77,7 +78,7 @@ class HoldTest(unittest.TestCase):
     def setUp(self):
         self.home = _local_home(self)
         self.home.folder.mkdir(mode=0o700)
-        self.target = state_host.Target(self.home.state, Path(REPO), sys.executable, str(self.home.locks), ())
+        self.target = state_host.Target(self.home.state, local_checkout(), sys.executable, str(self.home.locks), ())
 
     def exits(self, *items: tuple[int, float]) -> None:
         place.save(place.exit_path(str(self.home.locks), self.home.key),
@@ -148,7 +149,7 @@ class KeeperTest(unittest.TestCase):
     def setUp(self):
         self.home = _local_home(self)
         self.said = []
-        self.target = state_host.Target(self.home.state, Path(REPO), sys.executable, str(self.home.locks),
+        self.target = state_host.Target(self.home.state, local_checkout(), sys.executable, str(self.home.locks),
                                         (("PATH", os.environ.get("PATH", "")),))
         environment = mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": str(self.home.locks)})
         environment.start()
@@ -178,7 +179,7 @@ class KeeperTest(unittest.TestCase):
         self.settle(keeper)
         first = self.home.ping()
         self.assertEqual(keeper.tend(self.target), "running")
-        newer = {Path(REPO): {"SERVICE_VERSION": version.SERVICE_VERSION + 1, "SCHEMA_VERSION": version.SCHEMA_VERSION,
+        newer = {local_checkout(): {"SERVICE_VERSION": version.SERVICE_VERSION + 1, "SCHEMA_VERSION": version.SCHEMA_VERSION,
                               "CLIENT_PROTO": version.CLIENT_PROTO}}
         with mock.patch.dict(state_host.NUMBERS, newer):
             self.assertEqual(self.keeper().tend(self.target), "running",
@@ -258,7 +259,7 @@ class KeeperTest(unittest.TestCase):
         place.save(place.exit_path(str(self.home.locks), self.home.key),
                    {"exits": [{"code": 1, "at": time.time() - 180.0, "why": "old"},
                               {"code": 73, "at": time.time() - 5.0, "why": "cleared"}]})
-        newer = {Path(REPO): {"SERVICE_VERSION": version.SERVICE_VERSION + 1, "SCHEMA_VERSION": version.SCHEMA_VERSION,
+        newer = {local_checkout(): {"SERVICE_VERSION": version.SERVICE_VERSION + 1, "SCHEMA_VERSION": version.SCHEMA_VERSION,
                               "CLIENT_PROTO": version.CLIENT_PROTO}}
         with mock.patch.dict(state_host.NUMBERS, newer):
             # Hard blocks (stopped / corrupt / newer schema) must prevent draining the running service.
@@ -305,7 +306,7 @@ class KeeperTest(unittest.TestCase):
     def test_tend_does_not_replace_warming_service(self):
         keeper = self.keeper(version.SERVICE_VERSION + 1)
         warming = {"pid": 99, "service_version": version.SERVICE_VERSION, "busy": False, "warm": False}
-        newer = {Path(REPO): {"SERVICE_VERSION": version.SERVICE_VERSION + 1, "SCHEMA_VERSION": version.SCHEMA_VERSION,
+        newer = {local_checkout(): {"SERVICE_VERSION": version.SERVICE_VERSION + 1, "SCHEMA_VERSION": version.SCHEMA_VERSION,
                               "CLIENT_PROTO": version.CLIENT_PROTO}}
         with mock.patch.object(client, "ping", return_value=warming), mock.patch.dict(state_host.NUMBERS, newer):
             self.assertEqual(keeper.tend(self.target), "running", "must not replace while warm=False")
@@ -445,7 +446,7 @@ class EntryTest(unittest.TestCase):
         self.assertIn('state) shift; exec "{python}" -B "{bin}/covey_state.py" "$@" ;;', core_home.SHIM_TEXT)
         self.assertIn("covey_state.py", memguard.GROUP_PROTECTED_CMD_PATTERNS, "the watchdog leaves it alone")
         home = _local_home(self)
-        done = subprocess.run([sys.executable, "-B", str(Path(REPO) / "bin" / "covey_state.py"), "status", "--state-dir",
+        done = subprocess.run([sys.executable, "-B", str(local_checkout() / "bin" / "covey_state.py"), "status", "--state-dir",
                                str(home.state), "--lock-root", str(home.locks), "--json"], capture_output=True, text=True,
                               timeout=60, cwd="/")
         self.assertEqual(done.returncode, 1, done.stderr)
@@ -470,7 +471,7 @@ class EntryTest(unittest.TestCase):
         storage_watch.reset()
         self.addCleanup(storage_watch.reset)
         home = _local_home(self)
-        target = state_host.Target(home.state, Path(REPO), sys.executable, str(home.locks), ())
+        target = state_host.Target(home.state, local_checkout(), sys.executable, str(home.locks), ())
         fake_proc = mock.Mock(pid=54321)
 
         with mock.patch.object(core_process.os, "open", side_effect=OSError(errno.EDQUOT, "Disk quota exceeded")), \
@@ -499,7 +500,7 @@ class EntryTest(unittest.TestCase):
         from covey.core import local_paths
 
         home = _local_home(self)
-        target = state_host.Target(home.state, Path(REPO), sys.executable, str(home.locks), ())
+        target = state_host.Target(home.state, local_checkout(), sys.executable, str(home.locks), ())
         fake_proc = mock.Mock(pid=65432)
         with mock.patch.object(local_paths, "state_log", wraps=local_paths.state_log) as spy_log, \
                 mock.patch.object(local_paths, "state_db_dir", wraps=local_paths.state_db_dir) as spy_db, \
@@ -511,7 +512,7 @@ class EntryTest(unittest.TestCase):
         self.assertIn("--local-dir", cmd)
         self.assertIn("--log-dir", cmd)
         # For v1 releases, --local-dir / --log-dir are omitted for backward compatibility.
-        old_numbers = {Path(REPO): {"SERVICE_VERSION": 1, "SCHEMA_VERSION": 1, "CLIENT_PROTO": 1}}
+        old_numbers = {local_checkout(): {"SERVICE_VERSION": 1, "SCHEMA_VERSION": 1, "CLIENT_PROTO": 1}}
         with mock.patch.dict(state_host.NUMBERS, old_numbers), \
                 mock.patch.object(state_host.subprocess, "Popen", return_value=fake_proc) as popen_v1:
             self.assertIs(state_host.launch(target), fake_proc)

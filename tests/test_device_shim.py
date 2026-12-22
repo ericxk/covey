@@ -20,9 +20,10 @@ import unittest
 from pathlib import Path
 
 from support import REPO, exec_tempdir
+from support.checkout import local_checkout
 from support.shim_client import SHIM, DeviceShim
 
-HARNESS = REPO / "tests" / "support" / "fake_harness.py"
+HARNESS = "tests/support/fake_harness.py"  # In local_checkout().
 PY = sys.executable
 
 
@@ -53,7 +54,7 @@ class ShimCase(unittest.TestCase):
         self.assertEqual(left, [], "processes of the device were left running")
 
     def harness(self, *flags):
-        return [PY, str(HARNESS), *flags]
+        return [PY, str(local_checkout() / HARNESS), *flags]
 
     def state(self, task):
         return json.loads((self.device.task_dir(task) / "state.json").read_text())
@@ -989,7 +990,7 @@ class CompatibilityTest(unittest.TestCase):
 
     def test_the_shim_passes_the_check_and_the_script_exits_zero(self):
         self.assertEqual(self.compat.check(SHIM.read_text(), str(SHIM)), [])
-        done = subprocess.run([sys.executable, "-B", str(REPO / "scripts" / "check_shim_compat.py")],
+        done = subprocess.run([sys.executable, "-B", str(local_checkout() / "scripts" / "check_shim_compat.py")],
                               capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
 
@@ -1054,7 +1055,7 @@ class CompatibilityTest(unittest.TestCase):
     def test_the_shim_answers_hello_on_python_39(self):
         with tempfile.TemporaryDirectory() as home:
             device = DeviceShim(Path(home))
-            done = subprocess.run([shutil.which("python3.9"), "-B", str(SHIM), "hello"], input=b'{"cmd":"hello"}\n',
+            done = subprocess.run([shutil.which("python3.9"), "-B", str(device.shim), "hello"], input=b'{"cmd":"hello"}\n',
                                   stdout=subprocess.PIPE, env=device.env, timeout=60)
             self.assertTrue(json.loads(done.stdout.splitlines()[1])["ok"])
 

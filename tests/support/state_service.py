@@ -13,11 +13,11 @@ import time
 import unittest
 from unittest import mock
 
-from support import REPO
+from support.checkout import local_checkout
 
 from covey.state import client, fs, place
 
-ENTRY = Path(REPO) / "bin" / "covey_state.py"
+ENTRY = "bin/covey_state.py"  # In local_checkout().
 
 
 def end_group(pid: int, child: subprocess.Popen | None = None) -> None:
@@ -71,15 +71,15 @@ class Home:
         """``covey_state.py serve`` as its launcher runs it: a session of its own, its output in state.log."""
         self.folder.mkdir(mode=0o700, exist_ok=True)
         with open(self.folder / place.LOG, "ab") as log:
-            child = subprocess.Popen([sys.executable, "-B", str(ENTRY), "serve", "--state-dir", str(self.state),
+            child = subprocess.Popen([sys.executable, "-B", str(local_checkout() / ENTRY), "serve", "--state-dir", str(self.state),
                                       "--lock-root", str(self.locks)], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                      start_new_session=True)
         self.test.addCleanup(end_group, child.pid, child)
         return child
 
     def ping(self, pid: int | None = None, wait: float = 60) -> dict:
-        """The service's ping once it answers (by ``pid``, when given). A service started from a checkout on a network
-        disk under a loaded test run has taken over 10 s to import and answer."""
+        """The service's ping once it answers (by ``pid``, when given). Under a loaded test run a service
+        has taken over 10 s to import and answer."""
         deadline = time.monotonic() + wait
         while True:
             try:

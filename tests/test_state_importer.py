@@ -16,7 +16,7 @@ import types
 import unittest
 import uuid
 
-from support import REPO
+from support.checkout import local_checkout
 
 from covey.app.questions.native_questions import NativeQuestions
 from covey.core import saved_results
@@ -651,7 +651,7 @@ class StateImporterAndVerifierTest(unittest.TestCase):
 
     def test_cli_import_and_verify_subcommands(self) -> None:
         _build_full_fixture(self.root)
-        entry = REPO / "bin" / "covey_state_migrate.py"
+        entry = local_checkout() / "bin" / "covey_state_migrate.py"
         help_res = subprocess.run([sys.executable, "-B", str(entry), "--help"], capture_output=True, text=True, timeout=30)
         self.assertEqual(help_res.returncode, 0, help_res.stderr)
         self.assertTrue(help_res.stdout.startswith("usage: covey_state_migrate.py"))
@@ -1159,12 +1159,13 @@ class StateImporterAndVerifierTest(unittest.TestCase):
             [
                 sys.executable,
                 "-B",
-                str(REPO / "scripts" / "code_taste_check.py"),
+                "scripts/code_taste_check.py",
                 "--strict",
-                str(REPO / "covey" / "service" / "state_import.py"),
-                str(REPO / "covey" / "service" / "state_verify.py"),
-                str(REPO / "bin" / "covey_state_migrate.py"),
+                "covey/service/state_import.py",
+                "covey/service/state_verify.py",
+                "bin/covey_state_migrate.py",
             ],
+            cwd=local_checkout(),
             capture_output=True,
             text=True,
             timeout=60,

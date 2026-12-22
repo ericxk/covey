@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import REPO, make_context
+from support.checkout import local_checkout
 
 from covey.app.panels import pins
 from covey.app.nodes import node_alerts, node_gateway
@@ -447,7 +448,8 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(node_agent.strip_hook(text), "a\nb\n")
 
     def test_python_39(self):
-        out = subprocess.run([sys.executable, str(REPO / "scripts" / "check_shim_compat.py"), str(AGENT)],
+        out = subprocess.run([sys.executable, str(local_checkout() / "scripts" / "check_shim_compat.py"),
+                              str(local_checkout() / AGENT.relative_to(REPO))],
                              capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 

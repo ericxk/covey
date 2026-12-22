@@ -25,7 +25,8 @@ from pathlib import Path
 
 from covey.core import browser_client, browser_drive, browser_env
 from covey.service import browser_host
-from support import INHERITED_DATA_HOME, REPO
+from support import INHERITED_DATA_HOME
+from support.checkout import local_checkout
 
 # The interpreter with Playwright: the shell's data root has it where the test's own (a temporary one) does not; only read.
 PYTHON = browser_env.playwright_python() or (browser_env.playwright_python(home=Path(INHERITED_DATA_HOME)) if INHERITED_DATA_HOME else None)
@@ -102,7 +103,7 @@ class LiveTest(unittest.TestCase):
         self.addCleanup(self.log.close)
         locks = Path(tmp.name) / "locks"  # A Bridge's host-local lock root (docs/runtime-locks.md) in the service's environment.
         locks.mkdir(mode=0o700)
-        self.service = subprocess.Popen([PYTHON, "-B", "-c", LAUNCH.format(short=SHORT, lease=LEASE), str(REPO), str(self.home)],
+        self.service = subprocess.Popen([PYTHON, "-B", "-c", LAUNCH.format(short=SHORT, lease=LEASE), str(local_checkout()), str(self.home)],
                                         env={**os.environ, "COVEY_LOCK_ROOT": str(locks)},
                                         stdout=self.log, stderr=self.log, start_new_session=True)
         self.addCleanup(self.stop)
@@ -435,7 +436,7 @@ class WebTabTest(unittest.TestCase):
         app/web/web_browser.py against a stand-in page, and the 请人接手提醒's picture and link."""
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "results.json"
-            done = subprocess.run([sys.executable, "-B", str(REPO / "scripts" / "browser_live_check.py"), "--python", PYTHON,
+            done = subprocess.run([sys.executable, "-B", str(local_checkout() / "scripts" / "browser_live_check.py"), "--python", PYTHON,
                                    "--tmp", tmp, "--out", str(out)], capture_output=True, text=True, timeout=400)
             self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-2000:])
             steps = json.loads(out.read_text())["steps"]

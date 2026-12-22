@@ -14,11 +14,11 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from support.checkout import local_checkout
 from covey.backends.agy import home as agy_home
 from covey.core import mcp_tap
 
-REPO = Path(__file__).resolve().parent.parent
-TAP_BIN = REPO / "bin" / "covey_mcp_tap.py"
+TAP_BIN = "bin/covey_mcp_tap.py"  # In local_checkout().
 
 
 def _write_mock_mcp(directory: Path, body: str) -> Path:
@@ -79,7 +79,7 @@ class McpTapTests(unittest.TestCase):
                 )
             )
             done = subprocess.run(
-                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                [sys.executable, "-B", str(local_checkout() / TAP_BIN), "--", sys.executable, "-B", str(server)],
                 input=probe,
                 text=True,
                 capture_output=True,
@@ -169,7 +169,7 @@ class McpTapTests(unittest.TestCase):
                 + "\n"
             ).encode("utf-8")
             done = subprocess.run(
-                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                [sys.executable, "-B", str(local_checkout() / TAP_BIN), "--", sys.executable, "-B", str(server)],
                 input=payload,
                 capture_output=True,
                 env=env,
@@ -246,7 +246,7 @@ class McpTapTests(unittest.TestCase):
                 )
             )
             done = subprocess.run(
-                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                [sys.executable, "-B", str(local_checkout() / TAP_BIN), "--", sys.executable, "-B", str(server)],
                 input=frames,
                 text=True,
                 capture_output=True,
@@ -277,7 +277,7 @@ class McpTapTests(unittest.TestCase):
                 """,
             )
             proc = subprocess.Popen(
-                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                [sys.executable, "-B", str(local_checkout() / TAP_BIN), "--", sys.executable, "-B", str(server)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -301,7 +301,7 @@ class McpTapTests(unittest.TestCase):
             self.assertIn(key, agy_home.TURN_KEYS)
         base = {
             "command": sys.executable,
-            "args": ["-B", str(TAP_BIN), "--", "/opt/plugin/server.py"],
+            "args": ["-B", str(local_checkout() / TAP_BIN), "--", "/opt/plugin/server.py"],
             "env": {
                 mcp_tap.ENV_PLUGIN: "echo-panel",
                 mcp_tap.ENV_SERVER: "echo-mcp",
@@ -362,7 +362,7 @@ class McpTapTests(unittest.TestCase):
             probe = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}) + "\n"
             t0 = time.monotonic()
             done = subprocess.run(
-                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                [sys.executable, "-B", str(local_checkout() / TAP_BIN), "--", sys.executable, "-B", str(server)],
                 input=probe,
                 text=True,
                 capture_output=True,
@@ -438,7 +438,7 @@ class McpTapTests(unittest.TestCase):
             }
             req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}) + "\n"
             done = subprocess.run(
-                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                [sys.executable, "-B", str(local_checkout() / TAP_BIN), "--", sys.executable, "-B", str(server)],
                 input=req,
                 text=True,
                 capture_output=True,
@@ -518,7 +518,7 @@ class McpTapTests(unittest.TestCase):
             }
             req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "tool_b", "arguments": {}}}) + "\n"
             done = subprocess.run(
-                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                [sys.executable, "-B", str(local_checkout() / TAP_BIN), "--", sys.executable, "-B", str(server)],
                 input=req,
                 text=True,
                 capture_output=True,
@@ -611,7 +611,7 @@ class McpTapTests(unittest.TestCase):
                 with self.subTest(hide=hide):
                     srv = {
                         "command": sys.executable,
-                        "args": ["-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                        "args": ["-B", str(local_checkout() / TAP_BIN), "--", sys.executable, "-B", str(server)],
                         "env": {
                             mcp_tap.ENV_PLUGIN: "slow-panel",
                             mcp_tap.ENV_SERVER: "slow-srv",
@@ -764,7 +764,7 @@ class McpTapTests(unittest.TestCase):
             pid_file_a = root / "pids_a.json"
             srv_a = {
                 "command": sys.executable,
-                "args": ["-B", str(TAP_BIN), "--", sys.executable, "-B", str(hung_script), str(pid_file_a)],
+                "args": ["-B", str(local_checkout() / TAP_BIN), "--", sys.executable, "-B", str(hung_script), str(pid_file_a)],
                 "env": {},
             }
             with self.assertRaises(agy_home.Unlisted):
@@ -778,7 +778,7 @@ class McpTapTests(unittest.TestCase):
             pid_file_b = root / "pids_b.json"
             srv_b = {
                 "command": sys.executable,
-                "args": ["-B", str(TAP_BIN), "--", sys.executable, "-B", str(hung_script), str(pid_file_b), "ignore_term"],
+                "args": ["-B", str(local_checkout() / TAP_BIN), "--", sys.executable, "-B", str(hung_script), str(pid_file_b), "ignore_term"],
                 "env": {},
             }
             with self.assertRaises(agy_home.Unlisted):
@@ -826,7 +826,7 @@ class McpTapTests(unittest.TestCase):
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             ]) + "\n"
             done = subprocess.run(
-                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(batch_script)],
+                [sys.executable, "-B", str(local_checkout() / TAP_BIN), "--", sys.executable, "-B", str(batch_script)],
                 input=batch_line,
                 env={**os.environ, mcp_tap.ENV_HIDE_TOOLS: "secret_panel_tool"},
                 capture_output=True,

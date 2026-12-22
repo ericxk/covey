@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from support.checkout import local_checkout
 from support.world import harness_app
 from covey.core.paths import component_dir, data_home, service_root
 
@@ -88,7 +89,7 @@ class StoragePathsTest(unittest.TestCase):
         self.assertEqual(service_root(self.repo), self.root / "tool checkout-data" / "bridge-services")
         with mock.patch.dict(os.environ, {"COVEY_SERVICE_ROOT": str(self.root / "services")}):
             self.assertEqual(service_root(self.repo), self.root / "services")
-        script = Path(__file__).resolve().parents[1] / "bin" / "covey_paths.py"
+        script = local_checkout() / "bin" / "covey_paths.py"
         for env, expected in (({"COVEY_DATA_HOME": str(self.root / "data")}, self.root / "data" / "bridge-services"),
                               ({"COVEY_SERVICE_ROOT": str(self.root / "services")}, self.root / "services")):
             with self.subTest(env=env):

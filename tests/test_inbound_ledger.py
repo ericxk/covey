@@ -13,7 +13,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from support import REPO
+from support.checkout import local_checkout
 from support.records import state_dir, write_job, write_topic
 
 from covey.app.access import Access
@@ -488,7 +488,7 @@ class RoutingTest(Case):
 class CommandTest(Case):
     def run_cli(self, *args):
         env = {**os.environ, "PYTHONPATH": ""}
-        done = subprocess.run([sys.executable, "-B", str(REPO / "bin" / "covey_inbound.py"), *args], capture_output=True,
+        done = subprocess.run([sys.executable, "-B", str(local_checkout() / "bin" / "covey_inbound.py"), *args], capture_output=True,
                               text=True, env=env, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout

@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import REPO
+from support.checkout import local_checkout
 
 _spec = importlib.util.spec_from_file_location("test_host_script", REPO / "scripts" / "test_host.py")
 test_host = importlib.util.module_from_spec(_spec)
@@ -58,7 +59,7 @@ class CompiledCacheTest(unittest.TestCase):
         return stamp
 
     def load(self, name, roots=None, writes=True):
-        script = (test_host.prelude(REPO / "scripts", [self.code] if roots is None else roots) if writes else "")
+        script = (test_host.prelude(local_checkout() / "scripts", [self.code] if roots is None else roots) if writes else "")
         child = subprocess.run([sys.executable, "-B", "-X", f"pycache_prefix={self.prefix}", "-c",
                                 script + f"import {name}; print({name}.VALUE)"], cwd=self.root,
                                env={**os.environ, "PYTHONPATH": str(self.code)}, capture_output=True, text=True, timeout=60)
@@ -96,7 +97,7 @@ class CompiledCacheTest(unittest.TestCase):
 
     def test_seed_writes_what_a_process_loaded_once(self):
         self.write("mod", "VALUE = 1\n", age=100)
-        script = (f"import sys; sys.path.insert(0, {str(REPO / 'scripts')!r}); import test_host, mod; "
+        script = (f"import sys; sys.path.insert(0, {str(local_checkout() / 'scripts')!r}); import test_host, mod; "
                   f"print(test_host.seed({str(self.prefix)!r}, [{str(self.code)!r}]), "
                   f"test_host.seed({str(self.prefix)!r}, [{str(self.code)!r}]))")
         child = subprocess.run([sys.executable, "-B", "-c", script], env={**os.environ, "PYTHONPATH": str(self.code)},

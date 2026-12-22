@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support.cards import selects, walk_dicts, walk_elements, walk_elements as walk
+from support.checkout import local_checkout
 from support.sessions import write_session_id
 from support.world import PickerCase, TopicFixture, UnifiedCase, build_claude_app
 
@@ -432,7 +433,7 @@ class WorkspaceCliTests(unittest.TestCase):
                 (root / name).mkdir()
                 resolve_selection(state, work, str(root / name))
             (root / 'b').rmdir()
-            script = Path(__file__).parents[1] / 'bin/covey_workspaces.py'
+            script = local_checkout() / 'bin/covey_workspaces.py'
 
             def run(*args):
                 return subprocess.run([sys.executable, str(script), '--state-dir', str(state), *args],

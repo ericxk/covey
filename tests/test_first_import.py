@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from support.checkout import local_checkout
 from covey.core import agent_history, first_import, history_index, home, path_memory, repomap
 from covey.core import env as cenv
 
@@ -231,7 +232,7 @@ class HistoryIndexTest(World):
             self.skipTest("SQLite here has no FTS5")
         self.sessions()
         history_index.build(self.state, 90, environ=self.env, now=NOW, data_root=str(self.root / "data"))
-        script = Path(__file__).resolve().parents[1] / "bin" / "covey_history.py"
+        script = local_checkout() / "bin" / "covey_history.py"
         done = subprocess.run([sys.executable, "-B", str(script), "--state-dir", str(self.state), "search", "--since", "30d",
                                "--", "登录页"], capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)

@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 from support import REPO
+from support.checkout import local_checkout
 
 SCRIPT = Path(REPO) / "scripts" / "lock_root_switch.py"
 
@@ -145,7 +146,7 @@ class DryRunTests(unittest.TestCase):
             home = Path(tmp).resolve()
             root, state = home / "services", home / "state"
             state.mkdir()
-            command = [sys.executable, "-B", str(Path(REPO) / "bin" / "covey_bridge.py"), "--state-dir", str(state)]
+            command = [sys.executable, "-B", str(local_checkout() / "bin" / "covey_bridge.py"), "--state-dir", str(state)]
             first = register(root, state, command, workdir=home)
             locks = home / "locks"
             # A process on the state's files that is not a task runner (it waits for nothing): not an orphan, as it is

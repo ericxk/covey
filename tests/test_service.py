@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support.checkout import local_checkout
 from covey.service.manager import Manager, instance_lock, is_owned, process_identity, read_json, register, runtime_environment, service_key, set_desired, terminate_owned
 from covey.service.boot import boot_address, eligible, manager_health, mounted, watch
 from covey.service.install import main as install_main, systemd_unit
@@ -375,7 +376,7 @@ class ServiceTests(unittest.TestCase):
         config = self.root / 'boot.json'
         config.write_text(json.dumps({'enabled': True, 'devbox_id': 'test-job',
             'root': str(self.manager_root), 'mountpoint': '/', 'watchdog_seconds': 30,
-            'command': [sys.executable, '-B', str(Path(__file__).parents[1] / 'bin/covey_service.py'),
+            'command': [sys.executable, '-B', str(local_checkout() / 'bin/covey_service.py'),
                         '--root', str(self.manager_root), 'run', '--interval', '.1']}))
         stop = threading.Event()
         watcher = threading.Thread(target=watch, args=(config,), kwargs={'stop': stop, 'interval': .05})
@@ -414,7 +415,7 @@ class ServiceTests(unittest.TestCase):
             self.assertFalse(is_owned(service))
             # Repo review E3: manager.log said nothing; each Manager and what it did to the service is a line.
             said = log.read_text()
-            release = Path(__file__).resolve().parents[1].name
+            release = local_checkout().name
             for line in (f"manager started pid={first['pid']} release={release}",
                          f"manager started pid={second['pid']} release={release}",
                          f"started pid={service['pid']} generation=1", f"pid={service['pid']}: stopping"):

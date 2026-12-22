@@ -13,8 +13,9 @@ import time
 from pathlib import Path
 
 from support import REPO
+from support.checkout import local_checkout
 
-SHIM = REPO / "covey" / "core" / "device_shim.py"
+SHIM = REPO / "covey" / "core" / "device_shim.py"  # To read; a device runs the one of local_checkout().
 
 
 class Reply:
@@ -108,8 +109,8 @@ class Frames:
 class DeviceShim:
     """A shim copy under ``home`` (a temporary directory standing in for a device's HOME)."""
 
-    def __init__(self, home: Path, hub: str = "hub1", shim: Path = SHIM):
-        self.home, self.hub, self.shim = Path(home), hub, Path(shim)
+    def __init__(self, home: Path, hub: str = "hub1", shim: Path | None = None):
+        self.home, self.hub, self.shim = Path(home), hub, shim or local_checkout() / SHIM.relative_to(REPO)
         self.tasks: list[str] = []
         self.attaches: list[Frames] = []
         self.env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),

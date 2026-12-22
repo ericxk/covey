@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import REPO
+from support.checkout import local_checkout
 from support.records import write_job, state_dir, write_topic
 from support.world import QuestionFixture
 from test_question_followup import AnswerFollowUpFixture
@@ -68,7 +68,7 @@ class McpServerTest(unittest.TestCase):
 
     def serve(self, messages, env):
         lines = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages)
-        result = subprocess.run([sys.executable, "-B", str(REPO / "bin/covey_butler_mcp.py")], input=lines,
+        result = subprocess.run([sys.executable, "-B", str(local_checkout() / "bin/covey_butler_mcp.py")], input=lines,
                                 capture_output=True, text=True, timeout=60,
                                 env={"PATH": os.environ.get("PATH", ""), **env})
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])

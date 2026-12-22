@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import REPO, make_context, make_job
+from support.checkout import local_checkout
 from support.records import write_job, write_topic
 from support.butler import switch_on
 from support.world import UnifiedCase
@@ -408,7 +409,7 @@ class InstallServiceHealthDoctorDownNoticeTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
 
     def test_bootstrap_script_rejects_half_feishu_args_and_missing_workdir(self):
-        script = str(REPO / "scripts" / "bootstrap_harness_bridge.sh")
+        script = str(local_checkout() / "scripts" / "bootstrap_harness_bridge.sh")
         work = self.root / "work"
         work.mkdir()
         r1 = subprocess.run(["bash", script], capture_output=True, text=True, timeout=15)

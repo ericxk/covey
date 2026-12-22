@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import REPO
+from support.checkout import local_checkout
 
 from covey.core import (ask_kinds, checkpoint, checkpoint_cli, checkpoint_write, home, night_auto_advance, projects,
                         question_gate, revisit_checks, shown_images, topic_wake, turn_source)
@@ -515,7 +515,7 @@ class EntryTest(Turn):
         self.assertIn('checkpoint) shift; exec "{python}" -B "{bin}/covey_checkpoint.py" "$@" ;;', home.SHIM_TEXT)
         self.assertIn("covey checkpoint set|add|step|ask|show|help", home.SHIM_TEXT)
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.root), **self.env()}
-        done = subprocess.run([sys.executable, "-B", str(REPO / "bin" / "covey_checkpoint.py"), "set"],
+        done = subprocess.run([sys.executable, "-B", str(local_checkout() / "bin" / "covey_checkpoint.py"), "set"],
                               input='{"phase":"从入口写"}', env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.data()["phase"], "从入口写")

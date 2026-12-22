@@ -16,26 +16,28 @@ import tempfile
 import threading
 from pathlib import Path
 
-from support import REPO
+from support import REPO, TESTS
 
 NAME = "covey-local-checkout"  # The copy's directory: scripts/test_map.py (LOCAL_COPY) maps what ran there to the checkout.
 PARTS = ("covey", "bin", "scripts", "extensions", "plugins", "skills", "docs", "pyproject.toml", ".gitignore")
+TEST_PARTS = ("fixtures", "support")  # Of tests/: the stand-in programs tests start.
 _LOCK = threading.Lock()
 _made: list[Path] = []
 
 
 def local_checkout() -> Path:
-    """The copy: PARTS as they are in the working tree, uncommitted changes too, in a git repository of one commit (HEAD is
+    """The copy: PARTS and TEST_PARTS as they are in the working tree, uncommitted changes too, in a git repository of one commit (HEAD is
     not the checkout's, and there is no history). Made once per test process, removed when it ends; do not change it."""
     with _LOCK:
         if not _made:
             base = Path(tempfile.mkdtemp(prefix="checkout-"))
             atexit.register(shutil.rmtree, base, ignore_errors=True)
             copy = base / NAME
-            copy.mkdir()
+            (copy / "tests").mkdir(parents=True)
             # cp, not shutil: test_map.py build notes each file a test process opens as one its tests read.
             parts = [str(REPO / part) for part in PARTS if (REPO / part).exists()]
             subprocess.run(["cp", "-R", *parts, str(copy)], check=True)
+            subprocess.run(["cp", "-R", *(str(TESTS / part) for part in TEST_PARTS), str(copy / "tests")], check=True)
             env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
                    "GIT_AUTHOR_EMAIL": "t@localhost", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@localhost"}
             for command in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "local copy"]):

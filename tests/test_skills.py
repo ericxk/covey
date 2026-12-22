@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from support.checkout import local_checkout
+
 REPO = Path(__file__).resolve().parents[1]
 SKILLS = sorted(path for path in (REPO / "skills").iterdir() if path.is_dir())
 # Every part of the butler's and a lead's turn switched on (tests/test_prompt_budget.py measures the same sets).
@@ -84,7 +86,7 @@ class InstallTest(unittest.TestCase):
     def test_the_install_script_copies_every_skill_to_both_homes(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = {**os.environ, "CODEX_HOME": f"{tmp}/codex", "CLAUDE_HOME": f"{tmp}/claude"}
-            done = subprocess.run(["bash", str(REPO / "scripts" / "install_skills.sh")], env=env, capture_output=True,
+            done = subprocess.run(["bash", str(local_checkout() / "scripts" / "install_skills.sh")], env=env, capture_output=True,
                                   text=True, timeout=60, stdin=subprocess.DEVNULL)
             self.assertEqual(done.returncode, 0, done.stderr)
             for home in ("codex", "claude"):

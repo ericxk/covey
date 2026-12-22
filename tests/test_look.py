@@ -9,6 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 
+from support.checkout import local_checkout
 from covey.cards import board, ui
 from covey.cards.elements import walk
 from covey.core import jobs, look
@@ -112,7 +113,7 @@ class TableTest(unittest.TestCase):
         self.assertTrue(set(look.PRESSING) <= set(look.STATES))
 
     def test_export_is_json_of_the_table(self):
-        out = subprocess.run([sys.executable, "-B", str(REPO / "scripts" / "export_look.py")], capture_output=True,
+        out = subprocess.run([sys.executable, "-B", str(local_checkout() / "scripts" / "export_look.py")], capture_output=True,
                              text=True, check=True, timeout=60)
         data = json.loads(out.stdout)
         self.assertEqual(data, json.loads(json.dumps(look.export())))
