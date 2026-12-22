@@ -47,7 +47,7 @@
 | `web_shots.py` | 用演示数据起一个自托管网页，用无头 Chromium 重拍 README 里的网页截图 |
 | `export_look.py` | 把 `covey/core/look.py` 导出成网页读的 `look.json` |
 | `bridge_timing.py` | 从 Bridge 的毫秒计时日志与网页同步日志看各条流程和网页操作的时间花在哪，支持 `--json` 与前后基线 `--compare` |
-| `page_e2e.py` | Covey 2.0 任务线验收台与高负载压测检查：起隔离真实进程与无头浏览器量测点停、发话、答题、跑完显示、换版黑窗 5 项基线，并跑 1.87 万条高负载网页推送与本地盘页面库对账压测 |
+| `page_e2e.py` | Covey 2.0 任务线验收台与高负载压测检查：在隔离本机目录起真实进程与无头浏览器（需 `browser_env.playwright_python()`）量测点停、发话、答题、跑完显示、换版黑窗 5 项基线，并跑 1.87 万条高负载网页推送与本地盘页面库对账压测，支持 `compare` 与 `cleanup` |
 | `question_stats.py` | 按时间窗统计问题卡、选推荐率和类别，比较改提问规则前后（[运维](../docs/operations.md#问题卡问得多不多)） |
 | `owner_metrics.py` | 按时间窗算一次收下率、改主意比例和主动问进度，比较话题优先前后（[运维](../docs/operations.md#用户那头的三个数)） |
 | `daily_health_scan.py` | 每日健康巡检：只读扫一台机器近 24 小时停住和慢的任务、bridge.log 报错、实查、自动上线暂停与回滚、内存看门狗和仓库提交，外加前 14 个整天的人参与率和日报专项的 Covey 自驱账，带上当天 UI 巡检的结果，脱敏后出日报 JSON；`--attention-only --json` 只出人参与率一行（[运维](../docs/operations.md#每日健康巡检)） |

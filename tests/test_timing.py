@@ -650,6 +650,92 @@ class WebTimingAndCompareTest(unittest.TestCase):
         self.assertEqual(by_key["e2e.stop.display_ms"]["delta_p50"], -4200.0)
         self.assertEqual(by_key["e2e.say.accept_ms"]["delta_p50"], -1150.0)
         self.assertEqual(by_key["perf.state_reconcile.write_hook_busy4_us"]["unit"], "us")
+        self.assertEqual(by_key["e2e.stop.display_ms"]["before_n"], 5)
+        self.assertEqual(by_key["e2e.stop.display_ms"]["after_n"], 5)
+        self.assertIn("n (b->a)", text)
+        self.assertIn("5->5", text)
+
+    def test_compare_normalizes_time_units_rejects_mismatch_and_includes_embedded_timing(self):
+        before = {
+            "e2e": {
+                "bridge_timing": {
+                    "flows": {"web_op:say": {"n": 21, "total_ms": {"n": 21, "p50": 44.0, "p90": 70.0, "max": 82.0}}},
+                    "web": {"ops": {"say": {"run_ms": {"n": 21, "p50": 48.0, "p90": 68.0, "max": 84.0}}}},
+                }
+            },
+            "perf": {
+                "state_reconcile": {
+                    "write_hook_busy4": {"n": 50, "p50": 1000.0, "p90": 2000.0, "max": 3000.0, "unit": "us"},
+                }
+            },
+        }
+        after = {
+            "e2e": {
+                "bridge_timing": {
+                    "flows": {"web_op:say": {"n": 10, "total_ms": {"n": 10, "p50": 24.0, "p90": 40.0, "max": 50.0}}},
+                    "web": {"ops": {"say": {"run_ms": {"n": 10, "p50": 28.0, "p90": 38.0, "max": 45.0}}}},
+                }
+            },
+            "perf": {
+                "state_reconcile": {
+                    "write_hook_busy4": {"n": 20, "p50": 1.0, "p90": 2.0, "max": 3.0, "unit": "ms"},
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p1, p2 = Path(tmp) / "b.json", Path(tmp) / "a.json"
+            p1.write_text(json.dumps(before), encoding="utf-8")
+            p2.write_text(json.dumps(after), encoding="utf-8")
+            code, jtext = self.report("--compare", str(p1), str(p2), "--json")
+            self.assertEqual(code, 0)
+            diff = json.loads(jtext)
+            by_key = {row["metric"]: row for row in diff["rows"]}
+            # 1000 us == 1.0 ms -> normalized to ms with 0 delta (never -999.0).
+            self.assertEqual(by_key["perf.state_reconcile.write_hook_busy4"]["unit"], "ms")
+            self.assertEqual(by_key["perf.state_reconcile.write_hook_busy4"]["delta_p50"], 0.0)
+            self.assertEqual(by_key["perf.state_reconcile.write_hook_busy4"]["before_n"], 50)
+            self.assertEqual(by_key["perf.state_reconcile.write_hook_busy4"]["after_n"], 20)
+            # Embedded e2e.bridge_timing metrics must be flattened and compared.
+            self.assertEqual(by_key["e2e.bridge_timing.flow.web_op:say.total_ms"]["delta_p50"], -20.0)
+            self.assertEqual(by_key["e2e.bridge_timing.web.op.say.run_ms"]["delta_p50"], -20.0)
+
+            # Incompatible units must refuse subtraction and exit 2.
+            bad_after = {"perf": {"state_reconcile": {"write_hook_busy4": {"n": 5, "p50": 3.0, "p90": 4.0, "max": 5.0, "unit": "count"}}}}
+            p3 = Path(tmp) / "bad.json"
+            p3.write_text(json.dumps(bad_after), encoding="utf-8")
+            err = io.StringIO()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                bad_code = reader.main(["--compare", str(p1), str(p3)])
+            self.assertEqual(bad_code, 2)
+            self.assertIn("UNIT MISMATCH", out.getvalue())
+            self.assertIn("incompatible units", err.getvalue())
+
+            # Missing/corrupt JSON exits via parser.error (SystemExit(2)), not raw traceback.
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    reader.main(["--compare", str(Path(tmp) / "missing.json"), str(p2)])
+            self.assertEqual(cm.exception.code, 2)
+
+    def test_glued_log_lines_and_cumulative_failed_counts_are_parsed(self):
+        lines = [
+            "[2026-12-22T17:45:33.100+08:00] web op say seq=2 touch=19ms"
+            "[2026-12-22T17:45:33.101+08:00] timing flow=job_start job=#2 harness=claude t0=1797932733100 total_ms=25 api_ms=0 calls=0 phases=spawned:25\n",
+            "[2026-12-22T17:45:34.000+08:00] web sync push failed (3): WebError: http 502\n",
+            "[2026-12-22T17:45:35.000+08:00] web sync push failed (5): WebError: http 502\n",
+            "[2026-12-22T17:45:36.000+08:00] web sync reread topic aabb: read again in 120 ms, 2 items sent\n",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "bridge.log"
+            log.write_text("".join(lines), encoding="utf-8")
+            code, jtext = self.report(str(log), "--json")
+            self.assertEqual(code, 0)
+            _, text = self.report(str(log))
+        doc = json.loads(jtext)
+        self.assertEqual(doc["counts"]["flows"], 1)
+        self.assertEqual(doc["web"]["ops"]["say"]["touch_ms"]["p50"], 19.0)
+        self.assertEqual(doc["web"]["sync_health"]["push"]["failed"], 5)
+        self.assertIn("reread", text)
 
 
 if __name__ == "__main__":

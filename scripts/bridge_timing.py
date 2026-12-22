@@ -40,6 +40,8 @@ from collections import defaultdict
 from pathlib import Path
 
 PREFIX = re.compile(r"^\[(?P<ts>[^\]]+)\] (?P<rest>.*)$")
+_SPLIT_TS_RE = re.compile(r"(?<!^)(?=\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
+_UNIT_TO_MS = {"ns": 1e-6, "us": 1e-3, "µs": 1e-3, "ms": 1.0, "s": 1000.0}
 WEB_SYNC_PACE_RE = re.compile(
     r"^web sync (?P<label>\S+) steps=(?P<steps>\d+) p50=(?P<p50>\d+)ms p90=(?P<p90>\d+)ms max=(?P<max>\d+)ms$"
 )
@@ -240,6 +242,14 @@ def log_files(state: Path) -> list:
     return bridge_logs + _dedup_paths(runner_raw)
 
 
+def _split_log_lines(raw_line: str) -> list[str]:
+    """Split lines glued together by concurrent stdout writes on ``[YYYY-MM-DDTHH:MM:SS`` boundaries."""
+    text = raw_line.rstrip("\r\n")
+    if not text:
+        return []
+    return _SPLIT_TS_RE.split(text)
+
+
 def read(paths) -> list:
     """(time, kind, fields, side) of every timing line; side is 'runner' for runner logs (``runner.log`` or ``runs/<key>.log``)."""
     rows = []
@@ -248,32 +258,35 @@ def read(paths) -> list:
         side = "bridge" if (name == "bridge.log" or re.fullmatch(r"bridge\.log\.\d+", name)) else "runner"
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    parsed = parse_line(line)
-                    if parsed:
-                        rows.append((*parsed, side))
+                for raw_line in handle:
+                    for piece in _split_log_lines(raw_line):
+                        parsed = parse_line(piece)
+                        if parsed:
+                            rows.append((*parsed, side))
         except OSError as exc:
             print(f"skipped {path}: {type(exc).__name__}", file=sys.stderr)
     return rows
 
 
-def read_web(paths) -> list:
+def read_web(paths, warn: bool = True) -> list:
     """(time, kind, fields) of every web_sync / web_op metric line across ``paths``."""
     rows = []
     for path in paths:
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    parsed = parse_web_line(line)
-                    if parsed:
-                        rows.append(parsed)
+                for raw_line in handle:
+                    for piece in _split_log_lines(raw_line):
+                        parsed = parse_web_line(piece)
+                        if parsed:
+                            rows.append(parsed)
         except OSError as exc:
-            print(f"skipped {path}: {type(exc).__name__}", file=sys.stderr)
+            if warn:
+                print(f"skipped {path}: {type(exc).__name__}", file=sys.stderr)
     return rows
 
 
 def percentiles(values) -> dict | None:
-    """Sorted distribution summary ``{n, p50, p90, p99, max}`` (rounded floats), or None when empty."""
+    """Sorted distribution summary ``{n, p50, p90, p99, max}`` using lower-rank index ``int((n - 1) * share)``, or None."""
     clean = sorted(float(v) for v in values if v is not None)
     if not clean:
         return None
@@ -327,7 +340,7 @@ def web_summary(web_rows) -> dict:
         elif kind == "web_sync_stuck":
             health[fields["label"]]["stuck"] += 1
         elif kind == "web_sync_failed":
-            health[fields["label"]]["failed"] += 1
+            health[fields["label"]]["failed"] = max(health[fields["label"]]["failed"], fields["count"])
         elif kind == "web_sync_waits":
             health[fields["label"]]["waits"] += 1
         elif kind == "web_sync_reread":
@@ -386,7 +399,7 @@ def web_report(web_rows) -> list:
         elif kind == "web_sync_stuck":
             health[fields["label"]]["stuck"] += 1
         elif kind == "web_sync_failed":
-            health[fields["label"]]["failed"] += 1
+            health[fields["label"]]["failed"] = max(health[fields["label"]]["failed"], fields["count"])
         elif kind == "web_sync_waits":
             health[fields["label"]]["waits"] += 1
         elif kind == "web_sync_reread":
@@ -421,7 +434,12 @@ def web_report(web_rows) -> list:
             max_s = f"{max(entry['max']):.0f}" if entry["max"] else "-"
             sync_rows.append((label, entry["steps"], p50_s, p90_s, max_s, h["stuck"], h["failed"], h["waits"]))
         if rereads:
-            sync_rows.append(("reread", len(rereads), stats_p90(rereads), "-", "-", 0, 0, 0))
+            rs = percentiles(rereads)
+            reread_label = "reread_events" if "reread" in labels else "reread"
+            if rs is not None:
+                sync_rows.append((
+                    reread_label, rs["n"], f"{rs['p50']:.0f}", f"{rs['p90']:.0f}", f"{rs['max']:.0f}", 0, 0, 0,
+                ))
         out += ["", "Web sync pace & health (ms; median of window p50/p90, overall max)",
                 table(sync_rows, ("loop", "steps", "p50", "p90", "max", "stuck", "failed", "waits"))]
     return out
@@ -470,16 +488,53 @@ def summarize_json(rows, web_rows) -> dict:
     }
 
 
+def _norm_unit(unit: str) -> str:
+    cleaned = str(unit or "ms").strip()
+    return "us" if cleaned == "µs" else cleaned
+
+
+def _flatten_timing_block(flat: dict[str, dict], block: dict, prefix: str = "") -> None:
+    """Flatten ``flows`` and ``web.ops`` from a ``bridge_timing --json`` dict (top-level or embedded)."""
+    lead = f"{prefix}." if prefix else ""
+    if isinstance(block.get("flows"), dict):
+        for name, entry in block["flows"].items():
+            if isinstance(entry, dict) and isinstance(entry.get("total_ms"), dict):
+                tot = entry["total_ms"]
+                flat[f"{lead}flow.{name}.total_ms"] = {
+                    "n": tot.get("n") if isinstance(tot.get("n"), int) else entry.get("n"),
+                    "p50": tot.get("p50"),
+                    "p90": tot.get("p90"),
+                    "max": tot.get("max"),
+                    "unit": "ms",
+                }
+    web = block.get("web") if isinstance(block.get("web"), dict) else {}
+    for op_kind, metrics in (web.get("ops") or {}).items():
+        if not isinstance(metrics, dict):
+            continue
+        for key in ("total_ms", "run_ms", "touch_ms"):
+            val = metrics.get(key)
+            if isinstance(val, dict) and "p50" in val:
+                flat[f"{lead}web.op.{op_kind}.{key}"] = {
+                    "n": val.get("n"),
+                    "p50": val.get("p50"),
+                    "p90": val.get("p90"),
+                    "max": val.get("max"),
+                    "unit": "ms",
+                }
+
+
 def _flatten_metrics(doc: dict) -> dict[str, dict]:
-    """Extract comparable ``{metric_name: {p50, p90, max, unit}}`` entries from a bridge_timing or page_e2e JSON."""
+    """Extract comparable ``{metric_name: {n, p50, p90, max, unit}}`` entries from a bridge_timing or page_e2e JSON."""
     flat: dict[str, dict] = {}
 
     def _walk(prefix: str, node: object) -> None:
         if not isinstance(node, dict):
             return
         if "p50" in node and "max" in node and isinstance(node.get("p50"), (int, float)):
-            unit = str(node.get("unit") or ("us" if prefix.endswith("_us") else "ms"))
+            default_unit = "us" if prefix.endswith("_us") else "ms"
+            unit = _norm_unit(str(node["unit"]) if "unit" in node and node["unit"] else default_unit)
             flat[prefix] = {
+                "n": node.get("n"),
                 "p50": node.get("p50"),
                 "p90": node.get("p90"),
                 "max": node.get("max"),
@@ -493,80 +548,112 @@ def _flatten_metrics(doc: dict) -> dict[str, dict]:
 
     if isinstance(doc.get("e2e"), dict):
         _walk("e2e", doc["e2e"])
+        if isinstance(doc["e2e"].get("bridge_timing"), dict):
+            _flatten_timing_block(flat, doc["e2e"]["bridge_timing"], prefix="e2e.bridge_timing")
     if isinstance(doc.get("perf"), dict):
         _walk("perf", doc["perf"])
-    if isinstance(doc.get("flows"), dict):
-        for name, entry in doc["flows"].items():
-            if isinstance(entry, dict) and isinstance(entry.get("total_ms"), dict):
-                tot = entry["total_ms"]
-                flat[f"flow.{name}.total_ms"] = {
-                    "p50": tot.get("p50"),
-                    "p90": tot.get("p90"),
-                    "max": tot.get("max"),
-                    "unit": "ms",
-                }
-    web = doc.get("web") if isinstance(doc.get("web"), dict) else {}
-    for op_kind, metrics in (web.get("ops") or {}).items():
-        if not isinstance(metrics, dict):
-            continue
-        for key in ("total_ms", "run_ms", "touch_ms"):
-            val = metrics.get(key)
-            if isinstance(val, dict) and "p50" in val:
-                flat[f"web.op.{op_kind}.{key}"] = {
-                    "p50": val.get("p50"),
-                    "p90": val.get("p90"),
-                    "max": val.get("max"),
-                    "unit": "ms",
-                }
+    _flatten_timing_block(flat, doc)
     return flat
 
 
+def _scale_value(val: float | None, factor: float) -> float | None:
+    return None if val is None else round(float(val) * factor, 4)
+
+
 def compare_reports(before: dict, after: dict, before_label: str = "before", after_label: str = "after") -> dict:
-    """Compare two JSON reports (``bridge_timing --json`` or ``page_e2e.py``) and compute p50/p90/max deltas."""
+    """Compare two JSON reports (``bridge_timing --json`` or ``page_e2e.py``) with unit normalization and sample counts."""
     left, right = _flatten_metrics(before), _flatten_metrics(after)
     rows = []
+    unit_mismatches = 0
     for key in sorted(set(left) | set(right)):
         a, b = left.get(key), right.get(key)
-        unit = (b or a or {}).get("unit", "ms")
+        unit_a = _norm_unit(a["unit"]) if a else None
+        unit_b = _norm_unit(b["unit"]) if b else None
+        before_n = a.get("n") if a else None
+        after_n = b.get("n") if b else None
         a50 = a.get("p50") if a else None
         b50 = b.get("p50") if b else None
         a90 = a.get("p90") if a else None
         b90 = b.get("p90") if b else None
-        delta_p50 = round(b50 - a50, 3) if (a50 is not None and b50 is not None) else None
-        pct_p50 = round((b50 - a50) / a50 * 100.0, 1) if (a50 is not None and b50 is not None and a50 != 0) else None
-        rows.append({
+        mismatch = False
+        converted_from = None
+
+        if unit_a is not None and unit_b is not None and unit_a != unit_b:
+            if unit_a in _UNIT_TO_MS and unit_b in _UNIT_TO_MS:
+                scale_a, scale_b = _UNIT_TO_MS[unit_a], _UNIT_TO_MS[unit_b]
+                a50, a90 = _scale_value(a50, scale_a), _scale_value(a90, scale_a)
+                b50, b90 = _scale_value(b50, scale_b), _scale_value(b90, scale_b)
+                unit = "ms"
+                converted_from = [unit_a, unit_b]
+            else:
+                unit = f"{unit_a}!={unit_b}"
+                mismatch = True
+                unit_mismatches += 1
+        else:
+            unit = unit_b if unit_b is not None else (unit_a if unit_a is not None else "ms")
+
+        if mismatch or a50 is None or b50 is None:
+            delta_p50 = None
+            pct_p50 = None
+        else:
+            delta_p50 = round(b50 - a50, 3)
+            pct_p50 = round((b50 - a50) / a50 * 100.0, 1) if a50 != 0 else None
+
+        row = {
             "metric": key,
             "unit": unit,
+            "before_n": before_n,
+            "after_n": after_n,
             "before_p50": a50,
             "after_p50": b50,
             "delta_p50": delta_p50,
             "pct_p50": pct_p50,
             "before_p90": a90,
             "after_p90": b90,
-        })
-    return {"before": before_label, "after": after_label, "rows": rows}
+            "unit_mismatch": mismatch,
+        }
+        if converted_from is not None:
+            row["converted_from"] = converted_from
+        rows.append(row)
+    return {"before": before_label, "after": after_label, "unit_mismatches": unit_mismatches, "rows": rows}
 
 
 def format_comparison(diff: dict) -> str:
-    """Render ``compare_reports`` output as an aligned comparison table."""
+    """Render ``compare_reports`` output as an aligned comparison table with sample counts and unit checks."""
     rows = diff.get("rows") or []
     if not rows:
         return f"Comparison ({diff['before']} -> {diff['after']}): no comparable metrics"
     formatted = []
     for row in rows:
+        bn = "-" if row.get("before_n") is None else str(row["before_n"])
+        an = "-" if row.get("after_n") is None else str(row["after_n"])
         b50 = "-" if row["before_p50"] is None else f"{row['before_p50']:.2f}"
         a50 = "-" if row["after_p50"] is None else f"{row['after_p50']:.2f}"
         b90 = "-" if row["before_p90"] is None else f"{row['before_p90']:.2f}"
         a90 = "-" if row["after_p90"] is None else f"{row['after_p90']:.2f}"
-        if row["delta_p50"] is None:
+        if row.get("unit_mismatch"):
+            delta = "UNIT MISMATCH"
+        elif row["delta_p50"] is None:
             delta = "-"
         else:
             sign = "+" if row["delta_p50"] > 0 else ""
             pct = f" ({sign}{row['pct_p50']:.1f}%)" if row["pct_p50"] is not None else ""
             delta = f"{sign}{row['delta_p50']:.2f}{pct}"
-        formatted.append((row["metric"], row["unit"], f"{b50}/{b90}", f"{a50}/{a90}", delta))
-    header = ("metric", "unit", f"{diff['before']} p50/p90", f"{diff['after']} p50/p90", "delta p50")
+        formatted.append((row["metric"], row["unit"], f"{bn}->{an}", f"{b50}/{b90}", f"{a50}/{a90}", delta))
+    header = ("metric", "unit", "n (b->a)", f"{diff['before']} p50/p90", f"{diff['after']} p50/p90", "delta p50")
     return f"Comparison: {diff['before']} -> {diff['after']}\n" + table(formatted, header)
+
+
+def load_json_report(path: Path, parser: argparse.ArgumentParser) -> dict:
+    """Load a JSON report file for ``--compare``, reporting missing/malformed inputs via ``parser.error``."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        parser.error(f"cannot read JSON report {path}: {exc}")
+    if not isinstance(data, dict):
+        parser.error(f"JSON report {path} must be a JSON object")
+    return data
 
 
 def bound(value: str, latest: dt.datetime):
@@ -717,18 +804,21 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.compare:
         before_path, after_path = args.compare
-        before = json.loads(before_path.read_text(encoding="utf-8"))
-        after = json.loads(after_path.read_text(encoding="utf-8"))
+        before = load_json_report(before_path, parser)
+        after = load_json_report(after_path, parser)
         b_label = f"{before_path.parent.name}/{before_path.name}" if before_path.name == after_path.name else before_path.name
         a_label = f"{after_path.parent.name}/{after_path.name}" if before_path.name == after_path.name else after_path.name
         diff = compare_reports(before, after, before_label=b_label, after_label=a_label)
         print(json.dumps(diff, ensure_ascii=False, indent=2) if args.json else format_comparison(diff))
+        if diff.get("unit_mismatches"):
+            print(f"error: {diff['unit_mismatches']} metric(s) have incompatible units", file=sys.stderr)
+            return 2
         return 0
     if not args.files and not args.state:
         parser.error("give --state, log files, or --compare")
     paths = args.files or log_files(args.state)
     rows = sorted(read(paths), key=lambda row: row[0])
-    web_rows = sorted(read_web(paths), key=lambda row: row[0])
+    web_rows = sorted(read_web(paths, warn=False), key=lambda row: row[0])
     if not rows and not web_rows:
         print("no timing lines (a Bridge from before S32, or nothing in range)")
         return 1

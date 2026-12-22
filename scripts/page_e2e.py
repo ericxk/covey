@@ -1,26 +1,33 @@
 #!/usr/bin/env python3
 """Covey 2.0 task-line acceptance bench and high-load performance regression gate.
 
-    <python with Playwright> -B scripts/page_e2e.py e2e --build /absolute/covey-web --out /absolute/out [--runs 3]
+    <playwright-python> -B scripts/page_e2e.py e2e --build /absolute/covey-web --out /absolute/out [--runs 3]
     python3 -B scripts/page_e2e.py perf --out /absolute/out [--records 18700] [--enforce-gates]
-    <python with Playwright> -B scripts/page_e2e.py all --build /absolute/covey-web --out /absolute/out
-    python3 -B scripts/page_e2e.py compare --before base.json --after after.json [--enforce-gates]
+    <playwright-python> -B scripts/page_e2e.py all --build /absolute/covey-web --out /absolute/out
+    python3 -B scripts/page_e2e.py compare --before base.json --after after.json [--json]
+    python3 -B scripts/page_e2e.py cleanup [--scratch-dir /var/tmp]
+
+For ``e2e`` / ``all``, use the Playwright-equipped Python returned by
+``covey.core.browser_env.playwright_python()`` so Chromium matches the installed revision.
 
 Runs completely isolated real processes (self-hosted web server, Bridge in local web-only core mode,
 detached task runners with a deterministic stream-json CLI fixture, local-mode state service, and an
-ephemeral headless Chromium browser) without touching any live state directory, ``$HOME``, or shared
-browser login profile. Every spawned process group and any detached runner recorded under the scratch
-state directory is terminated and verified clean before exit.
+ephemeral headless Chromium browser) on a host-local non-tmpfs directory (default ``/var/tmp``) so
+``covey.core.local_paths`` never falls back to the real ``$HOME`` or ``~/.cache/covey``. Every spawned
+process group and any detached runner recorded under the scratch state directory is terminated on exit
+and guarded by a pipe-EOF reaper plus startup orphan sweep so even ``SIGKILL`` leaves zero orphans.
 """
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 import contextlib
 import dataclasses
 import datetime as dt
 import http.server
 import json
 import os
+import pwd
 import random
 import re
 import shlex
@@ -86,6 +93,10 @@ def summarize(values, unit: str = "ms") -> dict | None:
     return {**got, "unit": unit}
 
 
+MANIFEST_NAME = "e2e-manifest.json"
+SCRATCH_PREFIXES = ("covey-page-e2e-", "covey-page-perf-", "covey-page-home-")
+
+
 def host_snapshot() -> dict:
     """Capture host load average and current git HEAD commit for baseline reproducibility."""
     load1, load5, load15 = os.getloadavg()
@@ -97,7 +108,7 @@ def host_snapshot() -> dict:
         )
         if done.returncode == 0:
             commit = done.stdout.strip()
-    except OSError as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         commit = f"unknown:{type(exc).__name__}"
     return {
         "commit": commit,
@@ -105,6 +116,78 @@ def host_snapshot() -> dict:
         "loadavg": [round(load1, 2), round(load5, 2), round(load15, 2)],
         "python": sys.version.split()[0],
     }
+
+
+def _is_local_disk(path: Path) -> bool:
+    """Whether ``path`` lives on a host-local writable non-tmpfs, non-noexec filesystem."""
+    from covey.state import fs
+
+    info = fs.inspect(path)
+    return info.tier == "local" and info.writable and not info.readonly and not info.noexec
+
+
+def _local_disk_base(preferred: Path | None = None) -> Path:
+    """Pick a host-local non-tmpfs directory (preferring ``/var/tmp``) so ``local_paths`` never falls back to real HOME."""
+    candidates: list[Path] = []
+    if preferred is not None:
+        candidates.append(preferred)
+    candidates.extend([Path("/var/tmp"), Path(tempfile.gettempdir())])
+    for cand in candidates:
+        if cand.is_dir() and _is_local_disk(cand):
+            return cand
+    return preferred if preferred is not None else Path(tempfile.gettempdir())
+
+
+def _real_passwd_home() -> Path | None:
+    try:
+        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
+    except (KeyError, OSError):
+        return None
+    return Path(pw_dir).resolve() if pw_dir else None
+
+
+@contextlib.contextmanager
+def _scoped_environ(updates: dict[str, str]):
+    """Temporarily apply ``updates`` to ``os.environ`` and restore every touched key on exit."""
+    saved = {key: os.environ.get(key) for key in updates}
+    os.environ.update(updates)
+    try:
+        yield
+    finally:
+        for key, prev in saved.items():
+            if prev is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = prev
+
+
+def _isolated_home_dirs(home_root: Path) -> dict[str, Path]:
+    """Create owner-only isolated HOME and XDG directories under ``home_root``."""
+    dirs = {
+        "home": home_root / "home",
+        "xdg_state": home_root / "xdg-state",
+        "xdg_cache": home_root / "xdg-cache",
+        "xdg_config": home_root / "xdg-config",
+    }
+    for folder in dirs.values():
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(folder, 0o700)
+    return dirs
+
+
+def _assert_isolated_local_roots(env_map: dict[str, str], expected_root: Path) -> None:
+    """Verify ``covey.core.local_paths`` resolves cache/state roots inside ``expected_root`` and off real ``$HOME``."""
+    from covey.core import local_paths
+
+    roots = local_paths.resolve_local_roots(environ=env_map, probe_write=False)
+    expected = expected_root.resolve()
+    real_home = _real_passwd_home()
+    for label, resolved in (("cache_root", roots.cache_root), ("state_root", roots.state_root)):
+        res = resolved.resolve()
+        if not res.is_relative_to(expected):
+            raise RuntimeError(f"isolation guard failed: {label}={res} escaped {expected}")
+        if real_home is not None and res.is_relative_to(real_home):
+            raise RuntimeError(f"isolation guard failed: {label}={res} points inside real home {real_home}")
 
 
 def process_rss_mb(pid: int) -> float | None:
@@ -149,20 +232,270 @@ def _proc_start_ticks(pid: int) -> int | None:
         return None
 
 
+def _parse_ticks(value) -> int | None:
+    """Parse a procfs ``start_ticks`` value stored as either an ``int`` or a decimal ``str``."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return int(text)
+    return None
+
+
+def _ticks_match(pid: int, expected_ticks) -> bool:
+    """Return True when ``pid`` still matches ``expected_ticks`` (or no tick expectation was recorded)."""
+    expected = _parse_ticks(expected_ticks)
+    if expected is None:
+        return True
+    actual = _proc_start_ticks(pid)
+    return actual is not None and actual == expected
+
+
+def _terminate_group_pid(pid: int, expected_ticks=None, grace_s: float = 3.0) -> bool:
+    """Safely terminate process group ``pid`` if alive and verified by ``expected_ticks``."""
+    if not isinstance(pid, int) or pid <= 1 or not _pid_alive(pid):
+        return False
+    if not _ticks_match(pid, expected_ticks):
+        return False
+    for sig in (signal.SIGTERM,):
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, sig)
+        except PermissionError:
+            return False
+    deadline = time.monotonic() + grace_s
+    while time.monotonic() < deadline and _pid_alive(pid):
+        time.sleep(0.05)
+    if _pid_alive(pid) and _ticks_match(pid, expected_ticks):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+        except PermissionError:
+            pass
+    return True
+
+
+def sweep_detached_runners_in(state_dir: Path | None) -> list[int]:
+    """Terminate any detached task runner recorded under ``<state>/runs/*/runner.json`` with tick verification."""
+    if state_dir is None:
+        return []
+    runs_dir = state_dir / "runs"
+    if not runs_dir.is_dir():
+        return []
+    swept: list[int] = []
+    for runner_file in runs_dir.glob("*/runner.json"):
+        try:
+            info = json.loads(runner_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(info, dict):
+            continue
+        pid = info.get("pid")
+        if _terminate_group_pid(pid, info.get("start_ticks"), grace_s=3.0):
+            swept.append(pid)
+    return swept
+
+
+def sweep_manifest(manifest_path: Path, remove_scratch: bool = True) -> dict:
+    """Terminate all process groups and detached runners recorded in ``manifest_path`` and remove scratch dirs."""
+    try:
+        info = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"manifest": str(manifest_path), "groups_swept": [], "detached_swept": [], "removed": False}
+    if not isinstance(info, dict):
+        return {"manifest": str(manifest_path), "groups_swept": [], "detached_swept": [], "removed": False}
+    groups_swept: list[int] = []
+    for grp in reversed(info.get("groups") or []):
+        if not isinstance(grp, dict):
+            continue
+        pgid = grp.get("pgid")
+        if _terminate_group_pid(pgid, grp.get("start_ticks"), grace_s=2.5):
+            groups_swept.append(pgid)
+    raw_state = info.get("state_dir")
+    state_dir = Path(raw_state) if isinstance(raw_state, str) and raw_state else None
+    detached_swept = sweep_detached_runners_in(state_dir)
+    if state_dir is not None:
+        time.sleep(0.25)
+        for pid in sweep_detached_runners_in(state_dir):
+            if pid not in detached_swept:
+                detached_swept.append(pid)
+    with contextlib.suppress(OSError):
+        manifest_path.unlink()
+    removed = False
+    if remove_scratch and not info.get("keep_scratch"):
+        for extra in info.get("extra_dirs") or []:
+            if isinstance(extra, str) and extra:
+                shutil.rmtree(extra, ignore_errors=True)
+        raw_scratch = info.get("scratch")
+        if isinstance(raw_scratch, str) and raw_scratch and Path(raw_scratch).is_dir():
+            shutil.rmtree(raw_scratch, ignore_errors=True)
+            removed = True
+    return {
+        "manifest": str(manifest_path),
+        "groups_swept": groups_swept,
+        "detached_swept": detached_swept,
+        "removed": removed,
+    }
+
+
+def sweep_stale_orphans(search_roots: Iterable[Path] | None = None) -> list[dict]:
+    """Scan local scratch roots for leftover manifests whose owner died abruptly (e.g. ``SIGKILL``) and clean them."""
+    candidates: list[Path] = [Path("/var/tmp"), Path(tempfile.gettempdir()), Path("/dev/shm")]
+    if search_roots is not None:
+        candidates.extend(Path(p) for p in search_roots if p is not None)
+    seen: set[str] = set()
+    swept: list[dict] = []
+    for root in candidates:
+        if not root.is_dir():
+            continue
+        key = str(root.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            entries = list(root.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_dir() or not entry.name.startswith(SCRATCH_PREFIXES):
+                continue
+            manifest = entry / MANIFEST_NAME
+            if not manifest.is_file():
+                continue
+            try:
+                info = json.loads(manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(info, dict):
+                continue
+            owner_pid = info.get("owner_pid")
+            owner_ticks = info.get("owner_start_ticks")
+            owner_alive = (
+                isinstance(owner_pid, int)
+                and owner_pid > 1
+                and _pid_alive(owner_pid)
+                and _ticks_match(owner_pid, owner_ticks)
+            )
+            if owner_alive:
+                continue
+            swept.append(sweep_manifest(manifest, remove_scratch=True))
+    return swept
+
+
+def run_reaper(manifest_path: str) -> int:
+    """Block on stdin pipe from parent; if parent vanishes without sending ``OK`` (e.g. ``SIGKILL``), sweep orphans."""
+    data = b""
+    try:
+        data = sys.stdin.buffer.read()
+    except OSError:
+        pass
+    if data.strip() == b"OK":
+        return 0
+    path = Path(manifest_path)
+    if path.is_file():
+        sweep_manifest(path, remove_scratch=True)
+    return 0
+
+
 @dataclasses.dataclass
 class ManagedGroup:
     label: str
     proc: subprocess.Popen
     pgid: int
+    start_ticks: int | None = None
 
 
 class ProcessGuard:
-    """Track every spawned process group and detached task runner, guaranteeing clean process-group teardown."""
+    """Track every spawned process group and detached task runner, guaranteeing clean teardown even after ``SIGKILL``."""
 
-    def __init__(self, state_dir: Path | None = None) -> None:
+    def __init__(self, state_dir: Path | None = None, *, manifest_path: Path | None = None,
+                 scratch_dir: Path | None = None, keep_scratch: bool = False) -> None:
         self.state_dir = state_dir
+        self.manifest_path = manifest_path
+        self.scratch_dir = scratch_dir
+        self.keep_scratch = keep_scratch
         self._groups: list[ManagedGroup] = []
+        self._extra_dirs: list[str] = []
         self._lock = threading.Lock()
+        self._reaper_proc: subprocess.Popen | None = None
+        self._reaper_wfd: int | None = None
+
+    def add_cleanup_dir(self, path: Path) -> None:
+        with self._lock:
+            item = str(path)
+            if item not in self._extra_dirs:
+                self._extra_dirs.append(item)
+            self._write_manifest_locked()
+
+    def _write_manifest_locked(self) -> None:
+        if self.manifest_path is None:
+            return
+        payload = {
+            "owner_pid": os.getpid(),
+            "owner_start_ticks": _proc_start_ticks(os.getpid()),
+            "state_dir": str(self.state_dir) if self.state_dir is not None else "",
+            "scratch": str(self.scratch_dir) if self.scratch_dir is not None else "",
+            "keep_scratch": self.keep_scratch,
+            "extra_dirs": list(self._extra_dirs),
+            "groups": [
+                {"label": g.label, "pgid": g.pgid, "start_ticks": g.start_ticks}
+                for g in self._groups
+            ],
+        }
+        tmp = self.manifest_path.with_suffix(".tmp")
+        with contextlib.suppress(OSError):
+            self.manifest_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.manifest_path)
+
+    def start_reaper(self) -> None:
+        """Launch a zero-CPU pipe-EOF watchdog that sweeps all tracked children if this process is killed with SIGKILL."""
+        if self.manifest_path is None or self._reaper_proc is not None:
+            return
+        with self._lock:
+            self._write_manifest_locked()
+        r_fd, w_fd = os.pipe()
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-B", str(Path(__file__).resolve()), "_reaper", str(self.manifest_path)],
+                stdin=r_fd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except Exception:
+            os.close(r_fd)
+            os.close(w_fd)
+            raise
+        os.close(r_fd)
+        self._reaper_proc = proc
+        self._reaper_wfd = w_fd
+
+    def _stop_reaper(self) -> None:
+        wfd, self._reaper_wfd = self._reaper_wfd, None
+        proc, self._reaper_proc = self._reaper_proc, None
+        if wfd is not None:
+            with contextlib.suppress(OSError):
+                os.write(wfd, b"OK\n")
+            with contextlib.suppress(OSError):
+                os.close(wfd)
+        if proc is not None:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5.0)
+            if proc.poll() is None:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=2.0)
 
     def spawn(self, label: str, argv: list[str], *, cwd: Path | None = None,
               env: dict[str, str] | None = None, log_path: Path | None = None) -> subprocess.Popen:
@@ -176,13 +509,16 @@ class ProcessGuard:
                 stdout=stdout_handle,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
+                close_fds=True,
             )
         finally:
             if log_path is not None:
                 stdout_handle.close()
         pgid = proc.pid
+        ticks = _proc_start_ticks(pgid)
         with self._lock:
-            self._groups.append(ManagedGroup(label=label, proc=proc, pgid=pgid))
+            self._groups.append(ManagedGroup(label=label, proc=proc, pgid=pgid, start_ticks=ticks))
+            self._write_manifest_locked()
         return proc
 
     def stop_group(self, proc: subprocess.Popen, grace_s: float = 8.0) -> None:
@@ -203,40 +539,13 @@ class ProcessGuard:
         # Signal the process group one final time in case a grandchild outlived the leader.
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(pgid, signal.SIGKILL)
+        with self._lock:
+            self._groups = [g for g in self._groups if g.pgid != pgid]
+            self._write_manifest_locked()
 
     def sweep_detached_runners(self, state_dir: Path | None = None) -> list[int]:
         """Terminate any detached task runner recorded under ``<state>/runs/*/runner.json``."""
-        root = state_dir or self.state_dir
-        if root is None:
-            return []
-        runs_dir = root / "runs"
-        if not runs_dir.is_dir():
-            return []
-        swept: list[int] = []
-        for runner_file in runs_dir.glob("*/runner.json"):
-            try:
-                info = json.loads(runner_file.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(info, dict):
-                continue
-            pid = info.get("pid")
-            if not isinstance(pid, int) or pid <= 1 or not _pid_alive(pid):
-                continue
-            expected_ticks = info.get("start_ticks")
-            actual_ticks = _proc_start_ticks(pid)
-            if isinstance(expected_ticks, int) and actual_ticks is not None and actual_ticks != expected_ticks:
-                continue
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(pid, signal.SIGTERM)
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline and _pid_alive(pid):
-                time.sleep(0.05)
-            if _pid_alive(pid):
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(pid, signal.SIGKILL)
-            swept.append(pid)
-        return swept
+        return sweep_detached_runners_in(state_dir or self.state_dir)
 
     def cleanup(self) -> dict:
         """Stop all registered process groups and detached runners; report any stubborn survivors."""
@@ -246,6 +555,10 @@ class ProcessGuard:
         for item in groups:
             self.stop_group(item.proc)
         swept = self.sweep_detached_runners()
+        if self.manifest_path is not None:
+            with contextlib.suppress(OSError):
+                self.manifest_path.unlink()
+        self._stop_reaper()
         survivors = [item.pgid for item in groups if _pid_alive(item.pgid)]
         return {"groups_stopped": len(groups), "detached_swept": swept, "survivors": survivors}
 
@@ -613,7 +926,7 @@ def _seed_isolated_state(state_dir: Path, topic_id: str, workdir: Path) -> str:
 class IsolatedEnv:
     """Manage one isolated self-hosted web workbench + local web-only Bridge + process guard."""
 
-    def __init__(self, build_dir: Path, scratch: Path, out_dir: Path) -> None:
+    def __init__(self, build_dir: Path, scratch: Path, out_dir: Path, *, keep_scratch: bool = False) -> None:
         self.build_dir = build_dir
         self.scratch = scratch
         self.out_dir = out_dir
@@ -621,18 +934,36 @@ class IsolatedEnv:
         self.workdir = scratch / "work"
         self.lock_root = scratch / "lock"
         self._extra_cleanup: list[Path] = []
-        if len(str(self.lock_root)) > 55 and Path("/dev/shm").is_dir():
-            short_lock = Path(tempfile.mkdtemp(prefix="cvl-", dir="/dev/shm"))
+        if _is_local_disk(scratch):
+            self.local_home_root = scratch
+        else:
+            # Ensure HOME and XDG roots live on a host-local non-tmpfs disk so local_paths never falls back to real HOME.
+            self.local_home_root = Path(tempfile.mkdtemp(prefix="covey-page-home-", dir=str(_local_disk_base())))
+            os.chmod(self.local_home_root, 0o700)
+            self._extra_cleanup.append(self.local_home_root)
+        if len(str(self.lock_root)) > 55:
+            short_base = _local_disk_base()
+            short_lock = Path(tempfile.mkdtemp(prefix="cvl-", dir=str(short_base)))
             os.chmod(short_lock, 0o700)
             self.lock_root = short_lock
             self._extra_cleanup.append(short_lock)
         self.data_home = scratch / "data"
-        self.home_dir = scratch / "home"
-        self.claude_cfg = scratch / "claude_cfg"
+        self.home_dir = self.local_home_root / "home"
+        self.xdg_state = self.local_home_root / "xdg-state"
+        self.xdg_cache = self.local_home_root / "xdg-cache"
+        self.xdg_config = self.local_home_root / "xdg-config"
+        self.claude_cfg = self.local_home_root / "claude_cfg"
         self.events_file = scratch / "fake-cli-events.jsonl"
         self.bridge_log = scratch / "bridge.log"
         self.server_log = scratch / "selfhost.log"
-        self.guard = ProcessGuard(state_dir=self.state_dir)
+        self.guard = ProcessGuard(
+            state_dir=self.state_dir,
+            manifest_path=scratch / MANIFEST_NAME,
+            scratch_dir=scratch,
+            keep_scratch=keep_scratch,
+        )
+        for extra in self._extra_cleanup:
+            self.guard.add_cleanup_dir(extra)
         self.port = free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.api_key = "e2e-fake-key-" + os.urandom(12).hex()
@@ -658,9 +989,9 @@ class IsolatedEnv:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("COVEY_", "LARK_BRIDGE_", "LARK_CLAUDE_"))}
         env.update({
             "HOME": str(self.home_dir),
-            "XDG_STATE_HOME": str(self.scratch / "xdg-state"),
-            "XDG_CACHE_HOME": str(self.scratch / "xdg-cache"),
-            "XDG_CONFIG_HOME": str(self.scratch / "xdg-config"),
+            "XDG_STATE_HOME": str(self.xdg_state),
+            "XDG_CACHE_HOME": str(self.xdg_cache),
+            "XDG_CONFIG_HOME": str(self.xdg_config),
             "CLAUDE_CONFIG_DIR": str(self.claude_cfg),
             "COVEY_DATA_HOME": str(self.data_home),
             "COVEY_LOCK_ROOT": str(self.lock_root),
@@ -676,10 +1007,26 @@ class IsolatedEnv:
         })
         return env
 
+    def browser_env(self) -> dict[str, str]:
+        """Environment for headless Chromium: keep Playwright browser paths while isolating HOME/XDG off real home."""
+        env = dict(os.environ)
+        env.update({
+            "HOME": str(self.home_dir),
+            "XDG_STATE_HOME": str(self.xdg_state),
+            "XDG_CACHE_HOME": str(self.xdg_cache),
+            "XDG_CONFIG_HOME": str(self.xdg_config),
+        })
+        return env
+
     def start(self) -> None:
+        _isolated_home_dirs(self.local_home_root)
         for folder in (self.state_dir, self.workdir, self.lock_root, self.data_home,
-                       self.home_dir, self.claude_cfg, self.scratch / "db", self.scratch / "tls"):
+                       self.claude_cfg, self.scratch / "db", self.scratch / "tls"):
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(folder, 0o700)
+        bridge_env = self._bridge_env()
+        _assert_isolated_local_roots(bridge_env, self.local_home_root)
+        self.guard.start_reaper()
         self.key_file.write_text(self.api_key + "\n", encoding="utf-8")
         self.key_file.chmod(0o600)
         self.web_cfg.write_text(json.dumps({
@@ -699,24 +1046,30 @@ class IsolatedEnv:
                 }
             },
         }, ensure_ascii=False), encoding="utf-8")
-        # Isolate COVEY_LOCK_ROOT in current process only while seeding local identity/files.
-        old_lock = os.environ.get("COVEY_LOCK_ROOT")
-        os.environ["COVEY_LOCK_ROOT"] = str(self.lock_root)
-        try:
+        # Isolate HOME, XDG_* and COVEY_* in the current process while seeding local identity and cached catalogs.
+        seed_updates = {
+            "HOME": str(self.home_dir),
+            "XDG_STATE_HOME": str(self.xdg_state),
+            "XDG_CACHE_HOME": str(self.xdg_cache),
+            "XDG_CONFIG_HOME": str(self.xdg_config),
+            "COVEY_DATA_HOME": str(self.data_home),
+            "COVEY_LOCK_ROOT": str(self.lock_root),
+            "COVEY_EXTENSIONS": "",
+        }
+        with _scoped_environ(seed_updates):
             self.chat_id = _seed_isolated_state(self.state_dir, self.topic_id, self.workdir)
-        finally:
-            if old_lock is None:
-                os.environ.pop("COVEY_LOCK_ROOT", None)
-            else:
-                os.environ["COVEY_LOCK_ROOT"] = old_lock
 
         main_js = self._main_js()
         dist_dir = main_js.parents[2]
         server_env = {
             **os.environ,
             "HOME": str(self.home_dir),
+            "XDG_STATE_HOME": str(self.xdg_state),
+            "XDG_CACHE_HOME": str(self.xdg_cache),
+            "XDG_CONFIG_HOME": str(self.xdg_config),
             "COVEY_WEB_HOST": "127.0.0.1",
             "COVEY_WEB_PORT": str(self.port),
+            "COVEY_WEB_PARENT_PID": str(os.getpid()),
             "COVEY_WEB_DB_DIR": str(self.scratch / "db"),
             "COVEY_WEB_KEY_FILE": str(self.key_file),
             "COVEY_WEB_STATIC_DIR": str(dist_dir / "client"),
@@ -1007,12 +1360,18 @@ def _wait_cli_event(env: IsolatedEnv, after_count: int, event_name: str, timeout
     return _wait_condition(_check, timeout_s=timeout_s, interval_s=0.03, label=f"cli event {event_name}")
 
 
-def _launch_browser(pw, browser_path: str = ""):
+def _launch_browser(pw, browser_path: str = "", launch_env: dict[str, str] | None = None):
     from covey.core import browser_env
 
     browser_env.apply()
     exe = browser_path or os.environ.get(browser_env.EXECUTABLE) or ""
-    kwargs = {"executable_path": exe} if exe else {}
+    kwargs: dict = {"executable_path": exe} if exe else {}
+    if launch_env is not None:
+        merged = dict(launch_env)
+        for key in ("PLAYWRIGHT_BROWSERS_PATH", browser_env.EXECUTABLE, "LD_LIBRARY_PATH"):
+            if key in os.environ:
+                merged[key] = os.environ[key]
+        kwargs["env"] = merged
     return pw.chromium.launch(**kwargs)
 
 
@@ -1023,10 +1382,11 @@ def run_e2e_old(build_dir: Path, out_dir: Path, *, runs: int = 3, restart_runs: 
     from playwright.sync_api import sync_playwright
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    base_tmp = scratch_base or (Path("/dev/shm") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir()))
+    base_tmp = _local_disk_base(scratch_base)
+    sweep_stale_orphans([base_tmp])
     scratch = Path(tempfile.mkdtemp(prefix="covey-page-e2e-", dir=str(base_tmp)))
     os.chmod(scratch, 0o700)
-    env = IsolatedEnv(build_dir, scratch, out_dir)
+    env = IsolatedEnv(build_dir, scratch, out_dir, keep_scratch=keep_scratch)
     console_errors: list[str] = []
     cleanup_report: dict = {}
     logs_copied = False
@@ -1034,7 +1394,7 @@ def run_e2e_old(build_dir: Path, out_dir: Path, *, runs: int = 3, restart_runs: 
     try:
         env.start()
         with sync_playwright() as pw:
-            chromium = _launch_browser(pw, browser_path)
+            chromium = _launch_browser(pw, browser_path, launch_env=env.browser_env())
             context = chromium.new_context(
                 locale="zh-CN",
                 timezone_id="Asia/Shanghai",
@@ -1080,7 +1440,7 @@ def run_e2e_old(build_dir: Path, out_dir: Path, *, runs: int = 3, restart_runs: 
                 try:
                     job_rec = json.loads(job_file.read_text(encoding="utf-8"))
                     timings = job_rec.get("timings") if isinstance(job_rec.get("timings"), dict) else {}
-                    fin = timings.get("finished") or job_rec.get("finished_at")
+                    fin = timings["finished"] if "finished" in timings else job_rec.get("finished_at")
                     if isinstance(fin, (int, float)):
                         finish_job_to_display_ms.append(round(max(0.0, (t_done_wall - float(fin)) * 1000.0), 2))
                     elif isinstance(fin, str) and fin.strip():
@@ -1489,85 +1849,94 @@ def _bench_web_push(scratch: Path, *, records: int, questions: int, rounds: int 
     port = server.server_address[1]
     srv_thread = threading.Thread(target=server.serve_forever, name="e2e-null-sync", daemon=True)
     srv_thread.start()
-    old_env = {k: os.environ.get(k) for k in (web_sync.CONFIG_ENV, "COVEY_DATA_HOME", "COVEY_LOCK_ROOT", "COVEY_EXTENSIONS")}
+    home_root = scratch if _is_local_disk(scratch) else Path(tempfile.mkdtemp(prefix="covey-page-home-", dir=str(_local_disk_base())))
+    if home_root != scratch:
+        os.chmod(home_root, 0o700)
+    home_dirs = _isolated_home_dirs(home_root)
     data_dir = scratch / "perf_data"
     lock_dir = scratch / "perf_lock"
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    key_path = scratch / "perf-key"
+    key_path.write_text("perf-key\n", encoding="utf-8")
+    key_path.chmod(0o600)
+    cfg_path = scratch / "perf-web.json"
+    write_json(cfg_path, {"base_url": f"http://127.0.0.1:{port}/openapi", "key_file": str(key_path)})
+    scoped_env = {
+        "HOME": str(home_dirs["home"]),
+        "XDG_STATE_HOME": str(home_dirs["xdg_state"]),
+        "XDG_CACHE_HOME": str(home_dirs["xdg_cache"]),
+        "XDG_CONFIG_HOME": str(home_dirs["xdg_config"]),
+        web_sync.CONFIG_ENV: str(cfg_path),
+        "COVEY_DATA_HOME": str(data_dir),
+        "COVEY_LOCK_ROOT": str(lock_dir),
+        "COVEY_EXTENSIONS": "",
+    }
+    _assert_isolated_local_roots({**os.environ, **scoped_env}, home_root)
     try:
-        key_path = scratch / "perf-key"
-        key_path.write_text("perf-key\n", encoding="utf-8")
-        key_path.chmod(0o600)
-        cfg_path = scratch / "perf-web.json"
-        write_json(cfg_path, {"base_url": f"http://127.0.0.1:{port}/openapi", "key_file": str(key_path)})
-        os.environ[web_sync.CONFIG_ENV] = str(cfg_path)
-        os.environ["COVEY_DATA_HOME"] = str(data_dir)
-        os.environ["COVEY_LOCK_ROOT"] = str(lock_dir)
-        os.environ["COVEY_EXTENSIONS"] = ""
-        runtime = SimpleNamespace(
-            log=lambda *args, **kwargs: None,
-            shutdown=threading.Event(),
-            owner_open_id="ou_perf_owner",
-            access=SimpleNamespace(
-                owner_chat=lambda: chat,
-                owner_space=lambda: chat,
-                is_owner=lambda user: user == "ou_perf_owner",
-                web_groups=lambda: {},
-            ),
-            jobs=SimpleNamespace(topic_jobs=lambda topic, c: []),
-        )
-        harnesses = {"claude": SimpleNamespace(spec=SimpleNamespace(title="Claude Code"))}
-        env = SimpleNamespace(state_dir=state, runtime=runtime, topics=SimpleNamespace(target=lambda *_: None, harnesses=harnesses))
-        sync = WebSync(runtime, env)
-        sync.client.opener = http_upstream.opener(direct=True)
-        # Warm once so cold cache initialization is separated from steady-state push latency.
-        sync.push_hot(now)
-        sync.pass_once(now)
+        with _scoped_environ(scoped_env):
+            runtime = SimpleNamespace(
+                log=lambda *args, **kwargs: None,
+                shutdown=threading.Event(),
+                owner_open_id="ou_perf_owner",
+                access=SimpleNamespace(
+                    owner_chat=lambda: chat,
+                    owner_space=lambda: chat,
+                    is_owner=lambda user: user == "ou_perf_owner",
+                    web_groups=lambda: {},
+                ),
+                jobs=SimpleNamespace(topic_jobs=lambda topic, c: []),
+            )
+            harnesses = {"claude": SimpleNamespace(spec=SimpleNamespace(title="Claude Code"))}
+            env = SimpleNamespace(state_dir=state, runtime=runtime, topics=SimpleNamespace(target=lambda *_: None, harnesses=harnesses))
+            sync = WebSync(runtime, env)
+            sync.client.opener = http_upstream.opener(direct=True)
+            # Warm once so cold cache initialization is separated from steady-state push latency.
+            sync.push_hot(now)
+            sync.pass_once(now)
 
-        def _measure_hot(n: int) -> list[float]:
-            out: list[float] = []
-            for k in range(n):
-                t0 = time.perf_counter()
-                sync.push_hot(now + 2 + k)
-                out.append(round((time.perf_counter() - t0) * 1000.0, 3))
-            return out
+            def _measure_hot(n: int) -> list[float]:
+                out: list[float] = []
+                for k in range(n):
+                    t0 = time.perf_counter()
+                    sync.push_hot(now + 2 + k)
+                    out.append(round((time.perf_counter() - t0) * 1000.0, 3))
+                return out
 
-        def _measure_pass(n: int) -> list[float]:
-            out: list[float] = []
-            for k in range(n):
-                t0 = time.perf_counter()
-                sync.pass_once(now + 100 + k)
-                out.append(round((time.perf_counter() - t0) * 1000.0, 3))
-            return out
+            def _measure_pass(n: int) -> list[float]:
+                out: list[float] = []
+                for k in range(n):
+                    t0 = time.perf_counter()
+                    sync.pass_once(now + 100 + k)
+                    out.append(round((time.perf_counter() - t0) * 1000.0, 3))
+                return out
 
-        hot_idle = _measure_hot(rounds)
-        pass_idle = _measure_pass(min(rounds, 8))
-        with BusyThreads(4):
-            hot_busy4 = _measure_hot(max(4, rounds // 2))
-            pass_busy4 = _measure_pass(min(6, max(3, rounds // 2)))
-        return {
-            "records": records,
-            "questions": questions,
-            "push_hot_idle_ms": summarize(hot_idle),
-            "push_hot_busy4_ms": summarize(hot_busy4),
-            "pass_slice_idle_ms": summarize(pass_idle),
-            "pass_slice_busy4_ms": summarize(pass_busy4),
-        }
+            hot_idle = _measure_hot(rounds)
+            pass_idle = _measure_pass(min(rounds, 8))
+            with BusyThreads(4):
+                hot_busy4 = _measure_hot(max(4, rounds // 2))
+                pass_busy4 = _measure_pass(min(6, max(3, rounds // 2)))
+            return {
+                "records": records,
+                "questions": questions,
+                "push_hot_idle_ms": summarize(hot_idle),
+                "push_hot_busy4_ms": summarize(hot_busy4),
+                "pass_slice_idle_ms": summarize(pass_idle),
+                "pass_slice_busy4_ms": summarize(pass_busy4),
+            }
     finally:
         server.shutdown()
         server.server_close()
-        for k, v in old_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        if home_root != scratch:
+            shutil.rmtree(home_root, ignore_errors=True)
         # Drop our synthetic stores from the process-global cache so nothing leaks into later tests.
         with st._guard:
             st._stores.pop(str((state / "jobs").absolute()), None)
             st._stores.pop(str((state / "questions").absolute()), None)
 
 
-def _bench_state_reconcile(scratch: Path, *, records: int, questions: int, run_full: bool = True) -> dict:
+def _bench_state_reconcile(scratch: Path, *, records: int, questions: int, run_full: bool = True,
+                           keep_scratch: bool = False) -> dict:
     """Measure local-mode state service write-hook, incremental reconcile, and chunked full reconcile under load."""
     from covey.core import store as st
     from covey.core.statuses import NOT_ENDED
@@ -1577,13 +1946,34 @@ def _bench_state_reconcile(scratch: Path, *, records: int, questions: int, run_f
     base = scratch / "state_bench"
     for sub in ("lock", "log", "page", "page/state", "files", "files/jobs"):
         (base / sub).mkdir(parents=True, exist_ok=True, mode=0o700)
-    guard = ProcessGuard()
+    home_root = scratch if _is_local_disk(scratch) else Path(tempfile.mkdtemp(prefix="covey-page-home-", dir=str(_local_disk_base())))
+    if home_root != scratch:
+        os.chmod(home_root, 0o700)
+    home_dirs = _isolated_home_dirs(home_root)
+    guard = ProcessGuard(
+        manifest_path=scratch / MANIFEST_NAME,
+        scratch_dir=scratch,
+        keep_scratch=keep_scratch,
+    )
+    if home_root != scratch:
+        guard.add_cleanup_dir(home_root)
     lock_dir = base / "lock"
     extra_lock_dir: Path | None = None
-    if len(str(lock_dir)) > 55 and Path("/dev/shm").is_dir():
-        extra_lock_dir = Path(tempfile.mkdtemp(prefix="cvl-", dir="/dev/shm"))
+    if len(str(lock_dir)) > 55:
+        extra_lock_dir = Path(tempfile.mkdtemp(prefix="cvl-", dir=str(_local_disk_base())))
         os.chmod(extra_lock_dir, 0o700)
         lock_dir = extra_lock_dir
+        guard.add_cleanup_dir(extra_lock_dir)
+    svc_env = {
+        **os.environ,
+        "HOME": str(home_dirs["home"]),
+        "XDG_STATE_HOME": str(home_dirs["xdg_state"]),
+        "XDG_CACHE_HOME": str(home_dirs["xdg_cache"]),
+        "XDG_CONFIG_HOME": str(home_dirs["xdg_config"]),
+        "COVEY_LOCK_ROOT": str(lock_dir),
+    }
+    _assert_isolated_local_roots(svc_env, home_root)
+    guard.start_reaper()
     sock = place.socket_path(str(lock_dir), place.service_key(base / "page"))
     svc_log = base / "state_svc.log"
     svc = guard.spawn(
@@ -1596,6 +1986,7 @@ def _bench_state_reconcile(scratch: Path, *, records: int, questions: int, run_f
             "--log-dir", str(base / "log"),
         ],
         cwd=REPO,
+        env=svc_env,
         log_path=svc_log,
     )
     cli = None
@@ -1887,10 +2278,12 @@ def _bench_state_reconcile(scratch: Path, *, records: int, questions: int, run_f
         guard.cleanup()
         if extra_lock_dir is not None:
             shutil.rmtree(extra_lock_dir, ignore_errors=True)
+        if home_root != scratch:
+            shutil.rmtree(home_root, ignore_errors=True)
 
 
 def evaluate_gates(report: dict) -> dict:
-    """Evaluate Blueprint performance redlines on a ``page_e2e.py`` report."""
+    """Evaluate Blueprint performance redlines and E2E blueprint targets on a ``page_e2e.py`` report."""
     checks: list[dict] = []
     perf = report.get("perf") if isinstance(report.get("perf"), dict) else {}
     sr = perf.get("state_reconcile") if isinstance(perf.get("state_reconcile"), dict) else {}
@@ -1910,19 +2303,47 @@ def evaluate_gates(report: dict) -> dict:
             val = float(full_b2["max"])
             limit = PERF_GATES["full_chunk_busy2_max_ms"]
             checks.append({"name": "full_chunk_busy2_max_ms", "actual": val, "limit": limit, "unit": "ms", "passed": val < limit})
-    return {"passed": all(c["passed"] for c in checks), "checks": checks}
+
+    e2e_checks: list[dict] = []
+    e2e = report.get("e2e") if isinstance(report.get("e2e"), dict) else {}
+    if e2e:
+        e2e_specs = (
+            ("stop_p50_ms", (e2e.get("stop") or {}).get("display_ms"), "p50"),
+            ("stop_p90_ms", (e2e.get("stop") or {}).get("display_ms"), "p90"),
+            ("say_accept_p50_ms", (e2e.get("say") or {}).get("accept_ms"), "p50"),
+            ("say_accept_p90_ms", (e2e.get("say") or {}).get("accept_ms"), "p90"),
+            ("answer_accept_p50_ms", (e2e.get("answer") or {}).get("accept_ms"), "p50"),
+            ("answer_converged_p50_ms", (e2e.get("answer") or {}).get("converged_ms"), "p50"),
+            ("finish_display_p50_ms", (e2e.get("finish") or {}).get("display_ms"), "p50"),
+            ("finish_display_p90_ms", (e2e.get("finish") or {}).get("display_ms"), "p90"),
+        )
+        for name, bucket, stat in e2e_specs:
+            if isinstance(bucket, dict) and stat in bucket:
+                val = float(bucket[stat])
+                limit = E2E_TARGETS[name]
+                e2e_checks.append({"name": name, "actual": val, "limit": limit, "unit": "ms", "passed": val <= limit})
+    enforced = checks + (e2e_checks if e2e.get("target") == "v2" else [])
+    return {
+        "passed": all(c["passed"] for c in enforced),
+        "checks": checks,
+        "e2e_targets": e2e_checks,
+        "e2e_targets_enforced": e2e.get("target") == "v2",
+    }
 
 
 def run_perf(out_dir: Path, *, records: int = 18700, questions: int = 3034, rounds: int = 10,
              run_full: bool = True, scratch_base: Path | None = None, keep_scratch: bool = False) -> dict:
-    """Run both high-load old web push and local-mode page-DB reconcile benchmarks in isolated tmpfs."""
+    """Run both high-load old web push and local-mode page-DB reconcile benchmarks on an isolated local disk."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    base_tmp = scratch_base or (Path("/dev/shm") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir()))
+    base_tmp = _local_disk_base(scratch_base)
+    sweep_stale_orphans([base_tmp])
     scratch = Path(tempfile.mkdtemp(prefix="covey-page-perf-", dir=str(base_tmp)))
     os.chmod(scratch, 0o700)
     try:
         web_push = _bench_web_push(scratch, records=records, questions=questions, rounds=rounds)
-        state_reconcile = _bench_state_reconcile(scratch, records=records, questions=questions, run_full=run_full)
+        state_reconcile = _bench_state_reconcile(
+            scratch, records=records, questions=questions, run_full=run_full, keep_scratch=keep_scratch,
+        )
         return {
             "web_push": web_push,
             "state_reconcile": state_reconcile,
@@ -1984,6 +2405,13 @@ def _format_summary_text(report: dict) -> str:
             for c in gates["checks"]
         ]
         lines += ["", "Perf Redline Gates", bt.table(gate_rows, ("gate", "actual", "limit", "status"))]
+    if isinstance(gates, dict) and gates.get("e2e_targets"):
+        mode_note = "enforced" if gates.get("e2e_targets_enforced") else "advisory on target=old"
+        t_rows = [
+            (c["name"], f"{c['actual']:.2f} {c['unit']}", f"<= {c['limit']:.2f} {c['unit']}", "PASS" if c["passed"] else "MISS")
+            for c in gates["e2e_targets"]
+        ]
+        lines += ["", f"E2E Blueprint Targets ({mode_note})", bt.table(t_rows, ("target", "actual", "limit", "status"))]
     return "\n".join(lines)
 
 
@@ -1998,20 +2426,23 @@ def main(argv=None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     if args_list and args_list[0] == "_fake_cli":
         return run_fake_cli(args_list[1] if len(args_list) > 1 else "", args_list[2:])
+    if args_list and args_list[0] == "_reaper":
+        return run_reaper(args_list[1] if len(args_list) > 1 else "")
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     def _add_common(p):
         p.add_argument("--out", type=Path, required=True, help="output directory for JSON report and collected logs")
-        p.add_argument("--scratch-dir", type=Path, default=None, help="override temp base dir (default: /dev/shm)")
+        p.add_argument("--scratch-dir", type=Path, default=None, help="override local temp base dir (default: /var/tmp)")
         p.add_argument("--keep-scratch", action="store_true", help="preserve scratch directory for debugging")
-        p.add_argument("--enforce-gates", action="store_true", help="exit 1 if any performance redline gate fails")
+        p.add_argument("--enforce-gates", action="store_true", help="exit 1 if any enforced redline gate fails")
 
-    p_e2e = sub.add_parser("e2e", help="run real-process + headless Chromium 5-metric E2E baseline")
+    p_e2e = sub.add_parser("e2e", help="run real-process + headless Chromium 5-metric E2E baseline (use browser_env.playwright_python())")
     _add_common(p_e2e)
     p_e2e.add_argument("--build", type=Path, required=True, help="self-hosted web build directory (dist-selfhost)")
-    p_e2e.add_argument("--target", choices=("old", "v2"), default="old", help="workbench target (old or v2)")
+    p_e2e.add_argument("--target", choices=("old", "v2"), default="old",
+                       help="workbench target (old for current main baseline; v2 reserved for upcoming v2 packages)")
     p_e2e.add_argument("--runs", type=int, default=3, help="trials per core metric (stop/say/answer/finish)")
     p_e2e.add_argument("--restart-runs", type=int, default=2, help="restart/upgrade blackout trials")
     p_e2e.add_argument("--restart-gap", type=float, default=1.0, help="seconds Bridge stays down before restart")
@@ -2027,7 +2458,8 @@ def main(argv=None) -> int:
     p_all = sub.add_parser("all", help="run both E2E 5-metric baseline and high-load perf regression gate")
     _add_common(p_all)
     p_all.add_argument("--build", type=Path, required=True, help="self-hosted web build directory (dist-selfhost)")
-    p_all.add_argument("--target", choices=("old", "v2"), default="old", help="workbench target (old or v2)")
+    p_all.add_argument("--target", choices=("old", "v2"), default="old",
+                       help="workbench target (old for current main baseline; v2 reserved for upcoming v2 packages)")
     p_all.add_argument("--runs", type=int, default=3, help="trials per core metric")
     p_all.add_argument("--restart-runs", type=int, default=2, help="restart/upgrade blackout trials")
     p_all.add_argument("--restart-gap", type=float, default=1.0, help="seconds Bridge stays down before restart")
@@ -2042,16 +2474,28 @@ def main(argv=None) -> int:
     p_cmp.add_argument("--after", type=Path, required=True, help="candidate JSON report")
     p_cmp.add_argument("--json", action="store_true", help="emit comparison as JSON")
 
+    p_clean = sub.add_parser("cleanup", help="sweep any stale orphan processes and scratch dirs left by SIGKILL")
+    p_clean.add_argument("--scratch-dir", type=Path, default=None, help="additional scratch root to scan")
+
     args = parser.parse_args(args_list)
     _install_signal_exit()
 
+    if args.cmd == "cleanup":
+        extra = [args.scratch_dir.expanduser().resolve()] if args.scratch_dir else None
+        swept = sweep_stale_orphans(extra)
+        print(json.dumps({"swept": swept}, ensure_ascii=False, indent=2))
+        return 0
+
     if args.cmd == "compare":
-        before = json.loads(args.before.read_text(encoding="utf-8"))
-        after = json.loads(args.after.read_text(encoding="utf-8"))
+        before = bt.load_json_report(args.before, parser)
+        after = bt.load_json_report(args.after, parser)
         b_label = f"{args.before.parent.name}/{args.before.name}" if args.before.name == args.after.name else args.before.name
         a_label = f"{args.after.parent.name}/{args.after.name}" if args.before.name == args.after.name else args.after.name
         diff = bt.compare_reports(before, after, before_label=b_label, after_label=a_label)
         print(json.dumps(diff, ensure_ascii=False, indent=2) if args.json else bt.format_comparison(diff))
+        if diff.get("unit_mismatches"):
+            print(f"error: {diff['unit_mismatches']} metric(s) have incompatible units", file=sys.stderr)
+            return 2
         return 0
 
     report: dict = {"schema_version": 1, "host": host_snapshot()}

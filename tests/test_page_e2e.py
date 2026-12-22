@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -194,23 +195,223 @@ class ProcessGuardTest(unittest.TestCase):
                     with contextlib.suppress(ProcessLookupError, PermissionError):
                         os.kill(pid, signal.SIGKILL)
 
+    def test_sweep_detached_runners_checks_string_start_ticks_against_pid_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            run_dir = state / "runs" / "job-str-tick"
+            run_dir.mkdir(parents=True)
+            victim = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            try:
+                ticks = page_e2e._proc_start_ticks(victim.pid)
+                self.assertIsNotNone(ticks)
+                # Real core writes start_ticks as a decimal string; a mismatched string tick must NOT kill victim.
+                (run_dir / "runner.json").write_text(
+                    json.dumps({"pid": victim.pid, "start_ticks": str(ticks + 99999)}),
+                    encoding="utf-8",
+                )
+                self.assertEqual(page_e2e.sweep_detached_runners_in(state), [])
+                self.assertTrue(page_e2e._pid_alive(victim.pid))
+
+                # Matching string tick MUST terminate victim.
+                (run_dir / "runner.json").write_text(
+                    json.dumps({"pid": victim.pid, "start_ticks": str(ticks)}),
+                    encoding="utf-8",
+                )
+                self.assertEqual(page_e2e.sweep_detached_runners_in(state), [victim.pid])
+                victim.wait(timeout=5)
+                self.assertFalse(page_e2e._pid_alive(victim.pid))
+            finally:
+                if victim.poll() is None:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(victim.pid, signal.SIGKILL)
+                    victim.wait(timeout=5)
+
+    def test_sigkill_parent_triggers_reaper_cleanup_with_zero_orphans(self):
+        base = page_e2e._local_disk_base()
+        scratch = Path(tempfile.mkdtemp(prefix="covey-page-e2e-kill9-", dir=str(base)))
+        os.chmod(scratch, 0o700)
+        ready_file = Path(tempfile.mkdtemp(prefix="covey-kill9-info-", dir=str(base))) / "pids.json"
+        script = f"""
+import importlib.util, json, os, subprocess, sys, time
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("pe", {str(REPO / "scripts" / "page_e2e.py")!r})
+pe = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = pe
+spec.loader.exec_module(pe)
+scratch = Path({str(scratch)!r})
+state = scratch / "state"
+(state / "runs" / "j1").mkdir(parents=True, exist_ok=True)
+guard = pe.ProcessGuard(state_dir=state, manifest_path=scratch / pe.MANIFEST_NAME, scratch_dir=scratch)
+guard.start_reaper()
+child = guard.spawn("fake-node", [sys.executable, "-c", "import time; time.sleep(60)"])
+det = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(60)"],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+)
+ticks = pe._proc_start_ticks(det.pid)
+(state / "runs" / "j1" / "runner.json").write_text(
+    json.dumps({{"pid": det.pid, "start_ticks": str(ticks)}}), encoding="utf-8",
+)
+Path({str(ready_file)!r}).write_text(json.dumps({{"child": child.pid, "detached": det.pid}}), encoding="utf-8")
+time.sleep(60)
+"""
+        parent = subprocess.Popen(
+            [sys.executable, "-B", "-c", script],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        pids: dict = {}
+        try:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not ready_file.is_file():
+                time.sleep(0.05)
+            self.assertTrue(ready_file.is_file(), "test parent did not report spawned pids")
+            pids = json.loads(ready_file.read_text(encoding="utf-8"))
+            self.assertTrue(page_e2e._pid_alive(pids["child"]))
+            self.assertTrue(page_e2e._pid_alive(pids["detached"]))
+
+            # Hard-kill parent with SIGKILL so finally blocks cannot run; pipe-EOF reaper must clean everything.
+            os.kill(parent.pid, signal.SIGKILL)
+            parent.wait(timeout=5)
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if (not page_e2e._pid_alive(pids["child"])
+                        and not page_e2e._pid_alive(pids["detached"])
+                        and not scratch.exists()):
+                    break
+                time.sleep(0.05)
+            self.assertFalse(page_e2e._pid_alive(pids["child"]), "managed child survived SIGKILL of parent")
+            self.assertFalse(page_e2e._pid_alive(pids["detached"]), "detached runner survived SIGKILL of parent")
+            self.assertFalse(scratch.exists(), "scratch dir survived SIGKILL of parent")
+        finally:
+            if parent.poll() is None:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(parent.pid, signal.SIGKILL)
+                parent.wait(timeout=5)
+            for pid in pids.values():
+                if isinstance(pid, int):
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(pid, signal.SIGKILL)
+            shutil.rmtree(scratch, ignore_errors=True)
+            shutil.rmtree(ready_file.parent, ignore_errors=True)
+
+    def test_cleanup_cli_sweeps_stale_manifest_from_dead_owner(self):
+        base = Path(tempfile.mkdtemp(prefix="covey-sweep-root-", dir=str(page_e2e._local_disk_base())))
+        scratch = base / "covey-page-e2e-stale1"
+        state = scratch / "state"
+        (state / "runs" / "r1").mkdir(parents=True)
+        orphan = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            ticks = page_e2e._proc_start_ticks(orphan.pid)
+            (scratch / page_e2e.MANIFEST_NAME).write_text(
+                json.dumps({
+                    "owner_pid": 99999999,
+                    "owner_start_ticks": 1,
+                    "state_dir": str(state),
+                    "scratch": str(scratch),
+                    "keep_scratch": False,
+                    "extra_dirs": [],
+                    "groups": [{"label": "orphan", "pgid": orphan.pid, "start_ticks": ticks}],
+                }),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = page_e2e.main(["cleanup", "--scratch-dir", str(base)])
+            self.assertEqual(rc, 0)
+            orphan.wait(timeout=5)
+            self.assertFalse(page_e2e._pid_alive(orphan.pid))
+            self.assertFalse(scratch.exists())
+        finally:
+            if orphan.poll() is None:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(orphan.pid, signal.SIGKILL)
+                orphan.wait(timeout=5)
+            shutil.rmtree(base, ignore_errors=True)
+
+
+class IsolationGuardTest(unittest.TestCase):
+    """Verify HOME and XDG cache isolation holds even when scratch is requested on tmpfs (/dev/shm)."""
+
+    def test_seed_and_local_roots_never_touch_real_home_cache(self):
+        real_home = page_e2e._real_passwd_home()
+        real_cache = (real_home / ".cache" / "covey") if real_home is not None else None
+        before_entries = set(os.listdir(real_cache)) if (real_cache is not None and real_cache.is_dir()) else set()
+
+        shm_base = Path("/dev/shm") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir())
+        scratch = Path(tempfile.mkdtemp(prefix="covey-page-iso-", dir=str(shm_base)))
+        os.chmod(scratch, 0o700)
+        out = scratch / "out"
+        env = page_e2e.IsolatedEnv(scratch, scratch, out)
+        try:
+            page_e2e._isolated_home_dirs(env.local_home_root)
+            for folder in (env.state_dir, env.workdir, env.lock_root, env.data_home, env.claude_cfg):
+                folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            bridge_env = env._bridge_env()
+            page_e2e._assert_isolated_local_roots(bridge_env, env.local_home_root)
+            seed_updates = {
+                "HOME": str(env.home_dir),
+                "XDG_STATE_HOME": str(env.xdg_state),
+                "XDG_CACHE_HOME": str(env.xdg_cache),
+                "XDG_CONFIG_HOME": str(env.xdg_config),
+                "COVEY_DATA_HOME": str(env.data_home),
+                "COVEY_LOCK_ROOT": str(env.lock_root),
+                "COVEY_EXTENSIONS": "",
+            }
+            with page_e2e._scoped_environ(seed_updates):
+                page_e2e._seed_isolated_state(env.state_dir, env.topic_id, env.workdir)
+            # Model cache must have landed inside isolated xdg-cache, NEVER inside real ~/.cache/covey.
+            cached_files = list((env.xdg_cache / "covey").rglob("claude.json"))
+            self.assertTrue(cached_files, "expected isolated launch-models/claude.json under xdg-cache")
+            after_entries = set(os.listdir(real_cache)) if (real_cache is not None and real_cache.is_dir()) else set()
+            self.assertEqual(after_entries - before_entries, set(), "real ~/.cache/covey gained unexpected entries")
+        finally:
+            env.close()
+            shutil.rmtree(scratch, ignore_errors=True)
+
 
 class GatesAndPerfSmokeTest(unittest.TestCase):
     """Verify redline gate evaluation, CLI compare, and tiny real-process perf smoke with zero leftovers."""
 
     def test_evaluate_gates_passes_and_catches_regressions(self):
         passing = {
+            "e2e": {
+                "target": "old",
+                "stop": {"display_ms": {"p50": 3200.0, "p90": 4500.0}},
+                "say": {"accept_ms": {"p50": 80.0, "p90": 110.0}},
+            },
             "perf": {
                 "state_reconcile": {
                     "write_hook_busy4_us": {"p99": 15.0},
                     "incremental_busy4": {"total_ms": {"max": 180.0}},
                     "full_reconcile": {"chunked_200_02s_busy2": {"chunk_ms": {"max": 420.0}}},
                 }
-            }
+            },
         }
         res_ok = page_e2e.evaluate_gates(passing)
         self.assertTrue(res_ok["passed"])
         self.assertEqual(len(res_ok["checks"]), 3)
+        self.assertEqual(len(res_ok["e2e_targets"]), 4)
+        self.assertFalse(res_ok["e2e_targets_enforced"])
+
+        v2_missed = {**passing, "e2e": {**passing["e2e"], "target": "v2"}}
+        res_v2 = page_e2e.evaluate_gates(v2_missed)
+        self.assertFalse(res_v2["passed"])
+        self.assertTrue(res_v2["e2e_targets_enforced"])
 
         regressed = {
             "perf": {
