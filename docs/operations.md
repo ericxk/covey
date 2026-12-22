@@ -704,6 +704,7 @@ python3 -B bin/covey_maintenance.py --restore /absolute/bridge-NNN.tar.gz --dest
 | `container` | 容器匿名内存超过 80%（回落到 70% 以下后再次生效） | 告警，列出占用最多的进程与按进程名汇总的进程群 |
 | `long_search` | 搜索工具运行超过 2 小时 | 只告警 |
 
+- **共享盘变慢**：每 5 秒读一次探针文件，延迟超过 20 ms 持续 30 秒是黄灯，只告警；超过 50 ms 持续 10 秒是红灯，点名占盘最多的进程组，并对其中失控的反复暂停、放行（SIGSTOP 0.8 秒、SIGCONT 0.2 秒，不杀进程），延迟低于 5 ms 满 60 秒自动放开。升级前用 `covey bg` 起、还在跑的长命令一律只告警不暂停：旧的外壳进程看到命令被暂停会当成它已结束（退出码 147）。
 - **会终止进程的规则默认关闭**：`kill_enabled` 为 false 时它们只抓现场和告警。`enable --kill on` 打开。
 - **阈值与白名单**：不设时按容器内存上限算，单进程搜索终止线 3.5%（至少 1 GiB），进程群聚合终止线 28%（至少 4 GiB），告警线 14% / 28% / 56%；读不到上限时用 8 GiB、64 GiB 和 32 / 64 / 128 GiB。`--search-kill-mib`、`--group-kill-mib`、`--alert-levels-mib` 写死；`--group-protect` 追加逗号分隔的受保护常驻守护命令行子串白名单（内置始终保护 `covey_bridge.py`、`covey_service.py`、`covey_state.py`（状态服务）、`memguard.py` 及 `tmux`/`sshd`/shell 等基础进程）。
 - **rg 上限**（`rg_guard`，默认关闭，`enable --rg-guard on`）：把 Codex 自带的 `codex-path/rg` 换成 sh 包装，原程序移到同目录 `.real/rg`。包装设 4 GiB 地址空间上限和 1 字节 core 限制后 `exec` 原程序，失控的遍历几秒内自己退出（SIGABRT，退出码 134，`memory allocation of N bytes failed`）。`RG_GUARD_AS_MIB` 临时改上限（0 不限），`RG_GUARD_TIMEOUT` 加总耗时上限（按实际经过的时间算）。Codex 重装会放回原程序，看门狗每 60 秒检查，文件稳定 120 秒后重新包装（每小时最多 3 次）。

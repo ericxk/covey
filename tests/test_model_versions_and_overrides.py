@@ -400,6 +400,16 @@ class ModelOverrideDetectionDoctorAndWebTest(unittest.TestCase):
         self.state.mkdir(parents=True)
         self.claude_dir = self.root / "claude-cfg"
         self.claude_dir.mkdir(parents=True)
+        from covey.core import model_overrides
+
+        # One environment for the whole test. The machine's caches follow HOME and XDG_CACHE_HOME: a model list saved before
+        # a test set HOME was looked for elsewhere after it, wherever the temporary directory is on a local disk. And none
+        # of the shell's own model pins, which tests/support keeps for the real-model smoke.
+        kept = {name: value for name, value in os.environ.items()
+                if not model_overrides.is_model_override_env(name) and not name.startswith("XDG_")}
+        env = mock.patch.dict(os.environ, {**kept, "HOME": str(self.root), "CLAUDE_CONFIG_DIR": str(self.claude_dir)}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
 
     def test_detects_stale_override_in_settings_json_without_mutating_file(self):
         from covey.core import model_overrides

@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from support import exec_tempdir
@@ -61,12 +62,25 @@ def alive(pid):
     return st is not None and st['state'] != 'Z'
 
 
-def kill_quiet(pid):
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except (ProcessLookupError, TypeError):
-        pass
+def kill_group(pid):
+    """SIGKILL the process group ``pid`` leads (or led: its members may outlive it), else ``pid`` alone."""
+    for kill in (os.killpg, os.kill):
+        try:
+            return kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            continue
 
+
+def started_under(folder):
+    """The pids of the running processes with ``folder`` in their command line (a watchdog's ``--config``)."""
+    found, wanted = [], os.fsencode(folder)
+    for path in Path('/proc').glob('[0-9]*/cmdline'):
+        try:
+            if wanted in path.read_bytes():
+                found.append(int(path.parent.name))
+        except OSError:  # Gone since it was listed.
+            continue
+    return found
 
 
 class GuardCase(unittest.TestCase):
@@ -80,12 +94,22 @@ class GuardCase(unittest.TestCase):
         self.pids, self.children = [], []
         self.addCleanup(self.stop_all)
 
+    def tearDown(self):
+        self.stop_all()  # Also for a case another test drives by hand, setUp to tearDown: no cleanup runs there.
+
     def stop_all(self):
-        for pid in self.pids:
-            kill_quiet(pid)
+        """Kill what the test started, by process group: a watchdog's worker is in its supervisor's. A watchdog in
+        neither list (the code under test started it, or the test failed before noting it) is found by its config."""
+        pids = {*self.pids, *(proc.pid for proc in self.children), *started_under(self.run_dir)}
+        for pid in pids:
+            kill_group(pid)
         for proc in self.children:
-            kill_quiet(proc.pid)
             proc.wait(10)
+        self.pids, self.children = [], []
+        deadline = time.monotonic() + 10
+        while (left := sorted(pid for pid in pids if alive(pid))) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(left, [], 'still running after the test')
 
     def prog(self, name):
         return str(Path(self.bin.name) / name)

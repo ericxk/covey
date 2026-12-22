@@ -96,6 +96,9 @@ GROUP_PROTECTED_COMMS = ['init', 'systemd', 'sshd', 'tmux', 'tmux: server', 'doc
                          'bash', 'zsh', 'fish', 'login']
 HARD_PROTECTED_COMMS = frozenset({'init', 'systemd', 'sshd', 'tmux', 'tmux: server', 'dockerd', 'containerd', 'login'})
 SHELL_COMMS = frozenset({'bash', 'zsh', 'fish'})
+BG_WRAPPER_NAME = b'covey-bg'  # argv[3] of the bash wrapper ``covey bg`` starts (core/bg_cli.py spawn_detached).
+# Why a 长命令 is named in the alert and never stopped -> what the alert says of it.
+BG_HOLD_TAGS = {'legacy': '【升级前起的长命令，只告警不限速】', 'unreadable': '【认不出是不是升级前起的长命令，只告警不限速】'}
 GROUP_PROTECTED_CMD_PATTERNS = ['covey_bridge.py', 'covey_service.py', 'covey_state.py', 'covey_browser.py',
                                 'covey_browser_mcp.py', 'covey_butler_mcp.py', 'covey_hub.py', 'memguard.py']
 DISK_WCHANS = ('lookup_slow', 'path_openat', 'nfs_', 'rpc_wait', 'rpc_', 'inode_lock', 'iterate_dir', 'vfs_', 'fuse_')
@@ -850,6 +853,7 @@ class Guard:
         self.own_pgrp = os.getpgrp()
         self.reapers = set(cfg['orphan_reaper_pids'])
         self.reader = Reader()
+        self.wrapper_reader = Reader()  # Slots of its own: reads stuck on the shared disk must not hide a wrapper.
         self.writer = Writer(cfg['data_dir'], cfg['capture_max_files'], cfg['capture_max_mib'], cfg.get('data_mount'),
                              cfg['outbox_max_files'])
         self.writer.start()
@@ -1071,15 +1075,37 @@ class Guard:
                     info['bg'] = str(meta.get('id') or entry.name)
                     break
 
+    def bg_wrapper(self, members, depth=12):
+        """The ``covey bg`` wrapper ``members`` run under -> (bg id, why it must not see them stopped); None without one.
+
+        Read from /proc alone: a red light is when a task's files on the shared disk cannot be read in time. A wrapper
+        without ``set +m`` keeps bash's job control on, so its ``wait`` returns 128 + SIGSTOP the moment the command is
+        stopped: it records rc 147 and leaves, and the kernel hangs up the stopped group."""
+        st = min(members, key=lambda s: (s['pid'] != s['pgrp'], s['pid']))
+        for _ in range(depth):
+            if st['comm'] in SHELL_COMMS:
+                raw = self.wrapper_reader.read(f'/proc/{st["pid"]}/cmdline')
+                if raw is None:
+                    return '', 'unreadable'  # It may be an old wrapper: not stopped on a guess.
+                argv = raw.split(b'\0')
+                if len(argv) > 4 and argv[3] == BG_WRAPPER_NAME:
+                    return Path(os.fsdecode(argv[4])).name, '' if b'set +m' in argv[2] else 'legacy'
+            st = proc_stat(st['ppid']) if st['ppid'] > 1 else None
+            if st is None:
+                return None
+        return None
+
     def attribute_pgrp(self, pgrp, members, deadline=None):
-        """Attribute process group ``pgrp`` to ``Txxx / bg-xxx / job-#xxx`` via env markers, ancestors, and task dir."""
-        info = {'task_dir': None, 'topic': None, 'bg': None, 'job': None, 'topic_id': None}
+        """Attribute process group ``pgrp`` to ``Txxx / bg-xxx / job-#xxx`` via env markers, ancestors, and task dir.
+        ``bg_marked``: the bg id comes from COVEY_OWNER_BG, which only wrappers that survive a SIGSTOP set."""
+        info = {'task_dir': None, 'topic': None, 'bg': None, 'job': None, 'topic_id': None, 'bg_marked': False}
         member_pids = {st['pid'] for st in members}
         ordered = sorted(members, key=lambda s: (s['pid'] != pgrp, s['pid']))
         for st in ordered[:4]:
             if deadline is not None and time.monotonic() >= deadline:
                 break
             marks = self.env_markers(st['pid'])
+            info['bg_marked'] = info['bg_marked'] or bool(marks['bg'])
             for k, v in marks.items():
                 if v and not info[k]:
                     info[k] = v
@@ -1097,6 +1123,7 @@ class Guard:
                 if not pst:
                     break
                 marks = self.env_markers(pid)
+                info['bg_marked'] = info['bg_marked'] or bool(marks['bg'])
                 for k, v in marks.items():
                     if v and not info[k]:
                         info[k] = v
@@ -1541,9 +1568,17 @@ class Guard:
                 attr = self.attribute_pgrp(pgrp, members, deadline=attr_deadline)
             else:
                 attr = {'task_dir': None, 'topic': None, 'bg': None, 'job': None, 'topic_id': None, 'label': f'pgid={pgrp}'}
+            wrapper = self.bg_wrapper(members)
+            if wrapper is None:  # A bg id found only in the task's files: started before COVEY_OWNER_BG was set.
+                bg_hold = 'legacy' if attr.get('bg') and not attr.get('bg_marked') else ''
+            else:
+                bg_id, bg_hold = wrapper
+                if bg_id and not attr.get('bg'):
+                    label = bg_id if attr['label'] == f'pgid={pgrp}' else f'{attr["label"]} / {bg_id}'
+                    attr = {**attr, 'bg': bg_id, 'label': label}
             has_bg = bool(attr.get('bg'))
             protected = self.is_pgrp_protected(pgrp, members, has_owner_bg=has_bg)
-            throttle_eligible = (not protected) and (
+            throttle_eligible = (not protected) and not bg_hold and (
                 (has_bg and has_pressure)
                 or d_count >= self.disk_throttle_min_d
                 or (search_count >= 1 and has_pressure)
@@ -1562,6 +1597,7 @@ class Guard:
                 'on_mount': on_mount,
                 'protected': protected,
                 'throttle_eligible': throttle_eligible,
+                'bg_hold': bg_hold,
                 'attribution': attr,
                 'sample_comm': top_st['comm'],
                 'sample_pid': top_st['pid'],
@@ -1690,7 +1726,10 @@ class Guard:
         if culprits:
             for c in culprits[:5]:
                 wchan_txt = ', '.join(f'{w}×{n}' for w, n in c['top_wchans']) if c['top_wchans'] else '无'
-                tag = '【已限速】' if c['pgrp'] in self.throttler.active_pgrps() else ('【白名单保护】' if c['protected'] else '')
+                if c['pgrp'] in self.throttler.active_pgrps():
+                    tag = '【已限速】'
+                else:
+                    tag = '【白名单保护】' if c['protected'] else BG_HOLD_TAGS.get(c['bg_hold'], '')
                 lines.append(
                     f'- {tag}{c["attribution"]["label"]}（pgid={c["pgrp"]}，{c["count"]} 进程，'
                     f'D 状态 {c["d_count"]} 个 [{wchan_txt}]，I/O {c["io_ops_per_s"]:.0f} ops/s）：{c["sample_cmd"]}'

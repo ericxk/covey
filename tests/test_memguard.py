@@ -25,6 +25,7 @@ from support.processes import leftover_check
 
 from covey.app.panels import memguard_alerts, pins
 from covey.app.panels.memguard_alerts import MemguardAlerts
+from covey.core import bg_cli
 from covey.core.jobs import upsert_job_record
 from covey.service import memguard
 
@@ -32,6 +33,24 @@ setUpModule, tearDownModule = leftover_check(timeout=5)
 HOLD = ('import sys, time; n = int(sys.argv[1]) << 20; a = bytearray(n); '
         'a[::4096] = b"x" * len(range(0, n, 4096)); time.sleep(float(sys.argv[2]))')
 SLEEP = 'import time; time.sleep(60)'
+# What ``covey bg`` ran a command under before the wrapper outlived a SIGSTOP (no ``set +m``, one ``wait``, and no
+# COVEY_OWNER_BG in the command's environment): tasks started then still run after an upgrade.
+OLD_BG_WRAPPER = (
+    'exec 3>&1 >/dev/null 2>&1\n'
+    'set -m\n'
+    'dir=$1\n'
+    'shift\n'
+    '"$@" 1>&3 2>&3 3>&- &\n'
+    'child=$!\n'
+    'exec 3>&-\n'
+    'printf \'%s\\n\' "$child" > "$dir/.pgid.tmp.$$" && mv -f "$dir/.pgid.tmp.$$" "$dir/pgid"\n'
+    'wait "$child"\n'
+    'rc=$?\n'
+    'now=$(date +%s || echo 0)\n'
+    'printf \'{"rc":%d,"ended_at":%s}\\n\' "$rc" "$now" > "$dir/.exit.tmp.$$" '
+    '&& mv -f "$dir/.exit.tmp.$$" "$dir/exit.json"\n'
+    'exit 0\n'
+)
 
 
 def limits(pid):
@@ -454,7 +473,7 @@ class SharedDiskWatchdogTests(GuardCase):
         self.addCleanup(guard.shutdown)
         return guard, data
 
-    def _wait_outbox(self, data, rule, timeout=3.0):
+    def _wait_outbox(self, data, rule, timeout=15.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             found = []
@@ -604,7 +623,8 @@ class SharedDiskWatchdogTests(GuardCase):
         tick_file = self.run_dir / 'counter.txt'
         loop_code = (
             'import time; f = open(' + repr(str(tick_file)) + ', "a", encoding="utf-8")\n'
-            'while True:\n'
+            'end = time.monotonic() + 60\n'
+            'while time.monotonic() < end:\n'
             '    f.write("1\\n"); f.flush(); time.sleep(0.02)\n'
         )
         tdir = self.run_dir / 'state' / 'runs' / 'om_red'
@@ -907,6 +927,94 @@ class SharedDiskWatchdogTests(GuardCase):
         for item in fallback_items:
             self.assertEqual(item['attribution']['label'], f"pgid={item['pgrp']}")
             self.assertTrue(item['throttle_eligible'])
+
+    def _background(self, script, bg_id, marks):
+        """A command running under the ``covey bg`` wrapper ``script`` -> (the wrapper, the command's stat as one stuck
+        on the disk, the task's directory)."""
+        bg_dir = self.run_dir / 'state' / 'runs' / 'om_bg' / 'bg' / bg_id
+        bg_dir.mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if k not in (*memguard.TASK_DIR_ENVS, *memguard.OWNER_ENVS)}
+        wrapper = subprocess.Popen(
+            [bg_cli.BASH_PATH, '-c', script, 'covey-bg', str(bg_dir), self.prog('mgt-bigpy'), '-c', SLEEP],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            env={**env, memguard.TASK_DIR_ENV: str(bg_dir.parents[1]), **marks},
+        )
+        self.children.append(wrapper)
+        deadline = time.monotonic() + 10
+        while not (bg_dir / 'pgid').exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        pgid = int((bg_dir / 'pgid').read_text())
+        self.pids.append(pgid)
+        (bg_dir / 'bg.json').write_text(json.dumps({'id': bg_id, 'pgid': pgid, 'pid': wrapper.pid}))
+        while (st := memguard.proc_stat(pgid))['comm'] != 'mgt-bigpy' and time.monotonic() < deadline:
+            time.sleep(0.02)  # Forked, not yet the command.
+        return wrapper, {**st, 'state': 'D', 'age': 5.0}, bg_dir
+
+    @staticmethod
+    def _swarm(st, count=8):
+        """``st`` and more members of its group, ``count`` stuck on the disk in all (pids past the kernel's largest)."""
+        return [st] + [{**st, 'pid': (1 << 23) + st['pid'] * 8 + n, 'ppid': st['pid']} for n in range(1, count)]
+
+    def test_red_light_pulses_a_new_background_task_and_only_names_one_under_the_old_wrapper(self):
+        probe_file = self.run_dir / 'probe-bg.dat'
+        probe_file.write_bytes(b'ok\n')
+        new, new_st, new_dir = self._background(bg_cli.WRAPPER_SCRIPT, 'bg-new001', {memguard.OWNER_BG_ENV: 'bg-new001'})
+        old, old_st, old_dir = self._background(OLD_BG_WRAPPER, 'bg-old001', {})
+        guard, data = self._make_guard(probe_file, only_comms=['mgt-bigpy'])
+        with mock.patch.object(guard.disk_probe, 'poll', return_value=(68.0, False)):
+            for now in (100.0, 111.0):  # The old one with 8 stuck processes: what is stopped whoever it belongs to.
+                guard.check_shared_disk([new_st, *self._swarm(old_st)], now=now)
+        self.assertEqual(set(guard.throttler.active_pgrps()), {new_st['pgrp']})
+        deadline = time.monotonic() + 5
+        while guard.throttler.active_pgrps()[new_st['pgrp']]['pulses'] < 3 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertGreaterEqual(guard.throttler.active_pgrps()[new_st['pgrp']]['pulses'], 3)
+        for wrapper, bg_dir in ((new, new_dir), (old, old_dir)):
+            self.assertIsNone(wrapper.poll(), bg_dir.name)
+            self.assertFalse((bg_dir / 'exit.json').exists(), bg_dir.name)
+        text = self._wait_outbox(data, 'disk_throttle')[0]['text']
+        self.assertRegex(text, r'【已限速】[^\n]*bg-new001')
+        self.assertRegex(text, r'【升级前起的长命令，只告警不限速】[^\n]*bg-old001')
+
+        # What it is spared: stopped once, the old wrapper takes its command for ended. The new one waits on.
+        guard.throttler.release_all()
+        for pgrp in (new_st['pgrp'], old_st['pgrp']):
+            os.killpg(pgrp, signal.SIGSTOP)
+        self.assertEqual(old.wait(10), 0)
+        self.assertEqual(json.loads((old_dir / 'exit.json').read_text())['rc'], 128 + signal.SIGSTOP)
+        os.killpg(new_st['pgrp'], signal.SIGCONT)
+        self.assertIsNone(new.poll())
+        self.assertFalse((new_dir / 'exit.json').exists())
+
+    def test_an_old_background_task_is_told_when_the_shared_disk_answers_nothing(self):
+        probe_file = self.run_dir / 'probe-bg2.dat'
+        probe_file.write_bytes(b'ok\n')
+        _, new_st, _ = self._background(bg_cli.WRAPPER_SCRIPT, 'bg-new002', {memguard.OWNER_BG_ENV: 'bg-new002'})
+        _, old_st, old_dir = self._background(OLD_BG_WRAPPER, 'bg-old002', {})
+        guard, _ = self._make_guard(probe_file, only_comms=['mgt-bigpy', 'mgt-rg'])
+        fake = {**old_st, 'pid': 1 << 23, 'pgrp': 1 << 23, 'ppid': 1}  # Of no wrapper: the swarm any group may be.
+
+        def judged(*groups):
+            found = {c['pgrp']: c for c in guard.analyze_disk_culprits([st for group in groups for st in group], now=100.0)}
+            return [(found[g[0]['pgrp']]['throttle_eligible'], found[g[0]['pgrp']]['bg_hold'],
+                     found[g[0]['pgrp']]['attribution']['bg']) for g in groups]
+
+        # No time left to read any task's files or marks: /proc alone tells the two wrappers apart, and names them.
+        guard.disk_attribution_budget = -1.0
+        self.assertEqual(judged(self._swarm(old_st), [new_st], self._swarm(fake)),
+                         [(False, 'legacy', 'bg-old002'), (True, '', 'bg-new002'), (True, '', None)])
+        guard.disk_attribution_budget = 5.0
+        # A search tool deeper in the old task, in a group of its own.
+        search = {**fake, 'comm': 'mgt-rg', 'ppid': old_st['pid']}
+        self.assertEqual(judged([search]), [(False, 'legacy', 'bg-old002')])
+        # The wrapper is out of sight: an id only in the task's files is an old one's, COVEY_OWNER_BG is a new one's.
+        with mock.patch.object(guard, 'bg_wrapper', return_value=None):
+            self.assertEqual(judged(self._swarm(old_st), [new_st]),
+                             [(False, 'legacy', 'bg-old002'), (True, '', 'bg-new002')])
+        # A shell above it that cannot be read may be an old wrapper.
+        with mock.patch.object(guard.wrapper_reader, 'read', return_value=None):
+            self.assertEqual(judged(self._swarm(old_st))[0][:2], (False, 'unreadable'))
+        self.assertFalse((old_dir / 'exit.json').exists())
 
 
 if __name__ == '__main__':

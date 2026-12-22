@@ -5,6 +5,7 @@ with the rules, the wrapper and the alerts, the slowest module of a full run end
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 from pathlib import Path
@@ -18,13 +19,15 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from support.memguard import GUARD, GuardCase, alive
+from support.memguard import GUARD, GuardCase, alive, started_under
 from support.processes import leftover_check
 
 from covey.service import manager, memguard
 
 setUpModule, tearDownModule = leftover_check(timeout=5)
-
+# A watchdog has a session of its own: when the test process is killed (a run's timeout) no cleanup stops it, so it is
+# told by the kernel, as its own worker is.
+Popen = functools.partial(subprocess.Popen, preexec_fn=memguard.set_pdeathsig)
 
 
 def gone(pid, seconds):
@@ -34,11 +37,12 @@ def gone(pid, seconds):
         time.sleep(0.1)
     return not alive(pid)
 
-class SupervisorTests(GuardCase):
-    def daemon(self, config):
-        proc = subprocess.Popen([sys.executable, '-B', GUARD, 'daemon', '--config', str(config)],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
+
+class SupervisorCase(GuardCase):
+    def daemon(self, config, env=None):
+        proc = Popen([sys.executable, '-B', GUARD, 'daemon', '--config', str(config)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, env=env)
         self.children.append(proc)
         return proc
 
@@ -51,6 +55,64 @@ class SupervisorTests(GuardCase):
             time.sleep(0.3)
         return memguard.query(config, timeout=2)
 
+
+class CleanupTests(SupervisorCase):
+    """No watchdog of a test outlives it: two of a failed test's once ran for days, scanning /proc every second."""
+
+    def test_a_failed_test_leaves_no_watchdog_even_one_it_had_not_noted(self):
+        pids = []
+
+        class Broken(SupervisorCase):
+            def runTest(self):
+                config, _ = self.config(interval_seconds=1.0, only_comms=['mgt-none'], container_alert_ratio=2.0)
+                self.daemon(config)
+                self.children.clear()
+                found = self.status(config, lambda s: s.get('heartbeat'))
+                pids.extend((found['pid'], found['worker']['pid']))
+                self.fail('before its watchdog was noted')
+
+        def by_hand(case, result):  # As a test driving another module's case does.
+            case.setUp()
+            try:
+                case.runTest()
+            except case.failureException as exc:
+                result.failures.append((case, str(exc)))
+            finally:
+                case.tearDown()
+
+        for drive in (Broken.run, by_hand):
+            with self.subTest(drive=drive.__name__):
+                pids.clear()
+                result = unittest.TestResult()
+                drive(Broken(), result)
+                self.assertEqual((len(result.failures), len(result.errors)), (1, 0), result.errors)
+                self.assertIn('before its watchdog was noted', result.failures[0][1])
+                self.assertEqual(len(pids), 2)
+                self.assertEqual([pid for pid in pids if alive(pid)], [])
+
+    def test_a_killed_test_process_takes_its_watchdog_along(self):
+        code = ('import json, time\n'
+                'from test_memguard_supervisor import SupervisorCase\n'
+                'case = SupervisorCase("daemon")\n'
+                'case.setUp()\n'
+                'config, _ = case.config(interval_seconds=1.0, only_comms=["mgt-none"], container_alert_ratio=2.0)\n'
+                'case.daemon(config)\n'
+                'found = case.status(config, lambda s: s.get("heartbeat"))\n'
+                'print(json.dumps([found["pid"], found["worker"]["pid"]]), flush=True)\n'
+                'time.sleep(60)\n')
+        env = {**os.environ, 'TMPDIR': str(self.run_dir), 'BRIDGE_TEST_EXEC_TMPDIR': str(self.run_dir),
+               'PYTHONPATH': os.pathsep.join(path for path in sys.path if path)}
+        with subprocess.Popen([sys.executable, '-B', '-c', code], cwd=Path(__file__).parent, env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True) as killed:
+            self.children.append(killed)
+            pids = json.loads(killed.stdout.readline())
+            self.assertEqual([alive(pid) for pid in pids], [True, True])
+            killed.kill()
+        self.assertEqual([gone(pid, 20) for pid in pids], [True, True])
+        self.assertEqual(started_under(self.run_dir), [])
+
+
+class SupervisorTests(SupervisorCase):
     def test_the_supervisor_restarts_its_worker_runs_once_and_takes_it_along(self):
         config, _ = self.config(interval_seconds=1.0, only_comms=['mgt-none'], container_alert_ratio=2.0)
         first = self.daemon(config)
@@ -83,11 +145,12 @@ class SupervisorTests(GuardCase):
         with mock.patch.dict(os.environ, {memguard.TASK_DIR_ENV: str(self.run_dir / 'runs' / 'om_x')}), \
                 mock.patch.object(memguard, 'INSTALLED', installed), mock.patch.object(memguard, 'CONFIG', config), \
                 mock.patch.dict(memguard._ensured, {'checked': -1e9, 'started': -1e9, 'child': None}), \
+                mock.patch.object(memguard.subprocess, 'Popen', Popen), \
                 mock.patch.object(manager, 'say', logged.append):
             manager.Manager(self.run_dir).ensure_memguard()
-            self.assertEqual(logged, ['memory watchdog: started'])
             child = memguard._ensured['child']
             self.children.append(child)
+            self.assertEqual(logged, ['memory watchdog: started'])
             st = self.status(config, lambda s: s.get('heartbeat'))
             self.assertEqual(st['pid'], child.pid)
             environ = Path(f'/proc/{child.pid}/environ').read_bytes()
@@ -123,10 +186,7 @@ class SupervisorTests(GuardCase):
 
         # Even if started directly via the symlink path under a sandbox HOME, cmd_daemon normalizes config and HOME.
         env = {**os.environ, 'HOME': str(sandbox_home)}
-        via_link = subprocess.Popen([sys.executable, '-B', GUARD, 'daemon', '--config', str(symlink_cfg)],
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    start_new_session=True, env=env)
-        self.children.append(via_link)
+        via_link = self.daemon(symlink_cfg, env)
         try:
             st = self.status(config, lambda s: s.get('heartbeat'))
             self.assertEqual(st['pid'], via_link.pid)

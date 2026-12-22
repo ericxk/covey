@@ -587,7 +587,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_HOME` | `core/repomap.py`、`core/home_search.py`、`core/danger_guard.py` | Bridge 给每个本机 Harness 进程设成主目录，不要手设 | 否 |
 | `COVEY_APPROVED` | `core/danger_guard.py`（本机高危命令拦截：写在一条命令前面，值是本话题里用户本人答过的那道题的 id，这条命令才放行，见 [Harness · 执行权限](harnesses.md#执行权限)） | 空：拦下的命令不执行；不是配置项，不要在服务或 shell 里长期设 | 否 |
 | `COVEY_TOPIC` | `core/repomap.py`、`core/device_access.py`、`core/turn_cli.py` | Bridge 给每个本机 Harness 进程设成这一轮的话题 id，不要手设 | 否 |
-| `COVEY_OWNER_TOPIC`、`COVEY_OWNER_BG`、`COVEY_OWNER_JOB` | `core/task_processes.py`、`app/turns/runner.py`、`app/turns/runner_spawn.py`（任务进程与 `covey bg` 注入的内部归属标记：`Txxx`、`bg-xxx`、`#xxx`，供看门狗反查高 I/O 进程组归属；`service/manager.py` 和 `service/memguard.py` 启守护进程时自动剔除） | 任务进程与长命令运行时注入，不要手设 | 否 |
+| `COVEY_OWNER_TOPIC`、`COVEY_OWNER_BG`、`COVEY_OWNER_JOB` | `core/task_processes.py`、`app/turns/runner.py`、`app/turns/runner_spawn.py`（任务进程与 `covey bg` 注入的内部归属标记：`Txxx`、`bg-xxx`、`#xxx`，供看门狗反查高 I/O 进程组归属，共享盘红灯时只有带 `COVEY_OWNER_BG` 的长命令会被限速；`service/manager.py` 和 `service/memguard.py` 启守护进程时自动剔除） | 任务进程与长命令运行时注入，不要手设 | 否 |
 | `COVEY_BUTLER_STATE`（旧名 COVEY_MAIN_STATE、LARK_BRIDGE_MAIN_STATE）、`COVEY_BUTLER_JOB`（旧名 COVEY_MAIN_JOB、LARK_BRIDGE_MAIN_JOB） | `core/butler_mcp.py`（管家任务的 MCP 配置写进去） | 运行时注入，不要手设 | 否 |
 | `COVEY_PROJECT_LEAD` | `core/butler_tool_specs.py`（MCP 服务据此只列负责人的工具） | 运行时注入，不要手设 | 否 |
 | `COVEY_MCP_TAP_PLUGIN`、`COVEY_MCP_TAP_SERVER`、`COVEY_MCP_TAP_PANELS`、`COVEY_MCP_TAP_TOOLS`、`COVEY_MCP_TAP_AUTO_OPEN`、`COVEY_MCP_TAP_HIDE_TOOLS`、`COVEY_MCP_TAP_TOPIC`、`COVEY_MCP_TAP_TURN`、`COVEY_MCP_TAP_JOB`、`COVEY_MCP_TAP_SINK`、`COVEY_MCP_TAP_EVENTS_DIR`、`COVEY_MCP_TAP_TOKEN` | `core/mcp_tap.py`（Bridge 为面板关联 MCP 套薄 stdio 垫片时注入的静态元信息与每轮动态上下文；动态键已排除出 agy 工具列表缓存哈希） | 运行时注入，不要手设 | 否 |
