@@ -500,3 +500,43 @@ test('stop() 清零 resyncAttempts（熔断后重登可正常重试），onState
     'onStateChange(live) 内新订阅只应发送 1 次 sub',
   );
 });
+
+test('第一步 WS 协议：hello 透传 bot_id、仅订阅 bot:<id> 频道并分发 bridge 帧不推进 seq', async (t) => {
+  withFakeWebSocket(t);
+  const bridges = [];
+
+  const client = new HubWsClient({
+    url: 'ws://127.0.0.1:18650/api/v1/ws',
+    pingIntervalMs: 60_000,
+    onBridge: (frame) => bridges.push(frame),
+    onResync: async () => ({ botId: 'bot_b', generation: 'g2', afterSeq: 20 }),
+  });
+  t.after(() => client.stop());
+
+  client.subscribe('bot:bot_a');
+  client.start({ botId: 'bot_a', generation: 'g1', afterSeq: 7 });
+
+  const sock = FakeWebSocket.instances[0];
+  sock.emitOpen();
+  assert.deepEqual(sock.sent[0], {
+    t: 'hello',
+    bot_id: 'bot_a',
+    generation: 'g1',
+    after_seq: 7,
+    client_rev: 'v2',
+    subscriptions: ['bot:bot_a'],
+  });
+
+  sock.emitFrame({ t: 'hello_ok', generation: 'g1', head_seq: 7, min_seq: 1, server_time: 100 });
+  sock.emitFrame({
+    t: 'bridge',
+    online: false,
+    at: 95,
+    reconcile_degraded: true,
+  });
+
+  assert.equal(bridges.length, 1);
+  assert.equal(bridges[0].online, false);
+  assert.equal(bridges[0].reconcile_degraded, true);
+  assert.deepEqual(client.getCursor(), { botId: 'bot_a', generation: 'g1', afterSeq: 7 });
+});

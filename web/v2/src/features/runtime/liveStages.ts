@@ -1,6 +1,7 @@
 /**
- * 7 态运行详情纯函数与章节折叠规则：
- * 兼容共享协议 TurnLiveStage 与过程细化阶段键，统一三角色（话题 / 负责人 / 管家）计时与静默提醒口径。
+ * 运行阶段展示、耗时与时间格式化、章节折叠纯函数：
+ * - live_state 为空（第一步页面库不写 live_state_json）时不触发 3 分钟假静默告警；
+ * - 统一 1 秒计时格式化与执行步骤章节聚合（出错章优先保红）。
  */
 import type { TurnLiveStage, TurnLiveState, TurnStepEntity } from '@v2/shared';
 
@@ -118,7 +119,11 @@ export function formatDurationSeconds(totalSeconds: number): string {
   return `${seconds} 秒`;
 }
 
-export function formatRelativeTime(unixSeconds: number, nowSec: number = Math.floor(Date.now() / 1000)): string {
+export function formatRelativeTime(
+  unixSeconds: number,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): string {
+  if (!Number.isFinite(unixSeconds) || unixSeconds <= 0) return '';
   const diff = Math.max(0, Math.floor(nowSec - unixSeconds));
   if (diff < 60) return '刚刚';
   if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
@@ -131,6 +136,27 @@ export function formatRelativeTime(unixSeconds: number, nowSec: number = Math.fl
   return `${mm}-${dd}`;
 }
 
+export function formatClockTime(
+  unixSeconds: number | null | undefined,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): string {
+  if (typeof unixSeconds !== 'number' || !Number.isFinite(unixSeconds) || unixSeconds <= 0) {
+    return '';
+  }
+  const d = new Date(unixSeconds * 1000);
+  const now = new Date(nowSec * 1000);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) return `${hh}:${mi}`;
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
 export interface LiveSilenceInfo {
   elapsedSec: number;
   stageElapsedSec: number;
@@ -140,20 +166,40 @@ export interface LiveSilenceInfo {
   quietHint: string | null;
 }
 
+/**
+ * 计算已耗时与静默提醒：
+ * 当 live_state 为空（页面库第一步不采集 live_state_json）时，仅计算已跑耗时，严禁在 3 分钟后误报假静默。
+ */
 export function computeLiveSilence(
   live: (TurnLiveState & { last_activity_at?: number }) | null | undefined,
   startedAtSec: number,
   nowSec: number = Math.floor(Date.now() / 1000),
 ): LiveSilenceInfo {
-  const start = live?.started_at ?? startedAtSec;
-  const stageSince = live?.stage_since ?? start;
-  const lastActivity = live?.last_activity_at ?? stageSince;
+  const safeStart = Number.isFinite(startedAtSec) && startedAtSec > 0 ? startedAtSec : nowSec;
+  if (!live) {
+    const elapsedSec = Math.max(0, Math.floor(nowSec - safeStart));
+    return {
+      elapsedSec,
+      stageElapsedSec: elapsedSec,
+      silentSec: 0,
+      isQuietWarn: false,
+      autoStopRemainingSec: null,
+      quietHint: null,
+    };
+  }
+
+  const start = Number.isFinite(live.started_at) && live.started_at > 0 ? live.started_at : safeStart;
+  const stageSince = Number.isFinite(live.stage_since) && live.stage_since > 0 ? live.stage_since : start;
+  const lastActivity =
+    typeof live.last_activity_at === 'number' && Number.isFinite(live.last_activity_at)
+      ? live.last_activity_at
+      : stageSince;
   const elapsedSec = Math.max(0, Math.floor(nowSec - start));
   const stageElapsedSec = Math.max(0, Math.floor(nowSec - stageSince));
   const silentSec = Math.max(0, Math.floor(nowSec - lastActivity));
 
-  const warnThreshold = live?.quiet_warn_seconds ?? 180;
-  const autoStopThreshold = live?.auto_stop_seconds ?? null;
+  const warnThreshold = live.quiet_warn_seconds ?? 180;
+  const autoStopThreshold = live.auto_stop_seconds ?? null;
   const isQuietWarn = warnThreshold > 0 && silentSec >= warnThreshold;
   const autoStopRemainingSec =
     autoStopThreshold && autoStopThreshold > 0
@@ -187,7 +233,7 @@ export interface ProcessChapter {
   steps: readonly TurnStepEntity[];
 }
 
-/** 将扁平步骤归组为章节，供三角色统一默认展开最近 3 章。 */
+/** 将扁平步骤归组为章节，出错章节优先保持失败态。 */
 export function groupStepsIntoChapters(steps: readonly TurnStepEntity[]): ProcessChapter[] {
   if (steps.length === 0) return [];
   const chapters: ProcessChapter[] = [];
@@ -231,7 +277,7 @@ export function groupStepsIntoChapters(steps: readonly TurnStepEntity[]): Proces
   return chapters;
 }
 
-/** 三角色统一：按最新 3 章切分早期折叠章与默认展开章。 */
+/** 按最新 3 章切分早期折叠章与默认展开章。 */
 export function splitRecentChapters(
   chapters: readonly ProcessChapter[],
   keepRecent: number = DEFAULT_EXPANDED_CHAPTERS,

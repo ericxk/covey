@@ -1,16 +1,17 @@
 /**
  * Covey v2 应用根组件：
- * 串联认证能力探测 -> /api/v1/bootstrap -> 单条 /api/v1/ws 游标增量流 -> 归一化 EntityStore -> 路由表；
+ * 串联 GET /api/v1/auth/me -> GET /api/v1/bootstrap -> 单条 /api/v1/ws（仅订阅 bot:<id>）
+ * -> 归一化 EntityStore -> 第一步三组路由；
  * 通过 navigateRef 稳定根回调，保证普通 SPA 切路由绝不断开 WS、不重拉 bootstrap、不重注 SW。
  */
 import * as React from 'react';
 import { ErrorBoundary, type FallbackProps } from 'react-error-boundary';
 import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom';
-import type { AuthCapabilities } from '@v2/shared';
+import type { AuthMeResponse } from '@v2/shared';
 import {
   createAuthClient,
   createHubClient,
-  createPushClient,
+  extractPairTokenFromSearch,
   HubRequestError,
   HubWsClient,
   registerServiceWorker,
@@ -50,7 +51,7 @@ function RootErrorFallback({ error, resetErrorBoundary }: FallbackProps): React.
       <div className="flex w-full max-w-[440px] flex-col gap-3 rounded-card border border-line-strong bg-surface p-6 shadow-raised">
         <h1 className="m-0 text-[17px] font-semibold text-ink">工作台界面遇到异常</h1>
         <p className="m-0 text-[13px] text-ink-2">
-          渲染过程发生错误，但你在服务端的数据不受影响：{detail}
+          页面渲染遇到问题，你在服务端的数据不受影响：{detail}
         </p>
         <div className="flex flex-wrap gap-2 pt-1">
           <Button variant="brand" size="sm" onClick={resetErrorBoundary}>
@@ -77,6 +78,11 @@ interface BootstrapFlight {
   promise: Promise<void>;
 }
 
+interface BotSubscriptionHandle {
+  channel: string;
+  unsub: () => void;
+}
+
 function RuntimeApp(): React.ReactElement {
   const navigate = useNavigate();
   const location = useLocation();
@@ -91,10 +97,17 @@ function RuntimeApp(): React.ReactElement {
   fullPathRef.current = `${location.pathname}${location.search}${location.hash}`;
   const pathnameRef = React.useRef(location.pathname);
   pathnameRef.current = location.pathname;
+  const searchRef = React.useRef(location.search);
+  searchRef.current = location.search;
 
   const wsRef = React.useRef<HubWsClient | null>(null);
+  const botSubRef = React.useRef<BotSubscriptionHandle | null>(null);
   const bootstrapFlightRef = React.useRef<BootstrapFlight | null>(null);
   const resyncAbortRef = React.useRef<AbortController | null>(null);
+
+  const [authMe, setAuthMe] = React.useState<AuthMeResponse | null>(null);
+  const [swUpdateReady, setSwUpdateReady] = React.useState(false);
+  const swApplyRef = React.useRef<(() => void) | null>(null);
 
   const abortBootstrap = React.useCallback((): void => {
     const active = bootstrapFlightRef.current;
@@ -110,17 +123,36 @@ function RuntimeApp(): React.ReactElement {
     active.abort();
   }, []);
 
+  const clearBotSubscription = React.useCallback((): void => {
+    botSubRef.current?.unsub();
+    botSubRef.current = null;
+  }, []);
+
+  const ensureBotSubscription = React.useCallback((ws: HubWsClient, botId: string | undefined): void => {
+    const cleanBotId = botId?.trim();
+    if (!cleanBotId) return;
+    const channel = `bot:${cleanBotId}`;
+    if (botSubRef.current?.channel === channel) return;
+    botSubRef.current?.unsub();
+    botSubRef.current = {
+      channel,
+      unsub: ws.subscribe(channel),
+    };
+  }, []);
+
   const redirectToLogin = React.useCallback((): void => {
     abortBootstrap();
     abortResync();
+    clearBotSubscription();
     wsRef.current?.stop();
     store.clearOps();
+    setAuthMe(null);
     if (pathnameRef.current === '/login' || pathnameRef.current === '/pair') return;
     const safeReturnTo = sanitizeReturnTo(fullPathRef.current);
     const loginUrl =
       safeReturnTo !== '/' ? `/login?returnTo=${encodeURIComponent(safeReturnTo)}` : '/login';
     navigateRef.current(loginUrl, { replace: true });
-  }, [abortBootstrap, abortResync, store]);
+  }, [abortBootstrap, abortResync, clearBotSubscription, store]);
 
   const hubClient = React.useMemo(
     () =>
@@ -132,11 +164,6 @@ function RuntimeApp(): React.ReactElement {
     [redirectToLogin],
   );
   const authClient = React.useMemo(() => createAuthClient(hubClient), [hubClient]);
-  const pushClient = React.useMemo(() => createPushClient(hubClient), [hubClient]);
-
-  const [authCaps, setAuthCaps] = React.useState<AuthCapabilities | null>(null);
-  const [swUpdateReady, setSwUpdateReady] = React.useState(false);
-  const swApplyRef = React.useRef<(() => void) | null>(null);
 
   const bootstrapAndConnect = React.useCallback(
     (outerSignal?: AbortSignal): Promise<void> => {
@@ -159,7 +186,6 @@ function RuntimeApp(): React.ReactElement {
               throw createAbortError();
             }
             store.applyBootstrap(payload);
-            if (payload.auth_caps) setAuthCaps(payload.auth_caps);
 
             if (!wsRef.current) {
               wsRef.current = new HubWsClient({
@@ -171,6 +197,7 @@ function RuntimeApp(): React.ReactElement {
                   });
                 },
                 onHelloOk: (frame) => store.applyHelloOk(frame),
+                onBridge: (frame) => store.applyBridge(frame),
                 onDelta: (frame) => {
                   store.applyDelta(frame);
                 },
@@ -186,7 +213,14 @@ function RuntimeApp(): React.ReactElement {
                       throw createAbortError();
                     }
                     store.applyBootstrap(fresh);
-                    return { generation: fresh.generation, afterSeq: fresh.head_seq };
+                    if (wsRef.current) {
+                      ensureBotSubscription(wsRef.current, fresh.bot_id);
+                    }
+                    return {
+                      botId: fresh.bot_id,
+                      generation: fresh.generation,
+                      afterSeq: fresh.head_seq,
+                    };
                   } finally {
                     if (resyncAbortRef.current === rCtrl) {
                       resyncAbortRef.current = null;
@@ -198,7 +232,7 @@ function RuntimeApp(): React.ReactElement {
                 },
                 onReplaced: () => {
                   store.setConnState('offline', {
-                    error: '连接已被新会话接管，点击重新连接可恢复本页同步',
+                    error: '连接已被新的会话接管，点击重新连接可恢复本页同步',
                   });
                 },
               });
@@ -207,7 +241,10 @@ function RuntimeApp(): React.ReactElement {
             if (ctrl.signal.aborted || !mountedRef.current) {
               throw createAbortError();
             }
+            // 第一步只订阅单一 bot:<bot_id> 频道，绝不按话题另建订阅。
+            ensureBotSubscription(wsRef.current, payload.bot_id);
             wsRef.current.start({
+              botId: payload.bot_id,
               generation: payload.generation,
               afterSeq: payload.head_seq,
             });
@@ -263,7 +300,7 @@ function RuntimeApp(): React.ReactElement {
         );
       });
     },
-    [abortResync, hubClient, redirectToLogin, store],
+    [abortResync, ensureBotSubscription, hubClient, redirectToLogin, store],
   );
 
   React.useEffect(() => {
@@ -272,10 +309,11 @@ function RuntimeApp(): React.ReactElement {
       mountedRef.current = false;
       abortBootstrap();
       abortResync();
+      clearBotSubscription();
       wsRef.current?.stop();
       store.dispose();
     };
-  }, [abortBootstrap, abortResync, store]);
+  }, [abortBootstrap, abortResync, clearBotSubscription, store]);
 
   React.useEffect(() => {
     if (typeof window === 'undefined' || !import.meta.env.PROD) return undefined;
@@ -315,11 +353,20 @@ function RuntimeApp(): React.ReactElement {
     const ctrl = new AbortController();
 
     authClient
-      .getCapabilities(ctrl.signal)
-      .then((caps) => {
-        if (ctrl.signal.aborted) return undefined;
-        setAuthCaps(caps);
-        if (caps.authenticated) {
+      .getMe(ctrl.signal)
+      .then((me) => {
+        if (ctrl.signal.aborted || !mountedRef.current) return undefined;
+        if (me?.authenticated) {
+          setAuthMe(me);
+          if (
+            pathnameRef.current === '/login' ||
+            (pathnameRef.current === '/pair' && !extractPairTokenFromSearch(searchRef.current))
+          ) {
+            const target = sanitizeReturnTo(
+              new URLSearchParams(searchRef.current).get('returnTo'),
+            );
+            navigateRef.current(target, { replace: true });
+          }
           return bootstrapAndConnect(ctrl.signal);
         }
         if (pathnameRef.current !== '/login' && pathnameRef.current !== '/pair') {
@@ -329,16 +376,55 @@ function RuntimeApp(): React.ReactElement {
       })
       .catch((err) => {
         if (ctrl.signal.aborted || isAbortOrUnauthorized(err)) return;
-        const message = err instanceof Error ? err.message : '无法连接至本地 Hub 服务';
+        const message = err instanceof Error ? err.message : '无法连接至本地直连服务';
         store.setConnState('offline', { error: message });
       });
 
     return () => {
       ctrl.abort();
       abortResync();
+      clearBotSubscription();
       wsRef.current?.stop();
     };
-  }, [abortResync, authClient, bootstrapAndConnect, redirectToLogin, store]);
+  }, [abortResync, authClient, bootstrapAndConnect, clearBotSubscription, redirectToLogin, store]);
+
+  const handleAuthenticated = React.useCallback(
+    async (session?: { device_id?: string; label?: string }): Promise<void> => {
+      if (session?.device_id) {
+        setAuthMe({
+          authenticated: true,
+          device_id: session.device_id,
+          label: session.label ?? '',
+          expires_at: 0,
+        });
+      }
+      try {
+        const me = await authClient.getMe();
+        if (mountedRef.current && me?.authenticated) {
+          setAuthMe(me);
+        }
+      } catch {
+        /* 刚完成配对时若 /auth/me 瞬时抖动，后续 bootstrap 仍校验 Cookie */
+      }
+      await bootstrapAndConnect();
+    },
+    [authClient, bootstrapAndConnect],
+  );
+
+  const handleLogout = React.useCallback(async (): Promise<void> => {
+    try {
+      await authClient.logout();
+    } catch {
+      /* 即使网络异常也先退出本地视图 */
+    }
+    abortBootstrap();
+    abortResync();
+    clearBotSubscription();
+    wsRef.current?.stop();
+    store.clearOps();
+    setAuthMe(null);
+    navigateRef.current('/login', { replace: true });
+  }, [abortBootstrap, abortResync, authClient, clearBotSubscription, store]);
 
   const handleManualResync = React.useCallback(() => {
     if (wsRef.current) {
@@ -367,9 +453,9 @@ function RuntimeApp(): React.ReactElement {
       <V2Routes
         hubClient={hubClient}
         authClient={authClient}
-        pushClient={pushClient}
-        authCaps={authCaps}
-        onAuthenticated={bootstrapAndConnect}
+        authMe={authMe}
+        onAuthenticated={handleAuthenticated}
+        onLogout={handleLogout}
         onManualResync={handleManualResync}
         swUpdateReady={swUpdateReady}
         onApplySwUpdate={handleApplySwUpdate}

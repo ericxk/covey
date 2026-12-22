@@ -4,8 +4,11 @@
  */
 import * as React from 'react';
 import type {
+  CheckpointEntity,
+  PageOpEntity,
   ProjectEntity,
   QuestionEntity,
+  ToneKey,
   TopicDeskEntity,
   TopicEntity,
   TurnEntity,
@@ -14,6 +17,7 @@ import type {
 import type { EntityStore } from './entityStore';
 import type { InflightOpRecord } from './optimisticOps';
 import type {
+  BridgeMeta,
   ConnMeta,
   CursorMeta,
   RightRailState,
@@ -23,6 +27,7 @@ import type {
 } from './schema';
 
 const EMPTY_STEPS: readonly TurnStepEntity[] = Object.freeze([]);
+const EMPTY_IDS: readonly string[] = Object.freeze([]);
 const NOOP_UNSUB = (): void => undefined;
 const StoreContext = React.createContext<EntityStore | null>(null);
 
@@ -65,6 +70,13 @@ export function useCursorMeta(): CursorMeta {
   return React.useSyncExternalStore(subscribe, getSnapshot);
 }
 
+export function useBridgeMeta(): BridgeMeta {
+  const store = useStore();
+  const subscribe = React.useCallback((cb: () => void) => store.subscribeKey('bridge', cb), [store]);
+  const getSnapshot = React.useCallback(() => store.getBridgeMeta(), [store]);
+  return React.useSyncExternalStore(subscribe, getSnapshot);
+}
+
 export function useTopic(topicId: string | undefined): TopicEntity | undefined {
   const store = useStore();
   const subscribe = React.useCallback(
@@ -73,6 +85,19 @@ export function useTopic(topicId: string | undefined): TopicEntity | undefined {
   );
   const getSnapshot = React.useCallback(
     () => (topicId ? store.getEntity('topic', topicId) : undefined),
+    [store, topicId],
+  );
+  return React.useSyncExternalStore(subscribe, getSnapshot);
+}
+
+export function useTopicTone(topicId: string | undefined): ToneKey {
+  const store = useStore();
+  const subscribe = React.useCallback(
+    (cb: () => void) => (topicId ? store.subscribeKey(`topicTone:${topicId}`, cb) : NOOP_UNSUB),
+    [store, topicId],
+  );
+  const getSnapshot = React.useCallback(
+    () => (topicId ? store.getTopicTone(topicId) : 'idle'),
     [store, topicId],
   );
   return React.useSyncExternalStore(subscribe, getSnapshot);
@@ -143,6 +168,32 @@ export function useTurn(turnId: string | undefined): TurnEntity | undefined {
   return React.useSyncExternalStore(subscribe, getSnapshot);
 }
 
+export function useCheckpoint(jobKey: string | undefined): CheckpointEntity | undefined {
+  const store = useStore();
+  const subscribe = React.useCallback(
+    (cb: () => void) => (jobKey ? store.subscribeEntity('checkpoint', jobKey, cb) : NOOP_UNSUB),
+    [store, jobKey],
+  );
+  const getSnapshot = React.useCallback(
+    () => (jobKey ? store.getEntity('checkpoint', jobKey) : undefined),
+    [store, jobKey],
+  );
+  return React.useSyncExternalStore(subscribe, getSnapshot);
+}
+
+export function usePageOp(opId: string | undefined): PageOpEntity | undefined {
+  const store = useStore();
+  const subscribe = React.useCallback(
+    (cb: () => void) => (opId ? store.subscribeEntity('page_op', opId, cb) : NOOP_UNSUB),
+    [store, opId],
+  );
+  const getSnapshot = React.useCallback(
+    () => (opId ? store.getEntity('page_op', opId) : undefined),
+    [store, opId],
+  );
+  return React.useSyncExternalStore(subscribe, getSnapshot);
+}
+
 export function useDeskTopicIds(): readonly string[] {
   const store = useStore();
   const subscribe = React.useCallback(
@@ -203,6 +254,42 @@ export function usePendingQuestionIds(): readonly string[] {
     [store],
   );
   const getSnapshot = React.useCallback(() => store.getPendingQuestionIds(), [store]);
+  return React.useSyncExternalStore(subscribe, getSnapshot);
+}
+
+export function useTopicQuestionIds(topicId: string | undefined): readonly string[] {
+  const store = useStore();
+  const subscribe = React.useCallback(
+    (cb: () => void) => (topicId ? store.subscribeKey(`index:topicQuestions:${topicId}`, cb) : NOOP_UNSUB),
+    [store, topicId],
+  );
+  const getSnapshot = React.useCallback(
+    () => (topicId ? store.getTopicQuestionIds(topicId) : EMPTY_IDS),
+    [store, topicId],
+  );
+  return React.useSyncExternalStore(subscribe, getSnapshot);
+}
+
+export function useTopicPageOpIds(topicId: string | undefined): readonly string[] {
+  const store = useStore();
+  const subscribe = React.useCallback(
+    (cb: () => void) => (topicId ? store.subscribeKey(`index:topicPageOps:${topicId}`, cb) : NOOP_UNSUB),
+    [store, topicId],
+  );
+  const getSnapshot = React.useCallback(
+    () => (topicId ? store.getTopicPageOpIds(topicId) : EMPTY_IDS),
+    [store, topicId],
+  );
+  return React.useSyncExternalStore(subscribe, getSnapshot);
+}
+
+export function useAllPageOpIds(): readonly string[] {
+  const store = useStore();
+  const subscribe = React.useCallback(
+    (cb: () => void) => store.subscribeKey('index:pageOps', cb),
+    [store],
+  );
+  const getSnapshot = React.useCallback(() => store.getAllPageOpIds(), [store]);
   return React.useSyncExternalStore(subscribe, getSnapshot);
 }
 

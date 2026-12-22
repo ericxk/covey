@@ -1,22 +1,20 @@
 /**
- * ⌘K / Ctrl+K 统一全库检索面板：
- * 即时检索本地 EntityStore 话题/专项/快捷导航，支持按层筛选、键盘上下选择，
- * 避开中文输入法选词组字期间（isComposing）的误提交，并可按需接入 hubClient.search()。
+ * ⌘K / Ctrl+K 任务快速检索面板（第一步范围）：
+ * 仅检索当前本地 EntityStore 任务、T 号直达、远端任务命中与“回到任务列表”快捷动作，
+ * 避开中文输入法组字期间（isComposing）的误提交。
  */
 import * as React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bot, Compass, Folder, Globe, Search, Settings, Terminal } from 'lucide-react';
+import { List, Search } from 'lucide-react';
 import type { SearchResultItem } from '@v2/shared';
 import type { HubClient } from '@v2/net';
-import { useAllTopicIds, useProjectIds, useShellUi, useStore } from '@v2/store';
-import { cn, Dialog, DialogContent, Segmented, TopicTag } from '@v2/ui';
-import { buildProjectPath, buildTopicNumberPath, buildTopicPath } from '../routeTable';
-
-type FilterKind = 'all' | 'topics' | 'projects' | 'actions';
+import { useAllTopicIds, useShellUi, useStore } from '@v2/store';
+import { cn, Dialog, DialogContent, TopicTag } from '@v2/ui';
+import { buildTopicNumberPath, buildTopicPath } from '../routeTable';
 
 interface PaletteItem {
   key: string;
-  kind: 'topic' | 'project' | 'action';
+  kind: 'topic' | 'action';
   title: string;
   subtitle?: string;
   topicNumber?: number | null;
@@ -24,44 +22,18 @@ interface PaletteItem {
   tab?: {
     id: string;
     title: string;
-    kind: 'cockpit' | 'butler' | 'topic' | 'project' | 'browser' | 'settings' | 'other';
+    kind: 'cockpit' | 'topic';
   };
 }
 
-const QUICK_ACTIONS: readonly PaletteItem[] = [
-  {
-    key: 'act:cockpit',
-    kind: 'action',
-    title: '回到驾驶舱',
-    subtitle: '查看待处理问题卡与在手话题',
-    path: '/',
-    tab: { id: 'cockpit', title: '驾驶舱', kind: 'cockpit' },
-  },
-  {
-    key: 'act:butler',
-    kind: 'action',
-    title: '打开管家',
-    subtitle: '大厅总入口与同时在做的事',
-    path: '/butler',
-    tab: { id: 'butler', title: '管家', kind: 'butler' },
-  },
-  {
-    key: 'act:browser',
-    kind: 'action',
-    title: '打开网页签',
-    subtitle: '常驻浏览器直连视图',
-    path: '/browser',
-    tab: { id: 'browser', title: '网页签', kind: 'browser' },
-  },
-  {
-    key: 'act:settings',
-    kind: 'action',
-    title: '打开设置',
-    subtitle: '通行密钥、设备与推送设置',
-    path: '/settings',
-    tab: { id: 'settings', title: '设置', kind: 'settings' },
-  },
-];
+const HOME_ACTION: PaletteItem = {
+  key: 'act:tasks',
+  kind: 'action',
+  title: '回到任务列表',
+  subtitle: '查看全部任务与待处理问题卡',
+  path: '/',
+  tab: { id: 'cockpit', title: '任务列表', kind: 'cockpit' },
+};
 
 export interface CommandPaletteProps {
   hubClient?: HubClient;
@@ -72,10 +44,8 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
   const navigate = useNavigate();
   const ui = useShellUi();
   const allTopicIds = useAllTopicIds();
-  const projectIds = useProjectIds();
 
   const [query, setQuery] = React.useState('');
-  const [filter, setFilter] = React.useState<FilterKind>('all');
   const [selectedIndex, setSelectedIndex] = React.useState(0);
   const [remoteItems, setRemoteItems] = React.useState<readonly SearchResultItem[]>([]);
   const composingRef = React.useRef(false);
@@ -117,7 +87,7 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
     const out: PaletteItem[] = [];
     const seen = new Set<string>();
 
-    if (numberMatch && (filter === 'all' || filter === 'topics')) {
+    if (numberMatch) {
       const num = Number(numberMatch[1]);
       if (num >= 1) {
         const localId = store.getTopicIdByNumber(num);
@@ -126,7 +96,7 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
           key: `num:${num}`,
           kind: 'topic',
           title: localId ? store.getEntity('topic', localId)?.title || `T${num}` : `按号直达 T${num}`,
-          subtitle: localId ? '本地已加载话题' : '按 T 号从服务端解析打开',
+          subtitle: localId ? '本地已加载任务' : '按 T 号从服务端解析打开',
           topicNumber: num,
           path,
           tab: {
@@ -139,52 +109,32 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
       }
     }
 
-    if (filter === 'all' || filter === 'topics') {
-      for (const tid of allTopicIds) {
-        const t = store.getEntity('topic', tid);
-        if (!t) continue;
-        const hit =
-          !q ||
-          t.title.toLowerCase().includes(q) ||
-          (t.number !== null && `t${t.number}`.includes(q));
-        if (!hit) continue;
-        const key = `topic:${t.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({
-          key,
-          kind: 'topic',
-          title: t.title || '未命名话题',
-          subtitle: t.summary,
-          topicNumber: t.number,
-          path: buildTopicPath(t.id),
-          tab: { id: key, title: t.title || '话题', kind: 'topic' },
-        });
-        if (out.length >= 24) break;
-      }
-    }
-
-    if (filter === 'all' || filter === 'projects') {
-      for (const pid of projectIds) {
-        const p = store.getEntity('project', pid);
-        if (!p) continue;
-        if (q && !p.title.toLowerCase().includes(q)) continue;
-        const key = `project:${p.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({
-          key,
-          kind: 'project',
-          title: p.title,
-          subtitle: p.mode === 'group' ? '手动分组' : '专项负责人',
-          path: buildProjectPath(p.id),
-          tab: { id: key, title: p.title, kind: 'project' },
-        });
-      }
+    for (const tid of allTopicIds) {
+      const t = store.getEntity('topic', tid);
+      if (!t) continue;
+      const hit =
+        !q ||
+        t.title.toLowerCase().includes(q) ||
+        (t.number !== null && `t${t.number}`.includes(q)) ||
+        (t.summary ? t.summary.toLowerCase().includes(q) : false);
+      if (!hit) continue;
+      const key = `topic:${t.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        key,
+        kind: 'topic',
+        title: t.title || '未命名话题',
+        subtitle: t.summary,
+        topicNumber: t.number,
+        path: buildTopicPath(t.id),
+        tab: { id: key, title: t.title || '任务详情', kind: 'topic' },
+      });
+      if (out.length >= 24) break;
     }
 
     for (const r of remoteItems) {
-      if (r.kind === 'topic' && (filter === 'all' || filter === 'topics')) {
+      if (r.kind === 'topic') {
         const key = `topic:${r.id}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -197,19 +147,7 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
           path: buildTopicPath(r.id),
           tab: { id: key, title: r.title, kind: 'topic' },
         });
-      } else if (r.kind === 'project' && (filter === 'all' || filter === 'projects')) {
-        const key = `project:${r.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({
-          key,
-          kind: 'project',
-          title: r.title,
-          subtitle: r.snippet,
-          path: buildProjectPath(r.id),
-          tab: { id: key, title: r.title, kind: 'project' },
-        });
-      } else if ((r.kind === 'turn' || r.kind === 'question') && (filter === 'all' || filter === 'topics')) {
+      } else if (r.kind === 'turn' || r.kind === 'question') {
         const key = `${r.kind}:${r.id}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -229,20 +167,16 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
       }
     }
 
-    if (filter === 'all' || filter === 'actions') {
-      for (const act of QUICK_ACTIONS) {
-        if (
-          !q ||
-          act.title.toLowerCase().includes(q) ||
-          (act.subtitle && act.subtitle.toLowerCase().includes(q))
-        ) {
-          out.push(act);
-        }
-      }
+    if (
+      !q ||
+      HOME_ACTION.title.toLowerCase().includes(q) ||
+      (HOME_ACTION.subtitle && HOME_ACTION.subtitle.toLowerCase().includes(q))
+    ) {
+      out.push(HOME_ACTION);
     }
 
     return out;
-  }, [allTopicIds, filter, projectIds, query, remoteItems, store]);
+  }, [allTopicIds, query, remoteItems, store]);
 
   const activeIndex = items.length === 0 ? -1 : Math.min(selectedIndex, items.length - 1);
 
@@ -272,7 +206,7 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
       onOpenChange={(open) => store.setCommandPaletteOpen(open)}
     >
       <DialogContent
-        title="搜索话题、专项或命令"
+        title="搜索任务或输入 T 号"
         position="top"
         size="lg"
         zLayer="command"
@@ -311,7 +245,7 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
                 selectItem(items[activeIndex]);
               }
             }}
-            placeholder="输入 T 号、话题关键词或快捷动作…"
+            placeholder="输入 T 号或任务关键词…"
             className="w-full min-w-0 border-0 bg-transparent text-[15px] text-ink outline-none placeholder:text-placeholder pointer-coarse:text-[16px]"
           />
           <span className="hidden rounded-[4px] bg-inset px-1.5 py-0.5 font-mono text-[11px] text-ink-3 md:inline">
@@ -319,30 +253,10 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
           </span>
         </div>
 
-        <div className="flex items-center justify-between border-b border-line bg-page px-4 py-2">
-          <Segmented<FilterKind>
-            label="搜索范围"
-            size="sm"
-            value={filter}
-            onValueChange={(next) => {
-              setFilter(next);
-              setSelectedIndex(0);
-              requestAnimationFrame(() => inputRef.current?.focus());
-            }}
-            items={[
-              { value: 'all', label: '全部' },
-              { value: 'topics', label: '话题' },
-              { value: 'projects', label: '专项' },
-              { value: 'actions', label: '快捷' },
-            ]}
-          />
-          <span className="text-[12px] text-ink-3 tabular-nums">{items.length} 项</span>
-        </div>
-
         <div className="max-h-[380px] overflow-y-auto p-2">
           {items.length === 0 ? (
             <div className="px-3 py-8 text-center text-[13px] text-ink-3">
-              没有找到匹配结果，可以输入完整 T 号（如 T12）直接按号定位。
+              没有找到匹配任务，可以输入完整 T 号（如 T12）按号定位。
             </div>
           ) : (
             items.map((item, idx) => (
@@ -361,18 +275,8 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
               >
                 {item.kind === 'topic' ? (
                   <TopicTag number={item.topicNumber} />
-                ) : item.kind === 'project' ? (
-                  <Folder className="size-4 shrink-0 text-brand-ink" />
-                ) : item.path === '/' ? (
-                  <Compass className="size-4 shrink-0 text-ink-3" />
-                ) : item.path === '/butler' ? (
-                  <Bot className="size-4 shrink-0 text-ink-3" />
-                ) : item.path === '/browser' ? (
-                  <Globe className="size-4 shrink-0 text-ink-3" />
-                ) : item.path === '/settings' ? (
-                  <Settings className="size-4 shrink-0 text-ink-3" />
                 ) : (
-                  <Terminal className="size-4 shrink-0 text-ink-3" />
+                  <List className="size-4 shrink-0 text-ink-3" />
                 )}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14px] font-medium text-ink">

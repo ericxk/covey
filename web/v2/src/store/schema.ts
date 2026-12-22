@@ -3,7 +3,10 @@
  */
 import type {
   AccountEntity,
+  BridgeStatus,
+  CheckpointEntity,
   MemoryEntity,
+  PageOpEntity,
   PluginEntity,
   ProjectEntity,
   QuestionEntity,
@@ -22,6 +25,8 @@ export interface EntityRecordMap {
   project: ProjectEntity;
   turn: TurnEntity;
   question: QuestionEntity;
+  checkpoint: CheckpointEntity;
+  page_op: PageOpEntity;
   timer: TimerEntity;
   account: AccountEntity;
   memory: MemoryEntity;
@@ -29,6 +34,11 @@ export interface EntityRecordMap {
 }
 
 export type AnyEntity = EntityRecordMap[WsEntityType];
+
+export interface BridgeMeta {
+  bridge: BridgeStatus | null;
+  receivedAt: number;
+}
 
 export interface ConnMeta {
   connState: WsConnState;
@@ -40,10 +50,12 @@ export interface ConnMeta {
 }
 
 export interface CursorMeta {
+  botId: string;
   generation: string;
   seq: number;
   headSeq: number;
   minSeq: number;
+  bootstrapEpoch: number;
 }
 
 export interface StoreMeta extends ConnMeta, CursorMeta {}
@@ -94,8 +106,11 @@ export interface StoreIndices {
   projectIds: readonly string[];
   projectTopicIds: ReadonlyMap<string, readonly string[]>;
   topicTurnIds: ReadonlyMap<string, readonly string[]>;
-  pendingQuestionIds: readonly string[];
   activeRunIds: readonly string[];
+  pendingQuestionIds: readonly string[];
+  topicQuestionIds: ReadonlyMap<string, readonly string[]>;
+  topicPageOpIds: ReadonlyMap<string, readonly string[]>;
+  allPageOpIds: readonly string[];
 }
 
 export const MAX_WORK_TABS = 12;
@@ -105,6 +120,13 @@ export const EMPTY_RIGHT_RAIL: RightRailState = Object.freeze({
   targetId: '',
   splitMode: false,
 });
+
+export function createInitialBridgeMeta(): BridgeMeta {
+  return {
+    bridge: null,
+    receivedAt: 0,
+  };
+}
 
 export function createInitialConnMeta(): ConnMeta {
   return {
@@ -118,10 +140,12 @@ export function createInitialConnMeta(): ConnMeta {
 
 export function createInitialCursorMeta(): CursorMeta {
   return {
+    botId: '',
     generation: '',
     seq: 0,
     headSeq: 0,
     minSeq: 0,
+    bootstrapEpoch: 0,
   };
 }
 
@@ -141,7 +165,7 @@ export function createInitialShellUi(theme: ThemeMode = 'light'): ShellUiState {
       {
         id: 'cockpit',
         path: '/',
-        title: '驾驶舱',
+        title: '任务列表',
         kind: 'cockpit',
         preview: false,
       },

@@ -539,3 +539,75 @@ test('fail 保留 patch 支持 markOpRetrying/retryOptimisticOp，重复 opId �
   store.failOp(pinOp.opId, { code: 'bad_request', message: '失败回滚' });
   assert.deepEqual(store.getPinnedTopicIds(), []);
 });
+
+test('第一步 REST 客户端扩展：getTurn / getTopicTurns(含 checkpoints/questions) / getTurnSteps(after_seq+limit) / op_id 格式校验', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), method: init?.method || 'GET', headers: new Headers(init?.headers) });
+    if (String(url).includes('/api/v1/turns/jk_1/steps')) {
+      return new Response(
+        JSON.stringify({
+          items: [{ job_key: 'jk_1', step_seq: 4, kind: 'tool', status: 'done', payload: {} }],
+          has_more: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (String(url).includes('/api/v1/turns/jk_1')) {
+      return new Response(
+        JSON.stringify({
+          id: '101',
+          job_key: 'jk_1',
+          topic_id: 't_1',
+          track: 0,
+          status: 'done',
+          started_at: 100,
+          rev: 1,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (String(url).includes('/api/v1/topics/t_1/turns')) {
+      return new Response(
+        JSON.stringify({
+          items: [],
+          checkpoints: [{ id: 't_1', topic_id: 't_1', phase: '测试', updated_at: 100, rev: 1 }],
+          questions: [],
+          has_more: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({ op_id: 'op-ok-1', ok: true, generation: 'g1', seq: 1 }),
+      { status: 202, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const client = createHubClient();
+  const turn = await client.getTurn('jk_1');
+  assert.equal(turn.job_key, 'jk_1');
+
+  const bundle = await client.getTopicTurns('t_1', { limit: 50 });
+  assert.equal(bundle.checkpoints?.length, 1);
+
+  const steps = await client.getTurnSteps('jk_1', 3, undefined, 200);
+  assert.equal(steps.items.length, 1);
+  assert.match(requests[2].url, /after_seq=3/);
+  assert.match(requests[2].url, /limit=200/);
+
+  // op_id 仅允许 [A-Za-z0-9_.:-]{8,64}
+  await assert.rejects(
+    () => client.sendOp({ kind: 'say', target: { topic_id: 't_1' }, payload: { text: 'hi' } }, 'bad id!'),
+    (err) => err instanceof HubRequestError && err.code === 'bad_request',
+  );
+  const okRes = await client.sendOp(
+    { kind: 'say', target: { topic_id: 't_1' }, payload: { text: 'hi' } },
+    'op_valid_1234',
+  );
+  assert.equal(okRes.ok, true);
+});

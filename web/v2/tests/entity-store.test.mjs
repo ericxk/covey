@@ -621,3 +621,261 @@ test('同代 applyBootstrap 清空 tombstones、无原始 topic_desk 行支持�
   store.clearOps();
   assert.equal(emptyClearHits, 0);
 });
+
+test('第一步协议扩展：checkpoint/page_op、waiting_workspace、pendingQuestionIds 含 submitting/uncertain 排 held、同代 bootstrap 清 turnSteps 与 topicTone 派生', () => {
+  const store = new EntityStore('light');
+  const now = 1_700_000_000;
+  store.applyBootstrap({
+    bot_id: 'bot_alpha',
+    generation: 'gen-step1',
+    head_seq: 10,
+    min_seq: 1,
+    bridge: { online: true, at: now, reconcile_degraded: false },
+    desk_topics: [
+      makeTopic(1),
+      makeTopic(2),
+      makeTopic(3),
+      makeTopic(4),
+      makeTopic(5),
+    ],
+    active_runs: [
+      {
+        id: '1001',
+        job_key: 'jk_wait_ws',
+        topic_id: 't_1',
+        track: 0,
+        status: 'waiting_workspace',
+        started_at: now - 20,
+        rev: 1,
+      },
+      {
+        id: '1002',
+        job_key: 'jk_queued',
+        topic_id: 't_2',
+        track: 0,
+        status: 'queued',
+        started_at: 0,
+        rev: 1,
+      },
+      {
+        id: '1003',
+        job_key: 'jk_done',
+        topic_id: 't_3',
+        track: 0,
+        status: 'done',
+        started_at: now - 100,
+        finished_at: now - 50,
+        rev: 1,
+      },
+      {
+        id: '1004',
+        job_key: 'jk_supp',
+        topic_id: 't_3',
+        track: 0,
+        status: 'failed',
+        merged_into_job_id: 1003,
+        started_at: now - 80,
+        rev: 1,
+      },
+      {
+        id: '1005',
+        job_key: 'jk_withdrawn',
+        topic_id: 't_3',
+        track: 0,
+        status: 'cancelled',
+        never_started: true,
+        started_at: now - 10,
+        rev: 1,
+      },
+      {
+        id: '1006',
+        job_key: 'jk_unknown',
+        topic_id: 't_5',
+        track: 0,
+        status: 'retrying_upstream',
+        started_at: now - 5,
+        rev: 1,
+      },
+    ],
+    pending_questions: [
+      {
+        id: 'q_open',
+        token: 'tok_open',
+        topic_id: 't_4',
+        project_id: null,
+        title: '开放问题',
+        status: 'open',
+        created_at: now - 30,
+        rev: 1,
+      },
+      {
+        id: 'q_submitting',
+        token: 'tok_sub',
+        topic_id: 't_2',
+        project_id: null,
+        title: '提交中问题',
+        status: 'submitting',
+        created_at: now - 25,
+        rev: 1,
+      },
+      {
+        id: 'q_uncertain',
+        token: 'tok_unc',
+        topic_id: 't_1',
+        project_id: null,
+        title: '不确定问题',
+        status: 'uncertain',
+        created_at: now - 20,
+        rev: 1,
+      },
+      {
+        id: 'q_held',
+        token: 'tok_held',
+        topic_id: 't_3',
+        project_id: null,
+        title: '120秒缓冲专项卡',
+        status: 'held',
+        created_at: now - 10,
+        rev: 1,
+      },
+    ],
+    checkpoints: [
+      {
+        id: 't_1',
+        topic_id: 't_1',
+        phase: '正在核对构建产物',
+        steps: [{ text: '跑单测', status: 'done' }, { text: '查构建', status: 'doing' }],
+        updated_at: now - 5,
+        rev: 1,
+      },
+    ],
+    page_ops: [
+      {
+        id: 'op_init_1',
+        op_id: 'op_init_1',
+        topic_id: 't_1',
+        kind: 'say',
+        state: 'accepted',
+        created_at: now - 3,
+        updated_at: now - 3,
+        rev: 1,
+      },
+    ],
+  });
+  store.flush();
+
+  // 1) waiting_workspace 与 queued 均须入 activeRunIds
+  assert.deepEqual([...store.getActiveRunIds()].sort(), ['1001', '1002']);
+
+  // 2) pendingQuestionIds 包含 open/submitting/uncertain，排除 held
+  assert.deepEqual(
+    [...store.getPendingQuestionIds()].sort(),
+    ['q_open', 'q_submitting', 'q_uncertain'],
+  );
+  assert.deepEqual(store.getTopicQuestionIds('t_3'), [], 'held 状态卡不得展示');
+
+  // 3) checkpoint 与 page_op 实体读写及索引
+  assert.equal(store.getEntity('checkpoint', 't_1')?.phase, '正在核对构建产物');
+  assert.deepEqual(store.getTopicPageOpIds('t_1'), ['op_init_1']);
+  assert.equal(store.getCursorMeta().botId, 'bot_alpha');
+
+  // 4) topicTone 派生严格对齐附录 A4（open/uncertain -> waiting；submitting 不阻塞排队态；跳过 merged_into_job_id 与 never_started；未知态不误归 done）
+  assert.equal(store.getTopicTone('t_4'), 'waiting');
+  assert.equal(store.getTopicTone('t_2'), 'queued', 'submitting 已在提交中，队列任务呈现 queued 且卡片保留于 pendingQuestionIds');
+  assert.equal(store.getTopicTone('t_1'), 'waiting', 'uncertain 问题优先于 running');
+  assert.equal(store.getTopicTone('t_3'), 'done', '跳过 merged_into_job_id 与 never_started 后取 1003 done');
+  assert.notEqual(store.getTopicTone('t_5'), 'done', '未知 turn.status 绝不得静默映射为 done');
+
+  // 5) setTurnSteps 写入与增量合并，且同代 applyBootstrap 也必须清空 turnSteps 并通知订阅者
+  let stepHits = 0;
+  store.subscribeKey('turnSteps:jk_wait_ws', () => {
+    stepHits += 1;
+  });
+  store.setTurnSteps(
+    'jk_wait_ws',
+    [
+      { job_key: 'jk_wait_ws', step_seq: 2, kind: 'tool', status: 'done', payload: { name: '第二步' } },
+      { job_key: 'jk_wait_ws', step_seq: 1, kind: 'tool', status: 'done', payload: { name: '第一步' } },
+    ],
+    'replace',
+  );
+  store.flush();
+  assert.deepEqual(
+    store.getTurnSteps('jk_wait_ws').map((s) => s.step_seq),
+    [1, 2],
+  );
+  assert.equal(stepHits, 1);
+
+  const epochBefore = store.getCursorMeta().bootstrapEpoch;
+  store.applyBootstrap({
+    bot_id: 'bot_alpha',
+    generation: 'gen-step1',
+    head_seq: 15,
+    min_seq: 1,
+    desk_topics: [makeTopic(1)],
+  });
+  store.flush();
+  assert.equal(store.getTurnSteps('jk_wait_ws').length, 0, '同代重取 bootstrap 也必须清 turnSteps 缓存');
+  assert.ok(stepHits >= 2, '同代清 turnSteps 必须通知订阅者重新拉取');
+  assert.equal(store.getCursorMeta().bootstrapEpoch, epochBefore + 1);
+
+  // 6) applyBridge 更新主进程状态并通知 bridge 监听者
+  let bridgeHits = 0;
+  store.subscribeKey('bridge', () => {
+    bridgeHits += 1;
+  });
+  store.applyBridge({
+    t: 'bridge',
+    online: false,
+    at: now - 120,
+    reconcile_degraded: true,
+  });
+  store.flush();
+  assert.equal(bridgeHits, 1);
+  assert.equal(store.getBridgeMeta().bridge?.online, false);
+  assert.equal(store.getBridgeMeta().bridge?.reconcile_degraded, true);
+
+  // 7) hydrateTopicBundle 合并 REST 返回但不篡改 WS seq
+  const seqBefore = store.getSeq();
+  store.hydrateTopicBundle({
+    turns: [
+      {
+        id: '2001',
+        job_key: 'jk_rest_1',
+        topic_id: 't_1',
+        track: 0,
+        status: 'done',
+        started_at: now - 10,
+        finished_at: now - 1,
+        text: 'REST 补齐轮次',
+        rev: 2,
+      },
+    ],
+    checkpoints: [
+      {
+        id: 't_1',
+        topic_id: 't_1',
+        phase: 'REST 补齐阶段',
+        updated_at: now,
+        rev: 2,
+      },
+    ],
+    questions: [
+      {
+        id: 'q_rest_1',
+        token: 'tok_rest_1',
+        topic_id: 't_1',
+        project_id: null,
+        title: 'REST 补齐问题',
+        status: 'open',
+        created_at: now,
+        rev: 2,
+      },
+    ],
+  });
+  store.flush();
+  assert.equal(store.getSeq(), seqBefore, 'hydrateTopicBundle 绝不得篡改 WS seq');
+  assert.equal(store.getEntity('turn', '2001')?.text, 'REST 补齐轮次');
+  assert.equal(store.getEntity('checkpoint', 't_1')?.phase, 'REST 补齐阶段');
+  assert.equal(store.getEntity('question', 'q_rest_1')?.title, 'REST 补齐问题');
+});

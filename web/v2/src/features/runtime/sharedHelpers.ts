@@ -1,10 +1,8 @@
 /**
  * 业务视图共享 React Hooks 与单入口 re-export：
- * 纯函数位于 sharedLogic.ts（供 Node 单测直连），此处补充 IME 组字守卫与统一托管切换 Hook。
+ * 纯函数位于 sharedLogic.ts（供 Node 单测直连），此处补充 IME 组字守卫。
  */
 import * as React from 'react';
-import { toast } from 'sonner';
-import { useWorkspace } from './WorkspaceContext';
 
 export {
   TOPIC_STATUS_DOT,
@@ -32,7 +30,7 @@ export interface ImeInputGuard {
   guardFormEnter: (e: React.KeyboardEvent) => boolean;
 }
 
-/** 统一 IME 防误提交守卫（覆盖表单单行输入、聊天发送框与行内编辑器）。 */
+/** 统一 IME 防误提交守卫（覆盖表单单行输入、聊天发送框与问题卡输入）。 */
 export function useImeGuard(): ImeInputGuard {
   const composingRef = React.useRef(false);
 
@@ -60,49 +58,4 @@ export function useImeGuard(): ImeInputGuard {
     () => ({ composingRef, onCompositionStart, onCompositionEnd, isComposing, guardFormEnter }),
     [guardFormEnter, isComposing, onCompositionEnd, onCompositionStart],
   );
-}
-
-/** 统一话题托管权切换（带并发禁用锁、错误提示与可撤销 toast，全站共用同一文案口径）。 */
-export function useTopicCustodyToggle(): {
-  busyTopicId: string | null;
-  toggleCustody: (
-    topicId: string,
-    currentCustody: 'owner' | 'lead',
-    targetCustody?: 'owner' | 'lead',
-  ) => Promise<void>;
-} {
-  const { engine } = useWorkspace();
-  const [busyTopicId, setBusyTopicId] = React.useState<string | null>(null);
-
-  const toggleCustody = React.useCallback(
-    async (
-      topicId: string,
-      currentCustody: 'owner' | 'lead',
-      targetCustody?: 'owner' | 'lead',
-    ): Promise<void> => {
-      if (busyTopicId === topicId) return;
-      const next: 'owner' | 'lead' = targetCustody ?? (currentCustody === 'lead' ? 'owner' : 'lead');
-      setBusyTopicId(topicId);
-      try {
-        await engine.setTopicCustody(topicId, next);
-        toast.success(next === 'owner' ? '已切到我在手，负责人暂不干涉' : '已交回负责人后台托管', {
-          action: {
-            label: '撤销',
-            onClick: () => {
-              void engine.setTopicCustody(topicId, currentCustody).catch((undoErr) => {
-                toast.error(undoErr instanceof Error ? undoErr.message : '撤销托管切换失败');
-              });
-            },
-          },
-        });
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : '切换托管状态失败');
-      } finally {
-        setBusyTopicId((cur) => (cur === topicId ? null : cur));
-      }
-    },
-    [busyTopicId, engine],
-  );
-
-  return { busyTopicId, toggleCustody };
 }

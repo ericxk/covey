@@ -37,7 +37,7 @@ export function TopicChip({
   inferred = false,
   badge,
   compact = false,
-  clickMode = 'rail',
+  clickMode = 'navigate',
   hubClient,
   className,
   onAfterClick,

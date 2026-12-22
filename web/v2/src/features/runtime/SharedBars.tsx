@@ -1,87 +1,21 @@
 /**
- * 三角色共享顶底栏组件：
- * - FailoverBar：备用模型接管横幅 + 一键切回原模型；
- * - FailedOpsRetryBar：写操作失败后支持按原 opId 幂等重试（接入 useInflightOps + retryOptimisticOp）；
- * - ModelConfigBar：统一底部配置栏（在线无上报时不伪造假参数）；
- * - SessionChip：上下文水位胶囊，点击打开统一运行监视抽屉；
- * - NewTopicDialog：全站统一“+ 新话题”创建弹窗（独立弹窗 Context，带 IME 防误提交守卫）。
+ * 公共状态条组件：
+ * - FailedOpsRetryBar：HTTP 503 / 断网等未收下操作，复用原 op_id 幂等重试；
+ * - PageOpsBar：展示服务端收件进度（已收下 → 在办 → 已办完 / 未办成 / 已超时 / 结果不确定），
+ *   对 failed / expired 明确生成新 op_id 重发；
+ * - BridgeStatusBanner：主进程离线超 30 秒、超 10 分钟或对账降级提示。
  */
 import * as React from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Activity, AlertTriangle, Plus, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { useInflightOps, useProjectIds, useStore } from '@v2/store';
-import {
-  Badge,
-  Button,
-  cn,
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  Input,
-} from '@v2/ui';
-import { buildTopicPath } from '../../routeTable';
-import { truncateByCodePoints } from '../branch/branchLogic';
-import { useImeGuard } from './sharedHelpers';
+import type { PageOpEntity } from '@v2/shared';
+import { useBridgeMeta, useInflightOps, useStore, useTopicPageOpIds } from '@v2/store';
+import { Badge, Button, cn } from '@v2/ui';
+import { describePageOp, evaluateBridgeHealth } from './onlineDetail';
 import { useEntitiesByIds } from './storeHooks';
-import {
-  useNewTopicDialogActions,
-  useNewTopicDialogState,
-  useWorkspace,
-  useWorkspaceScope,
-} from './WorkspaceContext';
+import { useWorkspace } from './WorkspaceContext';
 
-const SCOPE_LABELS: Record<string, string> = {
-  global: '全局主配置',
-  follow_global: '跟随全局',
-  project_override: '本专项单设',
-  topic_override: '本话题单设',
-};
-
-export function FailoverBar({ scopeKey }: { scopeKey: string }): React.ReactElement | null {
-  useWorkspaceScope(`health:${scopeKey}`);
-  const { engine } = useWorkspace();
-  const health = engine.getSessionHealth(scopeKey);
-  const [busy, setBusy] = React.useState(false);
-
-  if (!health?.failover?.active) return null;
-  const fo = health.failover;
-
-  const handleRevert = async (): Promise<void> => {
-    setBusy(true);
-    try {
-      await engine.revertFailover(scopeKey);
-      toast.success(`已切回原模型 ${fo.fromModel}`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '切回原模型失败');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div
-      role="status"
-      data-failover-bar={scopeKey}
-      className="flex flex-wrap items-center justify-between gap-2.5 rounded-ctl border border-warn-line bg-warn-tint px-3.5 py-2.5 text-[13px] text-warn-ink"
-    >
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-        <AlertTriangle className="size-4 shrink-0" />
-        <span className="font-semibold">已切到备用模型</span>
-        <Badge tone="warn">{fo.scope}</Badge>
-        <span className="text-[12px] text-ink-2">
-          {fo.fromModel} → {fo.toModel}（{fo.reason}）
-        </span>
-      </div>
-      <Button variant="secondary" size="sm" disabled={busy} onClick={() => void handleRevert()}>
-        <RotateCcw className="size-3.5" />
-        <span>切回原模型</span>
-      </Button>
-    </div>
-  );
-}
-
-/** 失败写操作重试条：复用原 client_op_id 经引擎发起幂等重试（保留业务副作用、重试中不卸载不跳项）。 */
+/** 未收到 HTTP 202（如 503 或断网）的失败写操作重试条：严格复用原 op_id 幂等重试。 */
 export function FailedOpsRetryBar(): React.ReactElement | null {
   const store = useStore();
   const { engine } = useWorkspace();
@@ -108,7 +42,7 @@ export function FailedOpsRetryBar(): React.ReactElement | null {
     setRetryingId(targetOpId);
     try {
       await engine.retryFailedOp(targetOpId);
-      toast.success('已按原操作号重试成功');
+      toast.success('已按原编号重试并收下');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '重试仍未成功');
     } finally {
@@ -133,12 +67,12 @@ export function FailedOpsRetryBar(): React.ReactElement | null {
     >
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <AlertTriangle className="size-3.5 shrink-0" />
-        <span className="truncate">
+        <span className="min-w-0 break-words">
           {isRetrying
-            ? '正在按原操作号重试发送…'
+            ? '正在按原编号重试发送…'
             : failedCount > 1
-              ? `有 ${failedCount} 项操作未送达：${activeOp.error?.message || '请检查连接后重试'}`
-              : `操作未送达（已回滚）：${activeOp.error?.message || '请检查连接后重试'}`}
+              ? `有 ${failedCount} 项操作未送达直连服务：${activeOp.error?.message || '请检查连接后按原编号重试'}`
+              : `操作未送达直连服务：${activeOp.error?.message || '请检查连接后按原编号重试'}`}
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
@@ -146,6 +80,7 @@ export function FailedOpsRetryBar(): React.ReactElement | null {
           variant="secondary"
           size="sm"
           disabled={isRetrying}
+          data-retry-same-op={activeOp.opId}
           onClick={() => void handleRetry()}
         >
           <RotateCcw className={cn('size-3', isRetrying && 'v2-spin')} />
@@ -160,294 +95,207 @@ export function FailedOpsRetryBar(): React.ReactElement | null {
   );
 }
 
-export function ModelConfigBar({
-  scopeKey,
-  className,
+/** 话题级 page_op 收件进度条：已收下 → 在办 → 结果；failed / expired 换新 op_id 重发。 */
+export function PageOpsBar({
+  topicId,
+  feishuUrl,
+  oldPageUrl,
 }: {
-  scopeKey: string;
-  className?: string;
+  topicId: string;
+  feishuUrl?: string | null;
+  oldPageUrl?: string | null;
 }): React.ReactElement | null {
-  useWorkspaceScope(`health:${scopeKey}`);
   const { engine } = useWorkspace();
-  const health = engine.getSessionHealth(scopeKey);
-  const [busy, setBusy] = React.useState(false);
+  const { bridge } = useBridgeMeta();
+  const opIds = useTopicPageOpIds(topicId);
+  const ops = useEntitiesByIds('page_op', opIds);
+  const [dismissedIds, setDismissedIds] = React.useState<ReadonlySet<string>>(() => new Set());
+  const [retryingOpId, setRetryingOpId] = React.useState<string | null>(null);
 
-  if (!health) {
-    return (
-      <div
-        data-model-config-bar={scopeKey}
-        className={cn(
-          'flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-line bg-page px-3 py-2 text-[12px] text-ink-3',
-          className,
-        )}
-      >
-        <span className="inline-flex items-center gap-1.5">
-          <SlidersHorizontal className="size-3.5 shrink-0" />
-          <span>沿用全局模型配置（发送后显示实时用量）</span>
-        </span>
-      </div>
-    );
-  }
+  const bridgeOffline = evaluateBridgeHealth(bridge).level !== 'ok';
 
-  const isOverridden =
-    health.configScope === 'project_override' || health.configScope === 'topic_override';
-  // 对齐后端 web_switch.py:388-391：仅专项负责人支持 switch { follow: true }，普通话题不展示该按钮
-  const canRestoreFollow =
-    health.configScope === 'project_override' && scopeKey.startsWith('project:');
+  const visibleOps = React.useMemo(() => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    return ops.filter((op) => {
+      if (dismissedIds.has(op.id)) return false;
+      if (op.state === 'done') {
+        const refAt = op.finished_at ?? op.updated_at ?? op.created_at;
+        // 已办完的条目仅短时展示（60 秒内或携带提示语），避免长期堆积
+        return Boolean(op.message?.trim()) || nowSec - refAt <= 60;
+      }
+      return true;
+    });
+  }, [dismissedIds, ops]);
 
-  const handleRestore = async (): Promise<void> => {
-    setBusy(true);
+  if (visibleOps.length === 0) return null;
+
+  const handleRetryNewOpId = async (op: PageOpEntity): Promise<void> => {
+    if (retryingOpId) return;
+    setRetryingOpId(op.id);
     try {
-      await engine.restoreFollowGlobalConfig(scopeKey);
-      toast.success('已恢复跟随全局主配置');
+      await engine.retryServerPageOp(op);
+      setDismissedIds((prev) => {
+        const next = new Set(prev);
+        next.add(op.id);
+        return next;
+      });
+      toast.success('已用新编号重新提交');
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '恢复跟随失败');
+      toast.error(err instanceof Error ? err.message : '重新提交失败');
     } finally {
-      setBusy(false);
+      setRetryingOpId((cur) => (cur === op.id ? null : cur));
     }
   };
 
-  return (
-    <div
-      data-model-config-bar={scopeKey}
-      className={cn(
-        'flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-line bg-page px-3 py-2 text-[12px] text-ink-2',
-        className,
-      )}
-    >
-      {/* 严格分块排版，绝不拼接子项前导点“· ”以防折行后行首悬空 */}
-      <div className="v2-meta-row min-w-0 flex-1">
-        <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-          <SlidersHorizontal className="size-3.5 shrink-0 text-ink-3" />
-          <span>{health.harness}</span>
-        </span>
-        <span className="rounded-[4px] bg-inset px-1.5 py-0.5 text-ink-2">{health.provider}</span>
-        <span className="font-medium text-ink">{health.model}</span>
-        <span className="rounded-[4px] bg-inset px-1.5 py-0.5 font-mono text-[11px] text-ink-3">
-          {health.thinking}
-        </span>
-        {health.compactThreshold ? (
-          <span className="rounded-[4px] bg-inset px-1.5 py-0.5 text-ink-3">
-            {health.compactThreshold}
-          </span>
-        ) : null}
-        <Badge tone={isOverridden ? 'brand' : 'neutral'}>
-          {SCOPE_LABELS[health.configScope] ?? '跟随全局'}
-        </Badge>
-        {health.runMode ? <Badge tone="neutral">{health.runMode}</Badge> : null}
-      </div>
+  const handleDismiss = (id: string): void => {
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  };
 
-      {canRestoreFollow ? (
-        <Button variant="quiet" size="sm" disabled={busy} onClick={() => void handleRestore()}>
-          恢复跟随
-        </Button>
-      ) : null}
+  return (
+    <div data-page-ops-bar={topicId} className="flex flex-col gap-1.5">
+      {visibleOps.map((op) => {
+        const view = describePageOp(op, bridgeOffline);
+        const busy = retryingOpId === op.id;
+        return (
+          <div
+            key={op.id}
+            data-page-op-id={op.id}
+            data-page-op-state={op.state}
+            role={op.state === 'failed' || op.state === 'expired' ? 'alert' : 'status'}
+            className={cn(
+              'flex flex-wrap items-center justify-between gap-2 rounded-ctl border px-3 py-2 text-[12px]',
+              op.state === 'failed'
+                ? 'border-err-line bg-err-tint text-err-ink'
+                : op.state === 'expired' || op.state === 'uncertain'
+                  ? 'border-warn-line bg-warn-tint text-warn-ink'
+                  : op.state === 'done'
+                    ? 'border-ok-line bg-ok-tint text-ok-ink'
+                    : 'border-brand-line bg-brand-tint/60 text-brand-ink',
+            )}
+          >
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              {view.isActive ? (
+                <Loader2 className="v2-spin size-3.5 shrink-0" />
+              ) : op.state === 'done' ? (
+                <CheckCircle2 className="size-3.5 shrink-0" />
+              ) : (
+                <AlertTriangle className="size-3.5 shrink-0" />
+              )}
+              <Badge tone={view.tone}>{view.stateLabel}</Badge>
+              <span className="font-medium text-ink">{view.actionLabel}</span>
+              {view.detail ? <span className="min-w-0 break-words text-ink-2">{view.detail}</span> : null}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {view.canRetryNewOpId ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy}
+                  data-retry-new-op={op.id}
+                  onClick={() => void handleRetryNewOpId(op)}
+                >
+                  <RotateCcw className={cn('size-3', busy && 'v2-spin')} />
+                  <span>{busy ? '重发中…' : '重新发送'}</span>
+                </Button>
+              ) : null}
+              {op.state === 'uncertain' && feishuUrl ? (
+                <a
+                  href={feishuUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="v2-focus inline-flex h-7 items-center gap-1 rounded-ctl border border-line-strong bg-surface px-2.5 text-[12px] font-medium text-ink no-underline hover:bg-hover pointer-coarse:min-h-(--v2-hit)"
+                >
+                  <span>去飞书确认</span>
+                  <ExternalLink className="size-3" />
+                </a>
+              ) : null}
+              {op.state === 'uncertain' && !feishuUrl && oldPageUrl ? (
+                <a
+                  href={oldPageUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="v2-focus inline-flex h-7 items-center gap-1 rounded-ctl border border-line-strong bg-surface px-2.5 text-[12px] font-medium text-ink no-underline hover:bg-hover pointer-coarse:min-h-(--v2-hit)"
+                >
+                  <span>去旧页面确认</span>
+                  <ExternalLink className="size-3" />
+                </a>
+              ) : null}
+              {!view.isActive ? (
+                <Button variant="quiet" size="sm" onClick={() => handleDismiss(op.id)}>
+                  <X className="size-3.5" />
+                  <span className="sr-only">收起操作回执</span>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
 
-export function SessionChip({
-  scopeKey,
-  targetId,
+/** 全局主进程状态横幅：离线 >30s、离线 >10m 数据可能过期、或对账降级时自动提示。 */
+export function BridgeStatusBanner({
+  oldPageUrl,
+  onManualResync,
 }: {
-  scopeKey: string;
-  targetId: string;
-}): React.ReactElement {
-  useWorkspaceScope(`health:${scopeKey}`);
-  const store = useStore();
-  const { engine } = useWorkspace();
-  const health = engine.getSessionHealth(scopeKey);
-  const tone = !health
-    ? 'neutral'
-    : health.contextPct >= 80
-      ? 'err'
-      : health.contextPct >= 65
-        ? 'warn'
-        : 'brand';
-
-  return (
-    <button
-      type="button"
-      onClick={() =>
-        store.openRightRail('runtime', targetId, {
-          title: '运行监视',
-          meta: { scopeKey },
-        })
-      }
-      className="v2-focus inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
-      title={
-        health
-          ? `上下文已用 ${health.usedTokensLabel} / ${health.maxTokensLabel}，点此打开运行监视`
-          : '打开运行监视'
-      }
-    >
-      <Activity
-        className={cn(
-          'size-3.5 shrink-0',
-          tone === 'err'
-            ? 'text-err-ink'
-            : tone === 'warn'
-              ? 'text-warn-ink'
-              : tone === 'brand'
-                ? 'text-brand-ink'
-                : 'text-ink-3',
-        )}
-      />
-      <span className="font-mono tabular-nums text-ink">
-        {health ? `${health.contextPct}%` : '运行监视'}
-      </span>
-    </button>
-  );
-}
-
-export function NewTopicButton({
-  projectId = null,
-  variant = 'brand',
-  size = 'sm',
-}: {
-  projectId?: string | null;
-  variant?: 'brand' | 'secondary' | 'quiet';
-  size?: 'sm' | 'md';
-}): React.ReactElement {
-  const { openNewTopicDialog } = useNewTopicDialogActions();
-  return (
-    <Button
-      variant={variant}
-      size={size}
-      data-new-topic-btn="true"
-      onClick={() => openNewTopicDialog(projectId)}
-    >
-      <Plus className="size-3.5" />
-      <span>新话题</span>
-    </Button>
-  );
-}
-
-export function NewTopicDialog(): React.ReactElement {
-  const store = useStore();
-  const navigate = useNavigate();
-  const projectIds = useProjectIds();
-  const { engine } = useWorkspace();
-  const { open: newTopicOpen, projectId: newTopicProjectId } = useNewTopicDialogState();
-  const { closeNewTopicDialog } = useNewTopicDialogActions();
-  const projects = useEntitiesByIds('project', projectIds, newTopicOpen);
-  const ime = useImeGuard();
-
-  const [title, setTitle] = React.useState('');
-  const [prompt, setPrompt] = React.useState('');
-  const [projectId, setProjectId] = React.useState<string>('');
-  const [busy, setBusy] = React.useState(false);
+  oldPageUrl?: string | null;
+  onManualResync?: () => void;
+}): React.ReactElement | null {
+  const { bridge } = useBridgeMeta();
+  const [nowSec, setNowSec] = React.useState(() => Math.floor(Date.now() / 1000));
 
   React.useEffect(() => {
-    if (newTopicOpen) {
-      setTitle('');
-      setPrompt('');
-      setProjectId(newTopicProjectId ?? '');
-    }
-  }, [newTopicOpen, newTopicProjectId]);
+    if (!bridge) return undefined;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const timer = setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [bridge]);
 
-  const handleCreate = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault();
-    if ((!title.trim() && !prompt.trim()) || busy) return;
-    setBusy(true);
-    try {
-      const topicId = await engine.launchTopic({
-        title: title.trim() || truncateByCodePoints(prompt.trim(), 28).text,
-        prompt: prompt.trim(),
-        projectId: projectId || null,
-      });
-      const topic = store.getEntity('topic', topicId);
-      const path = buildTopicPath(topicId);
-      store.openWorkTab({
-        id: `topic:${topicId}`,
-        path,
-        title: topic?.title || title.trim() || '新话题',
-        kind: 'topic',
-        preview: false,
-        topicNumber: topic?.number ?? null,
-      });
-      closeNewTopicDialog();
-      toast.success('已开启新话题');
-      navigate(path);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '开启新话题失败');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const health = evaluateBridgeHealth(bridge, nowSec);
+  if (health.level === 'ok' || !health.message) return null;
 
   return (
-    <Dialog open={newTopicOpen} onOpenChange={(open) => !open && !busy && closeNewTopicDialog()}>
-      <DialogContent title="+ 新话题" size="md">
-        <form onSubmit={(e) => void handleCreate(e)} className="flex flex-col gap-3.5">
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="v2-new-topic-title" className="text-[12px] font-medium text-ink-2">
-              话题标题
-            </label>
-            <Input
-              id="v2-new-topic-title"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              onCompositionStart={ime.onCompositionStart}
-              onCompositionEnd={ime.onCompositionEnd}
-              onKeyDown={(e) => {
-                ime.guardFormEnter(e);
-              }}
-              placeholder="一句话写清要办的事"
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="v2-new-topic-project" className="text-[12px] font-medium text-ink-2">
-              归属专项或分组（可选）
-            </label>
-            <select
-              id="v2-new-topic-project"
-              value={projectId}
-              onChange={(e) => setProjectId(e.target.value)}
-              className="v2-focus h-(--v2-ctl-md) w-full rounded-ctl border border-line bg-field px-3 text-[14px] text-ink outline-none pointer-coarse:h-(--v2-hit) pointer-coarse:text-[16px]"
-            >
-              <option value="">独立话题（不归入专项）</option>
-              {projects
-                .filter((proj) => proj.status !== 'archived')
-                .map((proj) => (
-                  <option key={proj.id} value={proj.id}>
-                    {proj.title}（{proj.mode === 'group' ? '手动分组' : '专项'}）
-                  </option>
-                ))}
-            </select>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="v2-new-topic-prompt" className="text-[12px] font-medium text-ink-2">
-              第一句说明（可选，留空时将直接用标题发出首轮对话）
-            </label>
-            <textarea
-              id="v2-new-topic-prompt"
-              rows={3}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onCompositionStart={ime.onCompositionStart}
-              onCompositionEnd={ime.onCompositionEnd}
-              placeholder="说明目标、背景或要核查的文件…"
-              className="v2-focus w-full resize-y rounded-ctl border border-line bg-field p-3 text-[14px] text-ink outline-none placeholder:text-placeholder pointer-coarse:text-[16px]"
-            />
-          </div>
-
-          <DialogFooter>
-            <Button type="button" variant="secondary" disabled={busy} onClick={closeNewTopicDialog}>
-              取消
-            </Button>
-            <Button
-              type="submit"
-              variant="brand"
-              disabled={busy || (!title.trim() && !prompt.trim())}
-            >
-              开启话题
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <div
+      role={health.level === 'stale' ? 'alert' : 'status'}
+      data-bridge-banner={health.level}
+      className={cn(
+        'flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[12px]',
+        health.level === 'stale'
+          ? 'border-err-line bg-err-tint text-err-ink'
+          : 'border-warn-line bg-warn-tint text-warn-ink',
+      )}
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <AlertTriangle className="size-3.5 shrink-0" />
+        <span className="min-w-0 break-words">{health.message}</span>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        {oldPageUrl && health.level === 'stale' ? (
+          <a
+            href={oldPageUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="v2-focus inline-flex h-7 items-center gap-1 rounded-ctl border border-line-strong bg-surface px-2.5 text-[12px] font-medium text-ink no-underline hover:bg-hover"
+          >
+            <span>打开旧页面</span>
+            <ExternalLink className="size-3" />
+          </a>
+        ) : null}
+        {onManualResync ? (
+          <Button variant="secondary" size="sm" onClick={onManualResync}>
+            <RefreshCw className="size-3" />
+            <span>刷新状态</span>
+          </Button>
+        ) : null}
+      </div>
+    </div>
   );
 }

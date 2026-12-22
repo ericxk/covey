@@ -3,6 +3,7 @@ export {
   getLiveStageMeta,
   formatDurationSeconds,
   formatRelativeTime,
+  formatClockTime,
   computeLiveSilence,
   groupStepsIntoChapters,
   splitRecentChapters,
@@ -14,55 +15,33 @@ export type {
   ProcessChapter,
 } from './liveStages';
 
+export {
+  BRIDGE_OFFLINE_THRESHOLD_SEC,
+  BRIDGE_STALE_THRESHOLD_SEC,
+  TURN_STEPS_RETENTION_SEC,
+  describePageOp,
+  describePageOpAction,
+  describeTurnStatus,
+  evaluateBridgeHealth,
+  extractNumericJobIdFromTurn,
+  isTurnStepsLikelyPurged,
+} from './onlineDetail';
 export type {
-  ReplyQuoteInfo,
-  TurnRunMetrics,
-  ConversationTurnDetail,
-  QuestionOptionItem,
-  QuestionDecisionPack,
-  QuestionInlineContext,
-  QuestionDetail,
-  BriefActionStatus,
-  ProjectBriefAction,
-  ProjectDeliverableCard,
-  ProjectDispatchItem,
-  ProjectDetail,
-  ButlerTrackInfo,
-  ButlerQueuedBubble,
-  PendingBranchNote,
-  BranchSessionDetail,
-  SessionFailoverInfo,
-  SessionHealthInfo,
-  WatcherItem,
-  TopicCheckpointStep,
-  TopicExtraDetail,
-} from './types';
+  BadgeTone,
+  BridgeHealthEvaluation,
+  PageOpView,
+  TurnDisplayCategory,
+  TurnDisplayStatus,
+} from './onlineDetail';
 
-export {
-  createDemoBootstrapPayload,
-  createEmptySeedBundle,
-  createInitialMockSeeds,
-} from './mockSeeds';
-export {
-  MockWorkspaceEngine,
-  MAX_ACTIVE_PROJECTS,
-  BUTLER_TRACK_RESUMABLE_SEC,
-  mapGroupColorToAvatarName,
-} from './mockWorkspace';
-export type {
-  LaunchPreselectConfig,
-  MockWorkspaceOptions,
-  RecoverAction,
-} from './mockWorkspace';
+export { WorkspaceEngine, MockWorkspaceEngine } from './mockWorkspace';
+export type { WorkspaceEngineOptions, WorkspaceHubClient } from './mockWorkspace';
 
 export {
   FeatureWorkspaceProvider,
   useWorkspace,
-  useNewTopicDialogActions,
-  useNewTopicDialogState,
   useWorkspaceScope,
   useIsStopping,
-  useWorkspaceVersion,
 } from './WorkspaceContext';
 
 export { useSharedSecondClock } from './clock';
@@ -75,7 +54,6 @@ export {
   parsePositiveJobId,
   isImeKeyEvent,
   useImeGuard,
-  useTopicCustodyToggle,
 } from './sharedHelpers';
 export {
   useEntitiesByIds,
@@ -87,15 +65,4 @@ export {
 export { ProcessCard } from './ProcessCard';
 export type { ProcessCardProps } from './ProcessCard';
 
-export {
-  FailoverBar,
-  FailedOpsRetryBar,
-  ModelConfigBar,
-  SessionChip,
-  NewTopicButton,
-  NewTopicDialog,
-} from './SharedBars';
-
-export { SessionRuntimeDrawer } from './SessionRuntimeDrawer';
-export { TopicContextDrawer } from './TopicContextDrawer';
-export { RightRailFeaturePortal } from './RightRailFeaturePortal';
+export { FailedOpsRetryBar, PageOpsBar, BridgeStatusBanner } from './SharedBars';

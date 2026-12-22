@@ -1,5 +1,5 @@
 /**
- * Covey v2 REST/Store 业务实体与认证/推送 DTO 定义。
+ * Covey v2 REST/Store 业务实体与认证/推送 DTO 定义（对齐 Covey 2.0 附录 A 冻结契约）。
  */
 
 import type { ToneKey } from './look';
@@ -24,6 +24,21 @@ export interface TurnLiveState {
   label?: string;
 }
 
+export interface BridgeStatus {
+  online: boolean;
+  at: number | null;
+  version?: string | null;
+  copy_ok_at?: number | null;
+  reconcile_ok_at?: number | null;
+  reconcile_ms?: number | null;
+  reconcile_degraded?: boolean;
+}
+
+export interface TopicLinks {
+  feishu?: string | null;
+  old_page?: string | null;
+}
+
 export interface TopicEntity {
   id: string;
   number: number | null;
@@ -34,11 +49,13 @@ export interface TopicEntity {
   pinned_at: number | null;
   unread: boolean;
   dismissed: boolean;
+  retired?: boolean;
   updated_at: number;
   rev: number;
   summary?: string;
   failure_reason?: string;
   last_job_key?: string | null;
+  links?: TopicLinks | null;
 }
 
 export interface TopicDeskEntity {
@@ -66,16 +83,64 @@ export interface ProjectEntity {
   rev: number;
 }
 
-export interface TurnEntity {
+export interface CheckpointPlanStep {
+  title: string;
+  status: 'todo' | 'doing' | 'done';
+}
+
+export interface CheckpointEntity {
   id: string;
   job_key: string;
   topic_id: string;
+  phase: string;
+  next_step?: string | null;
+  requires_user?: boolean;
+  plan?: readonly CheckpointPlanStep[];
+  updated_at: number;
+  rev: number;
+}
+
+export type PageOpState = 'accepted' | 'running' | 'done' | 'failed' | 'expired' | 'uncertain';
+
+export interface PageOpEntity {
+  id: string;
+  op_id: string;
+  n: number;
+  kind: string;
+  topic_id: string;
+  payload: Record<string, unknown>;
+  state: PageOpState;
+  message?: string | null;
+  created_at: number;
+  updated_at: number;
+  finished_at?: number | null;
+  rev: number;
+}
+
+export interface TurnEntity {
+  id: string;
+  job_key: string;
+  job_id?: number | string | null;
+  topic_id: string;
   track: number;
   status: string;
+  execution_status?: string;
+  merged_into_job_id?: number | string | null;
+  never_started?: boolean;
+  retry_of?: number | string | null;
+  op_id?: string | null;
+  model?: string | null;
   live_state?: TurnLiveState | null;
   tool_step_count?: number;
+  created_at?: number;
   started_at: number;
   finished_at?: number | null;
+  updated_at?: number;
+  user_text?: string;
+  text?: string;
+  status_message?: string | null;
+  failure_reason?: string | null;
+  checkpoint?: CheckpointEntity | null;
   rev: number;
 }
 
@@ -85,6 +150,54 @@ export interface TurnStepEntity {
   kind: 'tool' | 'thought' | 'stage' | 'note';
   status: 'running' | 'done' | 'failed';
   payload: Record<string, unknown>;
+  ts?: number;
+}
+
+export type QuestionStatus =
+  | 'open'
+  | 'held'
+  | 'submitting'
+  | 'uncertain'
+  | 'answered'
+  | 'cancelled'
+  | 'expired';
+
+export interface QuestionOptionDto {
+  id?: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+  cost_if_not?: string;
+}
+
+export interface QuestionDecisionPackDto {
+  background?: string;
+  evidence?: string;
+  cost?: string;
+  plan_title?: string;
+  plan_url?: string;
+}
+
+export interface QuestionSubItemDto {
+  id?: string;
+  header?: string;
+  question: string;
+  context?: string;
+  multiple?: boolean;
+  must_owner?: boolean;
+  kind?: string;
+  options?: readonly QuestionOptionDto[];
+  decision_pack?: QuestionDecisionPackDto;
+}
+
+export interface QuestionAutoControl {
+  state: string;
+  state_label?: string;
+  can_stop?: boolean;
+  can_override?: boolean;
+  stopped_at?: number;
+  overridden_at?: number;
+  override_token?: string;
 }
 
 export interface QuestionEntity {
@@ -92,10 +205,29 @@ export interface QuestionEntity {
   token: string;
   topic_id: string;
   project_id: string | null;
+  origin?: string;
+  triage_state?: string;
+  job_key?: string | null;
+  job_id?: number | string | null;
   title: string;
   summary?: string;
-  status: 'open' | 'answered' | 'expired' | 'cancelled';
-  source_topics?: number[];
+  status: QuestionStatus;
+  source_topics?: readonly number[];
+  questions?: readonly QuestionSubItemDto[];
+  delegatable?: boolean;
+  aside_offered?: boolean;
+  restorable?: boolean;
+  auto_advance_at?: number | null;
+  auto_advance_mode?: string | null;
+  auto_advance_level?: string | null;
+  auto_advance_label?: string | null;
+  auto_advance_hint?: string | null;
+  auto_advance_holdable?: boolean;
+  auto_control?: QuestionAutoControl | null;
+  answer_text?: string | null;
+  answered_at?: number | null;
+  closed_by?: string | null;
+  continuation_job_id?: number | string | null;
   created_at: number;
   rev: number;
 }
@@ -133,6 +265,13 @@ export interface PluginEntity {
   status: string;
   panels?: Array<{ id: string; title: string }>;
   rev: number;
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  device_id: string;
+  label: string;
+  expires_at: number;
 }
 
 export interface AuthCapabilities {
@@ -176,14 +315,17 @@ export interface SidebarPrefs {
 }
 
 export interface BootstrapPayload {
+  bot_id?: string;
   generation: string;
   head_seq: number;
   min_seq?: number;
   hub_rev?: string;
+  server_time?: number;
   me?: {
     device_id?: string;
     label?: string;
   };
+  bridge?: BridgeStatus | null;
   auth_caps?: AuthCapabilities;
   sidebar_prefs?: SidebarPrefs;
   desk_topics?: TopicEntity[];
@@ -191,6 +333,8 @@ export interface BootstrapPayload {
   projects_summary?: ProjectEntity[];
   pending_questions?: QuestionEntity[];
   active_runs?: TurnEntity[];
+  checkpoints?: CheckpointEntity[];
+  page_ops?: PageOpEntity[];
   timers?: TimerEntity[];
   accounts?: AccountEntity[];
   memories?: MemoryEntity[];
@@ -200,6 +344,19 @@ export interface BootstrapPayload {
     stopped?: number;
     unread?: number;
   };
+}
+
+export interface TopicTurnsResponse {
+  items: TurnEntity[];
+  checkpoints?: CheckpointEntity[];
+  questions?: QuestionEntity[];
+  has_more?: boolean;
+}
+
+export interface TurnStepsResponse {
+  job_key?: string;
+  items: TurnStepEntity[];
+  has_more?: boolean;
 }
 
 export interface SearchResultItem {

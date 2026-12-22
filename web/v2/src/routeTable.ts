@@ -1,20 +1,16 @@
 /**
- * Covey v2 路由元信息与纯路径匹配/构造表：
- * 集中声明全部前端路由、布局归属与路径参数解析，无 React/DOM 依赖，便于单测直接核验。
+ * Covey v2 第一步路由表与纯路径匹配工具：
+ * 收敛为任务列表（/、/topics）、任务详情（/topics/num/:num、/topics/:id）
+ * 与设备配对登录（/login、/pair）三组路由，无 React/DOM 依赖，便于单测直接核验。
  */
 
-export type RouteStage = 'shell' | 'views' | 'rollout';
+export type RouteStage = 'shell' | 'views';
 
 export type V2RouteId =
-  | 'cockpit'
-  | 'butler'
+  | 'tasks'
   | 'topics'
   | 'topic_by_number'
   | 'topic'
-  | 'project'
-  | 'browser'
-  | 'settings'
-  | 'settings_section'
   | 'login'
   | 'pair';
 
@@ -25,32 +21,23 @@ export interface V2RouteDef {
   stage: RouteStage;
   layout: 'shell' | 'auth';
   requiresAuth: boolean;
-  tabKind?: 'cockpit' | 'butler' | 'topic' | 'project' | 'browser' | 'settings' | 'other';
+  tabKind?: 'cockpit' | 'topic' | 'other';
 }
 
 export const V2_ROUTE_DEFS: readonly V2RouteDef[] = Object.freeze([
   {
-    id: 'cockpit',
+    id: 'tasks',
     path: '/',
-    title: '驾驶舱',
+    title: '任务列表',
     stage: 'views',
     layout: 'shell',
     requiresAuth: true,
     tabKind: 'cockpit',
   },
   {
-    id: 'butler',
-    path: '/butler',
-    title: '管家',
-    stage: 'views',
-    layout: 'shell',
-    requiresAuth: true,
-    tabKind: 'butler',
-  },
-  {
     id: 'topics',
     path: '/topics',
-    title: '全部话题',
+    title: '任务列表',
     stage: 'views',
     layout: 'shell',
     requiresAuth: true,
@@ -59,7 +46,7 @@ export const V2_ROUTE_DEFS: readonly V2RouteDef[] = Object.freeze([
   {
     id: 'topic_by_number',
     path: '/topics/num/:num',
-    title: '按号直达话题',
+    title: '按号直达任务',
     stage: 'views',
     layout: 'shell',
     requiresAuth: true,
@@ -68,52 +55,16 @@ export const V2_ROUTE_DEFS: readonly V2RouteDef[] = Object.freeze([
   {
     id: 'topic',
     path: '/topics/:id',
-    title: '话题',
+    title: '任务详情',
     stage: 'views',
     layout: 'shell',
     requiresAuth: true,
     tabKind: 'topic',
   },
   {
-    id: 'project',
-    path: '/projects/:id',
-    title: '专项',
-    stage: 'views',
-    layout: 'shell',
-    requiresAuth: true,
-    tabKind: 'project',
-  },
-  {
-    id: 'browser',
-    path: '/browser',
-    title: '网页签',
-    stage: 'rollout',
-    layout: 'shell',
-    requiresAuth: true,
-    tabKind: 'browser',
-  },
-  {
-    id: 'settings',
-    path: '/settings',
-    title: '设置',
-    stage: 'rollout',
-    layout: 'shell',
-    requiresAuth: true,
-    tabKind: 'settings',
-  },
-  {
-    id: 'settings_section',
-    path: '/settings/:section',
-    title: '设置',
-    stage: 'rollout',
-    layout: 'shell',
-    requiresAuth: true,
-    tabKind: 'settings',
-  },
-  {
     id: 'login',
     path: '/login',
-    title: '登录',
+    title: '设备配对',
     stage: 'shell',
     layout: 'auth',
     requiresAuth: false,
@@ -135,14 +86,6 @@ export function buildTopicPath(topicId: string): string {
 export function buildTopicNumberPath(num: number): string {
   if (!Number.isFinite(num)) return '/topics';
   return `/topics/num/${Math.max(1, Math.trunc(num))}`;
-}
-
-export function buildProjectPath(projectId: string): string {
-  return `/projects/${encodeURIComponent(projectId)}`;
-}
-
-export function buildSettingsPath(section?: string): string {
-  return section ? `/settings/${encodeURIComponent(section)}` : '/settings';
 }
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/u;

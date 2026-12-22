@@ -1,294 +1,403 @@
 /**
- * 普通话题主视图（TopicPage，/topics/:id）：
- * - 缺失本地实体时按需只读调用 hubClient.getTopic() 载入冷话题（不推高 EntityStore seq），支持失败重试；
- * - 向 canBranchFromTopic 传入真实 branchState 守住已舍弃（discarded）写锁，并接入 sanitizeBranchUrlParams；
- * - 统一托管切换、真实 recover 重试、页内改名、长标题防溢出 break-words 与手机 >= 44px 热区。
+ * Covey 2.0 任务详情页（TopicPage，/topics/:id）：
+ * - 按需加载话题轮次（同步写入 turns / checkpoints / questions），同代与跨代重取 bootstrap 均自动刷新；
+ * - 一条任务渲染用户 + 回复双气泡；补充消息按 merged_into_job_id 标“已补充进 #N”，撤回排队走 stop { job_id }；
+ * - 完整挂载直接答题问题卡（含 open / submitting / uncertain / 已结单行收敛与草稿复制）；
+ * - 呈现 page_op 收件进度（已收下 → 在办 → 结果），区分 503 原号重试与 failed/expired 新号重试。
  */
 import * as React from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
-  Archive,
-  ArrowRightLeft,
-  Check,
-  ChevronRight,
-  GitBranch,
+  AlertTriangle,
+  ArrowLeft,
+  Clock,
+  ExternalLink,
   Loader2,
-  Pencil,
-  Pin,
+  RefreshCw,
   RotateCcw,
   Send,
-  Sparkles,
-  X,
+  Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { STATE_LOOK, type TopicEntity } from '@v2/shared';
+import { STATE_LOOK, type TopicEntity, type TurnEntity } from '@v2/shared';
 import {
-  usePendingQuestionIds,
-  useProject,
-  useQuestion,
-  useStore,
   useTopic,
+  useTopicQuestionIds,
+  useTopicTone,
 } from '@v2/store';
-import { Badge, Button, cn, Input, Skeleton } from '@v2/ui';
+import { Badge, Button, cn, Skeleton } from '@v2/ui';
 import { TopicText } from '@v2/features/links';
-import { buildProjectPath } from '../../routeTable';
-import {
-  canBranchFromTopic,
-  sanitizeBranchUrlParams,
-  saveBranchDraft,
-  truncateByCodePoints,
-} from '../branch/branchLogic';
 import { QuestionCard } from '../cockpit/QuestionCard';
-import { formatDurationSeconds } from '../runtime/liveStages';
+import { formatClockTime, formatDurationSeconds } from '../runtime/liveStages';
+import { describeTurnStatus, extractNumericJobIdFromTurn } from '../runtime/onlineDetail';
 import { ProcessCard } from '../runtime/ProcessCard';
-import { useImeGuard, useTopicCustodyToggle } from '../runtime/sharedHelpers';
-import { useTopicTurns } from '../runtime/storeHooks';
-import {
-  FailedOpsRetryBar,
-  FailoverBar,
-  ModelConfigBar,
-  SessionChip,
-} from '../runtime/SharedBars';
+import { useImeGuard } from '../runtime/sharedHelpers';
+import { FailedOpsRetryBar, PageOpsBar } from '../runtime/SharedBars';
+import { useEntitiesByIds, useTopicTurns } from '../runtime/storeHooks';
 import { useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
 
-const TopicQuestionItem = React.memo(function TopicQuestionItem({
-  questionId,
-  topicId,
+const TurnConversationBlock = React.memo(function TurnConversationBlock({
+  turn,
+  oldPageUrl,
+  onStop,
+  onWithdraw,
+  onRetry,
+  onLoadSteps,
+  stepsLoaded,
+  retryingJobId,
+  withdrawingJobId,
 }: {
-  questionId: string;
-  topicId: string;
-}): React.ReactElement | null {
-  const q = useQuestion(questionId);
-  if (!q || q.topic_id !== topicId) return null;
-  return <QuestionCard questionId={questionId} />;
-});
+  turn: TurnEntity;
+  oldPageUrl?: string | null;
+  onStop: (jobId: string, jobKey: string, seenStatus: string) => void;
+  onWithdraw: (jobId: string, seenStatus: string) => void;
+  onRetry: (jobId: string, seenStatus: string) => void;
+  onLoadSteps: (jobKey: string) => Promise<number>;
+  stepsLoaded: boolean;
+  retryingJobId: string | null;
+  withdrawingJobId: string | null;
+}): React.ReactElement {
+  const { hubClient } = useWorkspace();
+  const statusInfo = describeTurnStatus(turn);
+  const numericJobId = extractNumericJobIdFromTurn(turn);
+  const userText = typeof turn.user_text === 'string' ? turn.user_text.trim() : '';
+  const replyText = typeof turn.text === 'string' ? turn.text.trim() : '';
+  const timeText = formatClockTime(turn.created_at || turn.started_at || turn.updated_at);
+  const elapsedSec =
+    typeof turn.finished_at === 'number' &&
+    typeof turn.started_at === 'number' &&
+    turn.finished_at > 0 &&
+    turn.started_at > 0 &&
+    turn.finished_at >= turn.started_at
+      ? Math.round(turn.finished_at - turn.started_at)
+      : null;
 
-export function TopicPage(): React.ReactElement {
-  const { id: topicId = '' } = useParams<{ id: string }>();
-  const cacheEpoch = useWorkspaceScope('cache:epoch');
-  useWorkspaceScope(`turns:${topicId}`);
-  useWorkspaceScope(`extra:${topicId}`);
-  useWorkspaceScope(`branch:${topicId}`);
-  useWorkspaceScope(`topic:${topicId}`);
-
-  const location = useLocation();
-  const store = useStore();
-  const navigate = useNavigate();
-  const storeTopic = useTopic(topicId);
-  const { engine, hubClient } = useWorkspace();
-  const { busyTopicId, toggleCustody } = useTopicCustodyToggle();
-  const ime = useImeGuard();
-  const renameIme = useImeGuard();
-
-  const prefetchedFromState =
-    (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
-  const initialRemote =
-    prefetchedFromState && prefetchedFromState.id === topicId
-      ? prefetchedFromState
-      : engine.getCachedTopic(topicId);
-
-  const [remoteTopic, setRemoteTopic] = React.useState<TopicEntity | null>(initialRemote);
-  const [loadingRemote, setLoadingRemote] = React.useState(false);
-  // 绑定 topicId 防冷话题 A 报错或重试后切换冷话题 B 首帧误闪旧状态
-  const [remoteErrorState, setRemoteErrorState] = React.useState<{
-    topicId: string;
-    message: string;
-  } | null>(null);
-  const [remoteRetryState, setRemoteRetryState] = React.useState<{
-    topicId: string;
-    count: number;
-  }>({ topicId, count: 0 });
-  const remoteError = remoteErrorState?.topicId === topicId ? remoteErrorState.message : null;
-  const remoteRetryCount = remoteRetryState.topicId === topicId ? remoteRetryState.count : 0;
-  const liveTopicTurns = useTopicTurns(topicId);
-  void liveTopicTurns;
-
-  React.useEffect(() => {
-    const stateTopic =
-      (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
-    if (stateTopic && stateTopic.id === topicId) {
-      setRemoteTopic(stateTopic);
-      setRemoteErrorState((cur) => (cur?.topicId === topicId ? null : cur));
-      return;
-    }
-    const cached = engine.getCachedTopic(topicId);
-    setRemoteTopic(cached);
-    setRemoteErrorState((cur) => (cur?.topicId === topicId ? null : cur));
-  }, [cacheEpoch, engine, location.state, topicId]);
-
-  // 本地 EntityStore 未命中时按需只读拉取冷话题（不把 remoteTopic 入依赖防冷切冷中止重发，不污染 seq）
-  React.useEffect(() => {
-    void cacheEpoch;
-    if (storeTopic || !topicId) {
-      setLoadingRemote(false);
-      setRemoteErrorState((cur) => (cur?.topicId === topicId ? null : cur));
-      return undefined;
-    }
-    const stateTopic =
-      (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
-    if (
-      remoteRetryCount === 0 &&
-      ((stateTopic && stateTopic.id === topicId) || engine.getCachedTopic(topicId))
-    ) {
-      setLoadingRemote(false);
-      return undefined;
-    }
-    if (engine.isDemoOrMock()) return undefined;
-
-    const ctrl = new AbortController();
-    setLoadingRemote(true);
-    setRemoteErrorState((cur) => (cur?.topicId === topicId ? null : cur));
-    engine
-      .loadTopic(topicId, ctrl.signal)
-      .then((found) => {
-        if (ctrl.signal.aborted) return;
-        if (found) {
-          setRemoteTopic(found);
-        } else {
-          setRemoteErrorState({ topicId, message: '找不到该话题的记录' });
-        }
-      })
-      .catch((err) => {
-        if (ctrl.signal.aborted) return;
-        setRemoteErrorState({
-          topicId,
-          message: err instanceof Error ? err.message : '加载话题失败',
-        });
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setLoadingRemote(false);
-      });
-    return () => ctrl.abort();
-  }, [cacheEpoch, engine, location.state, remoteRetryCount, storeTopic, topicId]);
-
-  React.useEffect(() => {
-    void cacheEpoch;
-    if (!topicId) return undefined;
-    const ctrl = new AbortController();
-    void engine.loadTopicTurns(topicId, ctrl.signal);
-    return () => ctrl.abort();
-  }, [cacheEpoch, engine, topicId]);
-
-  const cachedRemote = remoteTopic?.id === topicId ? remoteTopic : engine.getCachedTopic(topicId);
-  // 若稀疏 delta 先抵达且标题/编号尚未补全，保留冷话题已拉到的标题与 T 号防抹空
-  const topic: TopicEntity | null = storeTopic
-    ? cachedRemote
-      ? {
-          ...cachedRemote,
-          ...storeTopic,
-          title: storeTopic.title || cachedRemote.title,
-          number: storeTopic.number ?? cachedRemote.number,
-          summary: storeTopic.summary ?? cachedRemote.summary,
-        }
-      : storeTopic
-    : cachedRemote;
-  const parentProject = useProject(topic?.project_id ?? undefined);
-  const pendingQuestionIds = usePendingQuestionIds();
-
-  // 解析共创跳转参数（严格忽略 URL 中的 excerpt 字段防注入）
-  const branchParams = React.useMemo(
-    () => sanitizeBranchUrlParams(location.search),
-    [location.search],
-  );
-
-  const [inputText, setInputText] = React.useState('');
-  const [sending, setSending] = React.useState(false);
-  const [notesOpen, setNotesOpen] = React.useState(false);
-  const [stepsOpen, setStepsOpen] = React.useState(true);
-  const [retryingJobId, setRetryingJobId] = React.useState<string | null>(null);
-  const [renaming, setRenaming] = React.useState(false);
-  const [renameDraft, setRenameDraft] = React.useState('');
-  const [renameBusy, setRenameBusy] = React.useState(false);
-
-  const awaitingRemoteFetch = Boolean(
-    !topic && topicId && !engine.isDemoOrMock() && !remoteError,
-  );
-
-  if (!topic) {
-    if (loadingRemote || awaitingRemoteFetch) {
-      return (
-        <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 shadow-card">
-          <Skeleton className="h-6 w-48" />
-          <Skeleton className="h-20 w-full" />
-        </div>
-      );
-    }
+  // 1) 补充消息（merged_into_job_id != null）：不画停止态，仅画用户气泡并标“已补充进 #N”
+  if (statusInfo.category === 'supplement') {
     return (
-      <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 shadow-card">
-        <h1 className="m-0 text-[18px] font-semibold text-ink">未找到该话题</h1>
-        <p className="m-0 text-[13px] text-ink-2">
-          {remoteError
-            ? `加载话题「${topicId}」失败：${remoteError}`
-            : `暂时查不到话题「${topicId}」，你可以重试加载或回到驾驶舱按 T 号重新定位。`}
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
+      <article
+        data-turn-card={turn.job_key}
+        data-turn-category="supplement"
+        className="flex flex-col gap-1.5 rounded-card border border-owner-line bg-owner-bg px-4 py-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-ink-2">你</span>
+            <Badge tone="neutral">{statusInfo.label}</Badge>
+          </div>
+          {timeText ? <span className="font-mono text-[11px] tabular-nums">{timeText}</span> : null}
+        </div>
+        {userText ? (
+          <div className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
+            <TopicText text={userText} hubClient={hubClient} />
+          </div>
+        ) : null}
+      </article>
+    );
+  }
+
+  // 2) 已撤回排队（never_started === true）：弱化显示用户气泡与“已撤回”
+  if (statusInfo.category === 'withdrawn') {
+    return (
+      <article
+        data-turn-card={turn.job_key}
+        data-turn-category="withdrawn"
+        className="flex flex-col gap-1.5 rounded-card border border-line bg-page/70 px-4 py-3 text-ink-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-ink-2">你</span>
+            <Badge tone="neutral">{statusInfo.label}</Badge>
+          </div>
+          {timeText ? <span className="font-mono text-[11px] tabular-nums">{timeText}</span> : null}
+        </div>
+        {userText ? (
+          <div className="whitespace-pre-wrap break-words text-[13px] text-ink-2">{userText}</div>
+        ) : null}
+      </article>
+    );
+  }
+
+  // 3) 排队态（queued / waiting_workspace）：用户气泡 + 排队条 + 撤回排队按钮
+  if (statusInfo.category === 'queued') {
+    const busyWithdraw = Boolean(numericJobId && withdrawingJobId === numericJobId);
+    return (
+      <div data-turn-card={turn.job_key} data-turn-category="queued" className="flex flex-col gap-2">
+        {userText ? (
+          <article className="flex flex-col gap-1.5 rounded-card border border-owner-line bg-owner-bg px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-3">
+              <span className="font-medium text-ink-2">你</span>
+              {timeText ? <span className="font-mono text-[11px] tabular-nums">{timeText}</span> : null}
+            </div>
+            <div className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
+              <TopicText text={userText} hubClient={hubClient} />
+            </div>
+          </article>
+        ) : null}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-line bg-surface px-3.5 py-2.5 text-[12px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone="neutral">
+              <Clock className="size-3" />
+              <span>{statusInfo.label}</span>
+            </Badge>
+            <span className="text-ink-2">
+              {turn.status_message || '正在排队等待前序轮次结束'}
+            </span>
+            {numericJobId ? (
+              <span className="font-mono text-[11px] text-ink-3 tabular-nums">#{numericJobId}</span>
+            ) : null}
+          </div>
           <Button
             variant="secondary"
             size="sm"
-            onClick={() =>
-              setRemoteRetryState((cur) => ({
-                topicId,
-                count: cur.topicId === topicId ? cur.count + 1 : 1,
-              }))
-            }
+            disabled={!statusInfo.canWithdraw || !numericJobId || busyWithdraw}
+            data-withdraw-job={numericJobId || ''}
+            title={!numericJobId ? '等待分配任务号，暂不可撤回' : '撤回这条排队消息'}
+            onClick={() => {
+              if (numericJobId) onWithdraw(numericJobId, turn.status);
+            }}
           >
-            <RotateCcw className="size-3.5" />
-            <span>重新加载</span>
-          </Button>
-          <Button variant="quiet" size="sm" onClick={() => navigate('/')}>
-            回到驾驶舱
+            <Trash2 className="size-3.5" />
+            <span>{busyWithdraw ? '撤回中…' : '撤回排队'}</span>
           </Button>
         </div>
       </div>
     );
   }
 
-  const look = STATE_LOOK[topic.tone] ?? STATE_LOOK.idle;
-  const turns = engine.getTopicTurns(topic.id);
-  const extra = engine.getTopicExtra(topic.id);
-  const branch = engine.getBranchForOrigin(topic.id);
+  // 4) 在跑 / 正在停 / 终态 / 等你 / 未知状态：用户气泡 + Covey 回复气泡双气泡呈现
+  const isRunning = statusInfo.category === 'running';
+  const busyRetry = Boolean(numericJobId && retryingJobId === numericJobId);
 
-  // 传入真实 branchState：一旦分支已舍弃（discarded），禁用所有静默共创入口，彻底守住写锁
-  const branchAllowed = canBranchFromTopic({
-    kind: 'topic',
-    readonlyReason: extra.readonlyReason,
-    branchState: branch?.state ?? null,
-    supportsBranch: extra.canBranch,
-  });
+  return (
+    <div
+      data-turn-card={turn.job_key}
+      data-turn-status={turn.status}
+      className="flex flex-col gap-2"
+    >
+      {userText ? (
+        <article className="flex flex-col gap-1.5 rounded-card border border-owner-line bg-owner-bg px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-3">
+            <span className="font-medium text-ink-2">你</span>
+            {timeText ? <span className="font-mono text-[11px] tabular-nums">{timeText}</span> : null}
+          </div>
+          <div className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
+            <TopicText text={userText} hubClient={hubClient} />
+          </div>
+        </article>
+      ) : null}
 
-  const handleOpenBranchSplit = (excerpt?: string): void => {
-    if (!branchAllowed) return;
-    const cleanExcerpt = excerpt ?? topic.summary ?? '';
-    saveBranchDraft({
-      originTopicId: topic.id,
-      originNumber: topic.number,
-      excerpt: cleanExcerpt,
-      createdAt: Math.floor(Date.now() / 1000),
-    });
-    engine.openOrCreateBranch(topic.id, cleanExcerpt);
-    const isWide =
-      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia('(min-width: 1024px)').matches
-        : true;
-    store.openRightRail('branch', topic.id, {
-      title: topic.number ? `T${topic.number} 静默共创` : '静默共创',
-      splitMode: isWide,
-      meta: { originTopicId: topic.id, topicNumber: topic.number },
-    });
+      <article className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-4 shadow-hairline">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-ink-2">Covey</span>
+            {!isRunning ? <Badge tone={statusInfo.tone}>{statusInfo.label}</Badge> : null}
+            {numericJobId ? (
+              <span className="font-mono text-[11px] tabular-nums">#{numericJobId}</span>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {!isRunning && statusInfo.canRetry && numericJobId ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busyRetry}
+                data-retry-job={numericJobId}
+                onClick={() => onRetry(numericJobId, turn.status)}
+              >
+                <RotateCcw className={cn('size-3.5', busyRetry && 'v2-spin')} />
+                <span>{busyRetry ? '重试中…' : '重试'}</span>
+              </Button>
+            ) : null}
+            {timeText ? <span className="font-mono text-[11px] tabular-nums">{timeText}</span> : null}
+          </div>
+        </div>
+
+        {isRunning ? (
+          <ProcessCard
+            turn={turn}
+            onStop={(jid, jkey) => onStop(jid, jkey, turn.status)}
+            onLoadSteps={onLoadSteps}
+            stepsLoaded={stepsLoaded}
+            oldPageUrl={oldPageUrl}
+          />
+        ) : null}
+
+        {turn.failure_reason ? (
+          <div className="flex items-start gap-2 rounded-ctl border border-err-line bg-err-tint px-3 py-2 text-[12px] text-err-ink">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <span className="min-w-0 break-words">{turn.failure_reason}</span>
+          </div>
+        ) : null}
+
+        {!isRunning && turn.status_message ? (
+          <p className="m-0 break-words text-[12px] text-ink-2">{turn.status_message}</p>
+        ) : null}
+
+        {replyText ? (
+          <div className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
+            <TopicText text={replyText} hubClient={hubClient} />
+          </div>
+        ) : statusInfo.isFinishingDelivery ? (
+          <p className="m-0 text-[13px] text-ok-ink">已跑完，正在送出回复正文…</p>
+        ) : null}
+
+        {!isRunning ? (
+          <ProcessCard
+            turn={turn}
+            onLoadSteps={onLoadSteps}
+            stepsLoaded={stepsLoaded}
+            oldPageUrl={oldPageUrl}
+          />
+        ) : null}
+
+        {turn.model || elapsedSec !== null ? (
+          <div className="v2-meta-row border-t border-line pt-2 text-[11px] text-ink-3">
+            {turn.model ? <span>{turn.model}</span> : null}
+            {elapsedSec !== null ? <span>用时 {formatDurationSeconds(elapsedSec)}</span> : null}
+          </div>
+        ) : null}
+      </article>
+    </div>
+  );
+});
+
+export function TopicPage(): React.ReactElement {
+  const { id: topicId = '' } = useParams<{ id: string }>();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { engine } = useWorkspace();
+  const ime = useImeGuard();
+
+  const cacheEpoch = useWorkspaceScope('cache:epoch');
+  useWorkspaceScope(`turns:${topicId}`);
+  useWorkspaceScope(`topic:${topicId}`);
+
+  const storeTopic = useTopic(topicId);
+  const topicTone = useTopicTone(topicId);
+  const turns = useTopicTurns(topicId);
+  const topicQuestionIds = useTopicQuestionIds(topicId);
+  const topicQuestions = useEntitiesByIds('question', topicQuestionIds);
+
+  const prefetchedTopic =
+    (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
+  const topic: TopicEntity | null =
+    storeTopic ?? (prefetchedTopic?.id === topicId ? prefetchedTopic : null);
+
+  const [loadingTopic, setLoadingTopic] = React.useState(false);
+  const [loadingTurns, setLoadingTurns] = React.useState(false);
+  const [loadingMore, setLoadingMore] = React.useState(false);
+  const [topicError, setTopicError] = React.useState<string | null>(null);
+  const [retryLoadCount, setRetryLoadCount] = React.useState(0);
+
+  const [inputText, setInputText] = React.useState('');
+  const [delivery, setDelivery] = React.useState<'steer' | 'queue'>('steer');
+  const [sending, setSending] = React.useState(false);
+  const [retryingJobId, setRetryingJobId] = React.useState<string | null>(null);
+  const [withdrawingJobId, setWithdrawingJobId] = React.useState<string | null>(null);
+
+  // 冷话题按需拉取元信息
+  React.useEffect(() => {
+    void cacheEpoch;
+    if (!topicId || storeTopic) {
+      setLoadingTopic(false);
+      setTopicError(null);
+      return undefined;
+    }
+    const ctrl = new AbortController();
+    setLoadingTopic(true);
+    setTopicError(null);
+    engine
+      .loadTopic(topicId, ctrl.signal)
+      .then((found) => {
+        if (ctrl.signal.aborted) return;
+        if (!found) setTopicError('找不到该话题的记录');
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted) return;
+        setTopicError(err instanceof Error ? err.message : '加载话题失败');
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingTopic(false);
+      });
+    return () => ctrl.abort();
+  }, [cacheEpoch, engine, retryLoadCount, storeTopic, topicId]);
+
+  // 每次打开话题或收到同代/跨代 bootstrap 重同步时，立即重拉轮次、检查点与历史问题卡
+  React.useEffect(() => {
+    void cacheEpoch;
+    if (!topicId) return undefined;
+    const ctrl = new AbortController();
+    setLoadingTurns(true);
+    engine
+      .loadTopicTurns(topicId, { limit: 50, signal: ctrl.signal })
+      .catch(() => {
+        /* 保留已有实体与真实空态 */
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingTurns(false);
+      });
+    return () => ctrl.abort();
+  }, [cacheEpoch, engine, retryLoadCount, topicId]);
+
+  // 打开话题或同代重取后，对正在跑的任务自动用 after_seq=0 重拉步骤（拿到旧步骤 running→done 更新）
+  const activeRunningKeys = React.useMemo(
+    () =>
+      turns
+        .filter((t) => t.status === 'running' || t.status === 'cancel_requested')
+        .map((t) => t.job_key),
+    [turns],
+  );
+  const activeRunningKeySig = activeRunningKeys.join('|');
+
+  React.useEffect(() => {
+    void cacheEpoch;
+    if (!activeRunningKeySig) return undefined;
+    const ctrl = new AbortController();
+    for (const jobKey of activeRunningKeySig.split('|')) {
+      if (!jobKey) continue;
+      void engine.loadTurnSteps(jobKey, { afterSeq: 0, limit: 500, signal: ctrl.signal }).catch(() => {
+        /* ignore transient step fetch errors */
+      });
+    }
+    return () => ctrl.abort();
+  }, [activeRunningKeySig, cacheEpoch, engine]);
+
+  const handleLoadSteps = React.useCallback(
+    (jobKey: string): Promise<number> =>
+      engine.loadTurnSteps(jobKey, { afterSeq: 0, limit: 500 }).catch(() => 0),
+    [engine],
+  );
+
+  const handleLoadOlder = async (): Promise<void> => {
+    if (loadingMore || turns.length === 0) return;
+    const oldest = turns[0];
+    const beforeId = extractNumericJobIdFromTurn(oldest);
+    if (!beforeId) return;
+    setLoadingMore(true);
+    try {
+      await engine.loadTopicTurns(topicId, { beforeJobId: beforeId, limit: 50 });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '加载更早轮次失败');
+    } finally {
+      setLoadingMore(false);
+    }
   };
 
   const handleSend = async (e?: React.FormEvent): Promise<void> => {
     e?.preventDefault();
     const clean = inputText.trim();
-    if (!clean || sending || extra.readonlyReason) return;
+    if (!clean || sending || !topicId) return;
     setSending(true);
-    const wasLead = topic.custody === 'lead';
     try {
-      await engine.sendMessage(topic.id, clean, { switchToOwner: wasLead });
+      const hasRunning = activeRunningKeys.length > 0;
+      await engine.sendMessage(topicId, clean, {
+        ...(hasRunning ? { delivery } : {}),
+        seenStatus: topicTone,
+      });
       setInputText('');
-      if (wasLead) {
-        toast.success('已发送消息，话题自动转为我在手');
-      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '发送失败');
     } finally {
@@ -296,417 +405,305 @@ export function TopicPage(): React.ReactElement {
     }
   };
 
-  const handleStopTurn = async (jobId: string, jobKey: string): Promise<void> => {
-    try {
-      await engine.stopRunByJobId(topic.id, jobId, jobKey);
-      toast.success('已停止当前轮次');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '停止失败');
-    }
-  };
+  const handleStopTurn = React.useCallback(
+    async (jobId: string, jobKey: string, seenStatus: string): Promise<void> => {
+      try {
+        await engine.stopRunByJobId(topicId, jobId, { jobKey, seenStatus });
+        toast.success('停止请求已收下');
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '发送停止失败');
+      }
+    },
+    [engine, topicId],
+  );
 
-  const handleRetryTurn = async (jobId: string): Promise<void> => {
-    if (!jobId || retryingJobId) return;
-    setRetryingJobId(jobId);
-    try {
-      await engine.recoverTurn(topic.id, jobId, 'retry');
-      toast.success('已发起重试');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '重试失败');
-    } finally {
-      setRetryingJobId(null);
-    }
-  };
+  const handleWithdrawTurn = React.useCallback(
+    async (jobId: string, seenStatus: string): Promise<void> => {
+      if (withdrawingJobId) return;
+      setWithdrawingJobId(jobId);
+      try {
+        await engine.withdrawQueuedTurn(topicId, jobId, { seenStatus });
+        toast.success('撤回排队请求已收下');
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '撤回排队失败');
+      } finally {
+        setWithdrawingJobId((cur) => (cur === jobId ? null : cur));
+      }
+    },
+    [engine, topicId, withdrawingJobId],
+  );
 
-  const handleSaveRename = async (): Promise<void> => {
-    const clean = renameDraft.trim();
-    if (!clean || renameBusy) return;
-    setRenameBusy(true);
-    try {
-      await engine.renameTopic(topic.id, clean);
-      setRenaming(false);
-      toast.success('已更新话题标题');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '改名失败');
-    } finally {
-      setRenameBusy(false);
-    }
-  };
+  const handleRetryTurn = React.useCallback(
+    async (jobId: string, seenStatus: string): Promise<void> => {
+      if (retryingJobId) return;
+      setRetryingJobId(jobId);
+      try {
+        await engine.retryTurn(topicId, jobId, { seenStatus });
+        toast.success('重试请求已收下');
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '发起重试失败');
+      } finally {
+        setRetryingJobId((cur) => (cur === jobId ? null : cur));
+      }
+    },
+    [engine, retryingJobId, topicId],
+  );
+
+  if (!topic && loadingTopic) {
+    return (
+      <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 shadow-card">
+        <Skeleton className="h-6 w-48" />
+        <Skeleton className="h-24 w-full" />
+      </div>
+    );
+  }
+
+  if (!topic && turns.length === 0 && topicQuestions.length === 0) {
+    return (
+      <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 shadow-card">
+        <h1 className="m-0 text-[18px] font-semibold text-ink">未找到该话题</h1>
+        <p className="m-0 text-[13px] text-ink-2">
+          {topicError
+            ? `加载话题「${topicId}」失败：${topicError}`
+            : `暂时查不到话题「${topicId}」，可重试加载或返回任务列表。`}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setRetryLoadCount((n) => n + 1)}
+          >
+            <RotateCcw className="size-3.5" />
+            <span>重新加载</span>
+          </Button>
+          <Button variant="quiet" size="sm" onClick={() => navigate('/')}>
+            <ArrowLeft className="size-3.5" />
+            <span>返回任务列表</span>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const look = STATE_LOOK[topicTone] ?? STATE_LOOK.idle;
+  const openQuestions = topicQuestions.filter((q) => q.status === 'open');
+  const activeQuestions = topicQuestions.filter(
+    (q) => q.status === 'open' || q.status === 'submitting' || q.status === 'uncertain',
+  );
+  const settledQuestions = topicQuestions.filter(
+    (q) => q.status === 'answered' || q.status === 'cancelled' || q.status === 'expired',
+  );
+  const hasMore = engine.hasMoreTurns(topicId);
+  const links = topic?.links ?? null;
 
   return (
-    <div data-topic-page={topic.id} className="flex flex-col gap-4 pb-8">
-      {/* 统一页头：首行元信息与操作，次行通栏标题（break-words 防长词溢出） */}
+    <div data-topic-page={topicId} className="flex flex-col gap-4 pb-8">
+      {/* 话题页头 */}
       <header className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-4 shadow-hairline">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            {topic.number ? (
+            <Button variant="quiet" size="sm" onClick={() => navigate('/')}>
+              <ArrowLeft className="size-3.5" />
+              <span>任务列表</span>
+            </Button>
+            {topic?.number ? (
               <span className="inline-flex h-6 items-center rounded-chip border border-line-strong bg-inset px-2 font-mono text-[12px] font-semibold text-brand-ink tabular-nums">
                 T{topic.number}
               </span>
             ) : null}
             <Badge tone={look.tone}>{look.word}</Badge>
-            <Badge tone={topic.custody === 'lead' ? 'neutral' : 'brand'}>
-              {topic.custody === 'lead' ? '负责人托管' : '我在手'}
-            </Badge>
-            {parentProject ? (
-              <button
-                type="button"
-                onClick={() => navigate(buildProjectPath(parentProject.id))}
-                className="v2-focus cursor-pointer rounded-chip border border-line bg-page px-2 py-0.5 text-[12px] text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
-              >
-                {parentProject.title}
-              </button>
-            ) : null}
-            {branchParams.from ? (
-              <Badge tone="neutral">来自来源上下文</Badge>
-            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {branchAllowed ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                data-open-branch-split="true"
-                onClick={() => handleOpenBranchSplit()}
+            {links?.old_page ? (
+              <a
+                href={links.old_page}
+                target="_blank"
+                rel="noreferrer"
+                className="v2-focus inline-flex h-7 items-center gap-1 rounded-ctl border border-line bg-page px-2.5 text-[12px] font-medium text-ink-2 no-underline hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
               >
-                <GitBranch className="size-3.5" />
-                <span>
-                  {branch?.state === 'exploring'
-                    ? '继续共创分屏'
-                    : branch?.state === 'merged'
-                      ? '查看已并回共创'
-                      : '开启静默共创'}
-                </span>
-              </Button>
-            ) : branch?.state === 'discarded' ? (
-              <Badge tone="neutral" data-branch-discarded-badge="true">
-                共创已舍弃
-              </Badge>
+                <span>旧页面</span>
+                <ExternalLink className="size-3" />
+              </a>
             ) : null}
-            <SessionChip scopeKey={topic.id} targetId={topic.id} />
-            <Button
-              variant="quiet"
-              size="sm"
-              title={topic.pinned_at ? '取消置顶' : '置顶话题'}
-              onClick={() =>
-                void engine.togglePin(topic.id, !topic.pinned_at).catch((err) => {
-                  toast.error(err instanceof Error ? err.message : '切换置顶失败');
-                })
-              }
-            >
-              <Pin className={cn('size-3.5', topic.pinned_at && 'text-brand-ink')} />
-            </Button>
-            {parentProject && parentProject.mode === 'project' ? (
-              <Button
-                variant="quiet"
-                size="sm"
-                disabled={busyTopicId === topic.id}
-                onClick={() => void toggleCustody(topic.id, topic.custody)}
+            {links?.feishu ? (
+              <a
+                href={links.feishu}
+                target="_blank"
+                rel="noreferrer"
+                className="v2-focus inline-flex h-7 items-center gap-1 rounded-ctl border border-line bg-page px-2.5 text-[12px] font-medium text-ink-2 no-underline hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
               >
-                <ArrowRightLeft className="size-3.5" />
-                <span>{topic.custody === 'lead' ? '我来接管' : '交回托管'}</span>
-              </Button>
+                <span>飞书</span>
+                <ExternalLink className="size-3" />
+              </a>
             ) : null}
             <Button
               variant="quiet"
               size="sm"
-              onClick={() =>
-                void engine
-                  .setTopicDesk(topic.id, false, 'owner')
-                  .then(() => {
-                    toast.success('已结案收起', {
-                      action: {
-                        label: '撤销',
-                        onClick: () => {
-                          void engine.setTopicDesk(topic.id, true).catch((err) => {
-                            toast.error(err instanceof Error ? err.message : '撤销结案失败');
-                          });
-                        },
-                      },
-                    });
-                  })
-                  .catch((err) => {
-                    toast.error(err instanceof Error ? err.message : '结案失败');
-                  })
-              }
+              disabled={loadingTurns}
+              onClick={() => setRetryLoadCount((n) => n + 1)}
+              title="重新拉取本话题轮次与问题卡"
             >
-              <Archive className="size-3.5" />
-              <span>结案</span>
+              <RefreshCw className={cn('size-3.5', loadingTurns && 'v2-spin')} />
+              <span>刷新</span>
             </Button>
           </div>
         </div>
 
-        {renaming ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              value={renameDraft}
-              onChange={(e) => setRenameDraft(e.target.value)}
-              onCompositionStart={renameIme.onCompositionStart}
-              onCompositionEnd={renameIme.onCompositionEnd}
-              onKeyDown={(e) => {
-                if (renameIme.isComposing(e)) return;
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleSaveRename();
-                } else if (e.key === 'Escape') {
-                  setRenaming(false);
-                }
-              }}
-              aria-label="修改话题标题"
-              className="max-w-[420px] flex-1"
-            />
-            <Button
-              variant="brand"
-              size="sm"
-              disabled={renameBusy || !renameDraft.trim()}
-              onClick={() => void handleSaveRename()}
-            >
-              <Check className="size-3.5" />
-              <span>保存</span>
-            </Button>
-            <Button variant="quiet" size="sm" onClick={() => setRenaming(false)}>
-              <X className="size-3.5" />
-            </Button>
-          </div>
-        ) : (
-          <div className="flex items-start justify-between gap-2">
-            <h1 className="m-0 min-w-0 flex-1 break-words text-[18px] font-semibold leading-snug text-ink">
-              {topic.title || '未命名话题'}
-            </h1>
-            <Button
-              variant="quiet"
-              size="sm"
-              aria-label="修改话题标题"
-              title="修改话题标题"
-              onClick={() => {
-                setRenameDraft(topic.title || '');
-                setRenaming(true);
-              }}
-            >
-              <Pencil className="size-3.5" />
-            </Button>
-          </div>
-        )}
-
-        {/* 检查点步骤计划 */}
-        {extra.steps.length > 0 ? (
-          <div className="border-t border-line pt-2.5">
-            <button
-              type="button"
-              aria-expanded={stepsOpen}
-              onClick={() => setStepsOpen((v) => !v)}
-              className="v2-focus inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[12px] font-medium text-ink-3 hover:text-ink pointer-coarse:min-h-(--v2-hit)"
-            >
-              <ChevronRight
-                className={cn(
-                  'size-3.5 transition-transform duration-(--v2-dur-color)',
-                  stepsOpen && 'rotate-90',
-                )}
-              />
-              <span>
-                步骤计划（{extra.steps.filter((s) => s.status === 'done').length}/{extra.steps.length}）
-              </span>
-            </button>
-            {stepsOpen ? (
-              <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                {extra.steps.map((step, idx) => (
-                  <div
-                    key={step.title}
-                    className="flex items-center gap-2 rounded-chip border border-line bg-page px-2.5 py-1.5 text-[12px]"
-                  >
-                    {step.status === 'done' ? (
-                      <Check className="size-3.5 shrink-0 text-ok-ink" />
-                    ) : step.status === 'doing' ? (
-                      <Loader2 className="v2-spin size-3.5 shrink-0 text-brand-ink" />
-                    ) : (
-                      <span className="inline-flex size-3.5 shrink-0 items-center justify-center font-mono text-[10px] text-ink-3">
-                        {idx + 1}
-                      </span>
-                    )}
-                    <span className={cn('truncate', step.status === 'done' ? 'text-ink-3' : 'text-ink')}>
-                      {step.title}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+        <h1 className="m-0 break-words text-[18px] font-semibold leading-snug text-ink">
+          {topic?.title || (topic?.number ? `T${topic.number}` : topicId)}
+        </h1>
       </header>
 
+      {/* 传输层失败原号重试条 + 服务端 page_op 收件进度条 */}
       <FailedOpsRetryBar />
-      <FailoverBar scopeKey={topic.id} />
+      <PageOpsBar topicId={topicId} feishuUrl={links?.feishu} oldPageUrl={links?.old_page} />
 
-      {pendingQuestionIds.map((qid) => (
-        <TopicQuestionItem key={qid} questionId={qid} topicId={topic.id} />
-      ))}
+      {/* 对话流（按时间先后排列） */}
+      <section aria-label="任务对话" className="flex flex-col gap-3">
+        {hasMore ? (
+          <div className="flex justify-center">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={loadingMore}
+              onClick={() => void handleLoadOlder()}
+            >
+              {loadingMore ? <Loader2 className="v2-spin size-3.5" /> : null}
+              <span>{loadingMore ? '正在加载更早轮次…' : '加载更早轮次'}</span>
+            </Button>
+          </div>
+        ) : null}
 
-      {/* 对话流 */}
-      <section aria-label="话题对话" className="flex flex-col gap-3">
-        {turns.length === 0 ? (
+        {turns.length === 0 && loadingTurns ? (
+          <div className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-4">
+            <Skeleton className="h-5 w-32" />
+            <Skeleton className="h-16 w-full" />
+          </div>
+        ) : turns.length === 0 ? (
           <div className="rounded-card border border-line bg-surface p-5 text-[13px] text-ink-3">
-            还没有对话记录，在下方输入第一句话即可开始。
+            当前还没有同步到本话题的任务记录，可在下方直接发一句话继续。
           </div>
         ) : (
           turns.map((turn) => (
-            <article
+            <TurnConversationBlock
               key={turn.id}
-              className={cn(
-                'flex flex-col gap-2.5 rounded-card border p-4',
-                turn.role === 'owner'
-                  ? 'border-owner-line bg-owner-bg'
-                  : 'border-line bg-surface shadow-hairline',
-              )}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-3">
-                <div className="v2-meta-row">
-                  <span className="font-medium text-ink-2">
-                    {turn.role === 'owner' ? '你' : 'Covey'}
-                  </span>
-                  {turn.replyQuote ? (
-                    <span>
-                      {turn.replyQuote.speaker === 'owner'
-                        ? `回你 ${turn.replyQuote.timeLabel}`
-                        : `同步进展 ${turn.replyQuote.timeLabel}`}
-                      {turn.replyQuote.excerpt ? `「${turn.replyQuote.excerpt}」` : ''}
-                    </span>
-                  ) : null}
-                </div>
-
-                {turn.role === 'agent' && branchAllowed ? (
-                  <button
-                    type="button"
-                    onClick={() => handleOpenBranchSplit(truncateByCodePoints(turn.text, 260).text)}
-                    className="v2-focus inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-chip border-0 bg-transparent px-2 py-0.5 text-[11px] text-ink-3 hover:bg-hover hover:text-brand-ink pointer-coarse:min-h-(--v2-hit)"
-                  >
-                    <GitBranch className="size-3" />
-                    <span>从这轮开共创</span>
-                  </button>
-                ) : null}
-              </div>
-
-              {turn.status === 'running' || turn.status === 'queued' ? (
-                <ProcessCard
-                  turn={turn}
-                  onStop={(jid, jkey) => void handleStopTurn(jid, jkey)}
-                  onOpenRuntime={() =>
-                    store.openRightRail('runtime', topic.id, { title: '运行监视' })
-                  }
-                />
-              ) : null}
-
-              {turn.text ? (
-                <div className="text-[14px] leading-relaxed text-ink">
-                  <TopicText text={turn.text} hubClient={hubClient} />
-                </div>
-              ) : null}
-
-              {turn.status !== 'running' && turn.status !== 'queued' ? (
-                <ProcessCard
-                  turn={turn}
-                  retrying={retryingJobId === turn.jobId}
-                  onRetry={(t) => void handleRetryTurn(t.jobId)}
-                />
-              ) : null}
-
-              {turn.metrics ? (
-                <div className="v2-meta-row border-t border-line pt-2 text-[11px] text-ink-3">
-                  <span>{turn.metrics.modelLabel}</span>
-                  <span>用时 {formatDurationSeconds(turn.metrics.elapsedSec)}</span>
-                  {turn.metrics.cacheHitPct !== undefined ? (
-                    <span>缓存命中 {turn.metrics.cacheHitPct}%</span>
-                  ) : null}
-                  {turn.metrics.speedTokPerSec ? (
-                    <span>{turn.metrics.speedTokPerSec} tok/s</span>
-                  ) : null}
-                </div>
-              ) : null}
-            </article>
+              turn={turn}
+              oldPageUrl={links?.old_page}
+              onStop={(jid, jkey, st) => void handleStopTurn(jid, jkey, st)}
+              onWithdraw={(jid, st) => void handleWithdrawTurn(jid, st)}
+              onRetry={(jid, st) => void handleRetryTurn(jid, st)}
+              onLoadSteps={handleLoadSteps}
+              stepsLoaded={engine.hasLoadedTurnSteps(turn.job_key)}
+              retryingJobId={retryingJobId}
+              withdrawingJobId={withdrawingJobId}
+            />
           ))
         )}
       </section>
 
-      {/* 待附入的共创并回背景提示条 */}
-      {extra.pendingBranchNotes.length > 0 ? (
-        <div
-          data-pending-branch-banner="true"
-          className="rounded-ctl border border-brand-line bg-brand-tint/60 px-3.5 py-2.5 text-[12px]"
-        >
-          <button
-            type="button"
-            aria-expanded={notesOpen}
-            onClick={() => setNotesOpen((v) => !v)}
-            className="v2-focus flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent p-0 text-left font-medium text-brand-ink pointer-coarse:min-h-(--v2-hit)"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <Sparkles className="size-3.5 shrink-0" />
-              <span>
-                已附入 {extra.pendingBranchNotes.length} 条共创背景，下一轮发送时自动带上
-              </span>
-            </span>
-            <ChevronRight
-              className={cn(
-                'size-3.5 transition-transform duration-(--v2-dur-color)',
-                notesOpen && 'rotate-90',
-              )}
-            />
-          </button>
-          {notesOpen ? (
-            <div className="mt-2 flex flex-col gap-2 border-t border-brand-line/60 pt-2 text-ink-2">
-              {extra.pendingBranchNotes.map((note) => (
-                <div key={note.id} className="rounded-chip bg-surface px-2.5 py-2">
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-ink">
-                    <span>{note.sourceTitle}</span>
-                    <Badge tone={note.kind === 'merge' ? 'brand' : 'neutral'}>
-                      {note.kind === 'merge' ? '共创结论' : '不采纳参考'}
-                    </Badge>
-                  </div>
-                  <p className="mt-1 mb-0 whitespace-pre-wrap text-[12px] text-ink-2">
-                    {note.text}
-                  </p>
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
+      {/* 已结/已收起问题卡（单行收敛 + 别处抢答草稿复制 + 托管停下/改选 + 不处理撤销） */}
+      {settledQuestions.length > 0 ? (
+        <section aria-label="近期已处理问题卡" className="flex flex-col gap-2">
+          {settledQuestions.slice(0, 5).map((q) => (
+            <QuestionCard key={q.id} questionId={q.id} links={links} />
+          ))}
+        </section>
       ) : null}
 
-      {/* 输入区 + 统一底部配置栏 */}
-      {extra.readonlyReason ? (
-        <div className="rounded-ctl border border-line bg-page px-4 py-3 text-[13px] text-ink-3">
-          当前话题只读：{extra.readonlyReason}
-        </div>
-      ) : (
-        <form
-          onSubmit={(e) => void handleSend(e)}
-          className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-3.5 shadow-hairline"
-        >
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              onCompositionStart={ime.onCompositionStart}
-              onCompositionEnd={ime.onCompositionEnd}
-              onKeyDown={(e) => {
-                if (ime.guardFormEnter(e)) return;
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSend();
-                }
-              }}
-              placeholder="继续和 Covey 对话，或在运行中直接补充说明…"
-              className="v2-focus h-(--v2-ctl-md) min-w-0 flex-1 rounded-ctl border border-line bg-field px-3 text-[14px] text-ink outline-none placeholder:text-placeholder pointer-coarse:h-(--v2-hit) pointer-coarse:text-[16px]"
-            />
-            <Button type="submit" variant="brand" size="md" disabled={sending || !inputText.trim()}>
-              <Send className="size-3.5" />
-              <span>发送</span>
-            </Button>
+      {/* 待答 / 提交中 / 不确定问题卡 */}
+      {activeQuestions.length > 0 ? (
+        <section aria-label="待处理问题卡" className="flex flex-col gap-3">
+          {activeQuestions.map((q) => (
+            <QuestionCard key={q.id} questionId={q.id} links={links} />
+          ))}
+        </section>
+      ) : null}
+
+      {/* 底部发话框 */}
+      <form
+        onSubmit={(e) => void handleSend(e)}
+        data-topic-composer={topicId}
+        className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-3.5 shadow-hairline"
+      >
+        {openQuestions.length > 0 ? (
+          <div
+            data-question-blocks-hint="true"
+            className="flex items-center gap-2 rounded-chip border border-warn-line bg-warn-tint/70 px-3 py-1.5 text-[12px] text-warn-ink"
+          >
+            <AlertTriangle className="size-3.5 shrink-0" />
+            <span>
+              上方有待你处理的问题卡，请优先在卡片里直接作答；普通话题直接发话可能会被主进程提示先回卡片。
+            </span>
           </div>
-          <ModelConfigBar scopeKey={topic.id} />
-        </form>
-      )}
+        ) : null}
+
+        {activeRunningKeys.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-2">
+            <span>有任务在做，消息投递方式：</span>
+            <button
+              type="button"
+              aria-pressed={delivery === 'steer'}
+              onClick={() => setDelivery('steer')}
+              className={cn(
+                'v2-focus cursor-pointer rounded-chip border px-2 py-0.5 text-[12px] font-medium pointer-coarse:min-h-(--v2-hit)',
+                delivery === 'steer'
+                  ? 'border-brand-line bg-brand-tint text-brand-ink'
+                  : 'border-line bg-page text-ink-2 hover:bg-hover',
+              )}
+            >
+              补充进当前轮
+            </button>
+            <button
+              type="button"
+              aria-pressed={delivery === 'queue'}
+              onClick={() => setDelivery('queue')}
+              className={cn(
+                'v2-focus cursor-pointer rounded-chip border px-2 py-0.5 text-[12px] font-medium pointer-coarse:min-h-(--v2-hit)',
+                delivery === 'queue'
+                  ? 'border-brand-line bg-brand-tint text-brand-ink'
+                  : 'border-line bg-page text-ink-2 hover:bg-hover',
+              )}
+            >
+              排在后面
+            </button>
+          </div>
+        ) : null}
+
+        <div className="flex items-end gap-2">
+          <textarea
+            rows={2}
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
+            onKeyDown={(e) => {
+              if (ime.isComposing(e)) return;
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void handleSend();
+              }
+            }}
+            data-topic-input={topicId}
+            placeholder={
+              openQuestions.length > 0
+                ? '如确需发消息或排队补充，可在此输入（Shift+Enter 换行）…'
+                : '输入发给 Covey 的话（Enter 发送，Shift+Enter 换行）…'
+            }
+            className="v2-focus min-w-0 flex-1 resize-y rounded-ctl border border-line bg-field px-3 py-2 text-[14px] text-ink outline-none placeholder:text-placeholder pointer-coarse:text-[16px]"
+          />
+          <Button
+            type="submit"
+            variant="brand"
+            size="md"
+            disabled={sending || !inputText.trim()}
+            data-topic-send={topicId}
+          >
+            <Send className="size-3.5" />
+            <span>{sending ? '发送中…' : '发送'}</span>
+          </Button>
+        </div>
+      </form>
     </div>
   );
 }

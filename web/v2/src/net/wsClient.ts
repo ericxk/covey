@@ -32,6 +32,7 @@ export type WsConnState =
   | 'offline';
 
 export interface WsCursor {
+  botId?: string;
   generation: string;
   afterSeq: number;
 }
@@ -66,6 +67,7 @@ export interface HubWsClientOptions {
   stableWindowMs?: number;
   onStateChange?: (state: WsConnState, meta: { graceUntil: number; attempts: number; error?: string }) => void;
   onHelloOk?: (frame: Extract<WsServerFrame, { t: 'hello_ok' }>) => void;
+  onBridge?: (frame: Extract<WsServerFrame, { t: 'bridge' }>) => void;
   onDelta?: (frame: Extract<WsServerFrame, { t: 'delta' }>) => void;
   onTurnLive?: (frame: Extract<WsServerFrame, { t: 'turn_live' }>) => void;
   onTurnStep?: (frame: Extract<WsServerFrame, { t: 'turn_step' }>) => void;
@@ -95,6 +97,7 @@ export class HubWsClient {
   private ws: WebSocket | null = null;
   private state: WsConnState = 'idle';
   private stopped = true;
+  private botId = '';
   private generation = '';
   private afterSeq = 0;
   private headSeq = 0;
@@ -134,7 +137,11 @@ export class HubWsClient {
   }
 
   getCursor(): WsCursor {
-    return { generation: this.generation, afterSeq: this.afterSeq };
+    return {
+      ...(this.botId ? { botId: this.botId } : {}),
+      generation: this.generation,
+      afterSeq: this.afterSeq,
+    };
   }
 
   getResyncAttempts(): number {
@@ -146,6 +153,9 @@ export class HubWsClient {
   }
 
   setCursor(cursor: WsCursor): void {
+    if (cursor.botId !== undefined) {
+      this.botId = cursor.botId;
+    }
     this.generation = cursor.generation;
     this.afterSeq = Number.isFinite(cursor.afterSeq) ? Math.max(0, Math.trunc(cursor.afterSeq)) : 0;
   }
@@ -343,6 +353,7 @@ export class HubWsClient {
       for (const ch of subKeys) this.helloSentSubs.add(ch);
       this.send({
         t: 'hello',
+        ...(this.botId ? { bot_id: this.botId } : {}),
         generation: this.generation,
         after_seq: this.afterSeq,
         client_rev: this.clientRev,
@@ -486,6 +497,10 @@ export class HubWsClient {
       case 'resync_required': {
         this.disarmStableReset();
         this.triggerResync(frame.reason);
+        break;
+      }
+      case 'bridge': {
+        this.opts.onBridge?.(frame);
         break;
       }
       case 'delta': {

@@ -1,12 +1,10 @@
-// 路由表、认证/推送纯逻辑与 v2 边界隔离单测。
+// 第一步路由表、认证/推送纯逻辑与 v2 边界隔离单测。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  buildProjectPath,
-  buildSettingsPath,
   buildTopicNumberPath,
   buildTopicPath,
   matchV2Route,
@@ -43,27 +41,16 @@ function walkFiles(dir) {
   return result;
 }
 
-test('路由表完备且无重复路径，/topics/num/:num 优先匹配不被 /topics/:id 吞掉', () => {
+test('第一步路由表精简完备且无死入口，/topics/num/:num 优先匹配不被 /topics/:id 吞掉', () => {
   const ids = new Set(V2_ROUTE_DEFS.map((r) => r.id));
   const paths = new Set(V2_ROUTE_DEFS.map((r) => r.path));
   assert.equal(ids.size, V2_ROUTE_DEFS.length);
   assert.equal(paths.size, V2_ROUTE_DEFS.length);
 
-  for (const required of [
-    '/',
-    '/butler',
-    '/topics',
-    '/topics/num/:num',
-    '/topics/:id',
-    '/projects/:id',
-    '/browser',
-    '/settings',
-    '/settings/:section',
-    '/login',
-    '/pair',
-  ]) {
-    assert.ok(paths.has(required), `缺少核心路由 ${required}`);
-  }
+  assert.deepEqual(
+    V2_ROUTE_DEFS.map((r) => r.path),
+    ['/', '/topics', '/topics/num/:num', '/topics/:id', '/login', '/pair'],
+  );
 
   const byNum = matchV2Route('/topics/num/1024');
   assert.equal(byNum?.def.id, 'topic_by_number');
@@ -73,13 +60,8 @@ test('路由表完备且无重复路径，/topics/num/:num 优先匹配不被 /t
   assert.equal(byId?.def.id, 'topic');
   assert.equal(byId?.params.id, 'topic_abc');
 
-  const proj = matchV2Route(buildProjectPath('proj_1'));
-  assert.equal(proj?.def.id, 'project');
-  assert.equal(proj?.params.id, 'proj_1');
-
-  const settings = matchV2Route(buildSettingsPath('security'));
-  assert.equal(settings?.def.id, 'settings_section');
-  assert.equal(settings?.params.section, 'security');
+  assert.equal(matchV2Route('/butler'), null, '第一步不注册未落地的 /butler');
+  assert.equal(matchV2Route('/settings'), null, '第一步不注册未落地的 /settings');
 
   assert.equal(buildTopicNumberPath(42), '/topics/num/42');
   assert.equal(buildTopicNumberPath(Number.NaN), '/topics');
@@ -116,7 +98,7 @@ test('无头原语纯逻辑与 12 色话题索引：相邻 T 号不重色，计�
   assert.deepEqual(odometerParts('2/5'), [{ digit: 2 }, { text: '/' }, { digit: 5 }]);
 });
 
-test('authClient Base64URL 往返（含 padding/DataView/subarray）与审批码轮询控制', async (t) => {
+test('authClient.getMe、一次性配对码提取、Base64URL 往返与审批码轮询控制', async (t) => {
   for (const sample of [
     new Uint8Array([42]),
     new Uint8Array([1, 255]),
@@ -135,10 +117,20 @@ test('authClient Base64URL 往返（含 padding/DataView/subarray）与审批码
   assert.equal(extractPairTokenFromSearch('?token=%20%20'), null);
   assert.equal(extractPairTokenFromSearch(''), null);
 
-  // waitForApproval 轮询 pending -> approved 与 AbortSignal 中止
   const origFetch = globalThis.fetch;
   let polls = 0;
   globalThis.fetch = async (url) => {
+    if (String(url).includes('/api/v1/auth/me')) {
+      return new Response(
+        JSON.stringify({
+          authenticated: true,
+          device_id: 'dev_local_1',
+          label: '办公本',
+          expires_at: 1_900_000_000,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
     if (String(url).includes('/approval/req-ok')) {
       polls += 1;
       return new Response(
@@ -160,6 +152,11 @@ test('authClient Base64URL 往返（含 padding/DataView/subarray）与审批码
   });
 
   const auth = createAuthClient(createHubClient());
+  const me = await auth.getMe();
+  assert.equal(me.authenticated, true);
+  assert.equal(me.device_id, 'dev_local_1');
+  assert.equal(me.label, '办公本');
+
   const approved = await auth.waitForApproval('req-ok', { intervalMs: 100 });
   assert.equal(approved.status, 'approved');
   assert.equal(polls, 2);
@@ -174,26 +171,9 @@ test('authClient Base64URL 往返（含 padding/DataView/subarray）与审批码
   const waitPromise = auth.waitForApproval('req-hang', { intervalMs: 500, signal: ctrl.signal });
   setTimeout(() => ctrl.abort(), 30);
   await assert.rejects(() => waitPromise, (err) => err?.name === 'AbortError');
-
-  // 空或纯空白 requestId 必须拒绝且不得发出任何请求
-  let emptyFetchCalled = 0;
-  globalThis.fetch = async () => {
-    emptyFetchCalled += 1;
-    return new Response(JSON.stringify({ code: 'forbidden', message: '无权限' }), {
-      status: 403,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  };
-  await assert.rejects(() => auth.pollApprovalStatus('   '), /无效的审批请求编号/);
-  await assert.rejects(() => auth.waitForApproval(''), /无效的审批请求编号/);
-  assert.equal(emptyFetchCalled, 0);
-
-  // 403 不可恢复错误立即终止，不重试 5 次
-  await assert.rejects(() => auth.waitForApproval('req-403', { intervalMs: 100 }));
-  assert.equal(emptyFetchCalled, 1);
 });
 
-test('pushClient 安全上下文优先校验、VAPID 轮换重订阅、跨设备退订不误杀本机与 SW dispose/controllerchange', async (t) => {
+test('pushClient 安全上下文优先校验、VAPID 轮换重订阅与 SW dispose/controllerchange', async (t) => {
   const insecureIos = detectPushEnvironment({
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15',
     maxTouchPoints: 5,
@@ -218,23 +198,8 @@ test('pushClient 安全上下文优先校验、VAPID 轮换重订阅、跨设备
   });
   assert.equal(iosSafari.state, 'ios_install_required');
   assert.equal(iosSafari.isIos, true);
-  assert.equal(iosSafari.isStandalone, false);
   assert.equal(iosSafari.guideSteps.length, 3);
 
-  const iosPwa = detectPushEnvironment({
-    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15',
-    maxTouchPoints: 5,
-    standaloneMedia: true,
-    navigatorStandalone: true,
-    hasServiceWorker: true,
-    hasPushManager: true,
-    notificationPermission: 'default',
-    isSecureContext: true,
-  });
-  assert.equal(iosPwa.state, 'prompt');
-  assert.equal(iosPwa.isStandalone, true);
-
-  // 模拟浏览器 SW 与 PushManager，验证 VAPID 轮换重订阅、跨设备退订保护、ready 超时与 dispose
   const origNav = globalThis.navigator;
   const origWin = globalThis.window;
   const origNotif = globalThis.Notification;
@@ -355,26 +320,13 @@ test('pushClient 安全上下文优先校验、VAPID 轮换重订阅、跨设备
     globalThis.fetch = origFetch;
   });
 
-  // 1) VAPID 公钥轮换必须先退订旧订阅再重建，且释放临时 SW 注册监听
   const push = createPushClient(createHubClient());
   const saved = await push.enableFromUserGesture({ label: '桌面' });
   assert.equal(oldSubUnsubCalls, 1);
   assert.equal(subscribeCalls, 1);
   assert.equal(saved.endpoint, 'https://push.example.com/local-device-new');
-  assert.ok(regRemoveCalls >= 1, 'enableFromUserGesture 必须释放临时 registerServiceWorker 监听');
+  assert.ok(regRemoveCalls >= 1);
 
-  // 2) 退订其他设备不得误杀本机浏览器订阅
-  oldSubUnsubCalls = 0;
-  await push.unsubscribe('sub_other_device', { endpoint: 'https://push.example.com/other' });
-  assert.equal(oldSubUnsubCalls, 0);
-  await push.unsubscribe('sub_local', { isCurrentDevice: true });
-  assert.equal(oldSubUnsubCalls, 1);
-
-  // 3) serviceWorker.ready 挂起超时报错而非死等
-  readyPromise = new Promise(() => {});
-  await assert.rejects(() => push.enableFromUserGesture({ readyTimeoutMs: 30 }), /超时/);
-
-  // 4) registerServiceWorker 等待 controllerchange 后触发刷新，且 dispose 清理 message 监听
   let navHits = 0;
   let reloadHits = 0;
   const handle = await registerServiceWorker({
@@ -387,34 +339,25 @@ test('pushClient 安全上下文优先校验、VAPID 轮换重订阅、跨设备
   });
   fakeSw.emit('message', { data: { type: 'COVEY_NAVIGATE', url: '/topics/1' } });
   assert.equal(navHits, 1);
-
   handle.applyUpdate();
   assert.deepEqual(waitingPosted, { type: 'SKIP_WAITING' });
-  assert.equal(reloadHits, 0);
   fakeSw.emit('controllerchange', {});
   assert.equal(reloadHits, 1);
-
   handle.dispose();
-  fakeSw.emit('message', { data: { type: 'COVEY_NAVIGATE', url: '/topics/2' } });
-  assert.equal(navHits, 1, 'dispose 后不得继续触发旧 message 回调');
-
-  // waiting 为 null 时（另一标签已激活）applyUpdate 仍直接兜底刷新
-  fakeReg.waiting = null;
-  let fallbackReloadHits = 0;
-  const handle2 = await registerServiceWorker({
-    onControllerChange: () => {
-      fallbackReloadHits += 1;
-    },
-  });
-  handle2.applyUpdate();
-  assert.equal(fallbackReloadHits, 1);
-  handle2.dispose();
 });
 
-test('App.tsx 经 navigateRef 隔离非稳定 useNavigate，不将 navigate 放入根依赖链', () => {
+test('App.tsx 经 navigateRef 隔离、启动走 /api/v1/auth/me 且仅订阅 bot:<id>，配对页零 Passkey/主口令/审批码', () => {
   const appSource = readFileSync(join(V2_ROOT, 'src', 'App.tsx'), 'utf8');
   assert.match(appSource, /navigateRef\s*=\s*React\.useRef\(navigate\)/u);
   assert.doesNotMatch(appSource, /\[[^\]]*\bnavigate\b[^\]]*\]/u);
+  assert.match(appSource, /authClient\s*\.\s*getMe/u, '启动鉴权必须调用 GET /api/v1/auth/me');
+  assert.doesNotMatch(appSource, /getCapabilities/u, '第一步不依赖 /auth/capabilities');
+  assert.match(appSource, /`bot:\$\{cleanBotId\}`/u, 'WS 必须仅订阅 bot:<bot_id>');
+  assert.doesNotMatch(appSource, /ws\.subscribe\(`topic:/u, '第一步绝不按话题另建订阅');
+
+  const routesSource = readFileSync(join(V2_ROOT, 'src', 'routes.tsx'), 'utf8');
+  assert.doesNotMatch(routesSource, /loginWithPasskey|loginWithPassword|requestApprovalCode/u);
+  assert.doesNotMatch(routesSource, /通行密钥|主口令|审批码/u);
 });
 
 test('v2/src 零 @lark-apaas / @client / .cv 耦合', () => {

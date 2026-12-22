@@ -1,63 +1,57 @@
 /**
- * 全部话题页（AllTopicsPage，/topics）：
- * - 搜索关键词、状态筛选与在手范围双向同步至 URL（useSearchParams），刷新与分享不丢失；
- * - 订阅 EntityStore 实体列表（零全局 useWorkspaceVersion 误订阅），大列表按需虚拟滚动保流畅；
- * - 统一状态圆点配色（对齐 LeftTree）与手机两行通栏标题。
+ * Covey 2.0 任务列表页（AllTopicsPage，/ 与 /topics）：
+ * - 使用前端实时计算的 topic tone（主进程离线时列表状态依然准确）；
+ * - 支持关键词、T 号与状态筛选并同步至 URL（?q=&status=）；
+ * - 超过 40 条自动切换虚拟滚动，兼顾桌面宽屏与手机 390px 窄屏触控排版。
  */
 import * as React from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { PanelRight, Pin } from 'lucide-react';
-import { toast } from 'sonner';
+import { MessageSquareWarning } from 'lucide-react';
 import { STATE_LOOK } from '@v2/shared';
-import { useAllTopicIds, useStore, useTopic } from '@v2/store';
-import { Badge, Button, cn, Input } from '@v2/ui';
-import { isInteractiveClickTarget } from '@v2/features/links';
+import {
+  useAllTopicIds,
+  usePendingQuestionIds,
+  useStore,
+  useTopic,
+  useTopicQuestionIds,
+  useTopicTone,
+} from '@v2/store';
+import { Badge, cn, Input } from '@v2/ui';
 import { buildTopicPath } from '../../routeTable';
 import { formatRelativeTime } from '../runtime/liveStages';
 import { getTopicStatusDotClass, useImeGuard } from '../runtime/sharedHelpers';
-import { FailedOpsRetryBar, NewTopicButton } from '../runtime/SharedBars';
-import { useEntitiesByIds, useTopicDesksByIds } from '../runtime/storeHooks';
-import { useWorkspace } from '../runtime/WorkspaceContext';
+import { FailedOpsRetryBar } from '../runtime/SharedBars';
+import { useEntitiesByIds } from '../runtime/storeHooks';
 import {
-  filterTopicsList,
-  type TopicDeskFilter,
-  type TopicStatusFilter,
+  countTopicTones,
+  filterTasksList,
+  type TaskStatusFilter,
 } from './cockpitLogic';
 
-const STATUS_FILTERS: readonly { value: TopicStatusFilter; label: string }[] = [
-  { value: 'all', label: '全部状态' },
+const STATUS_FILTERS: readonly { value: TaskStatusFilter; label: string }[] = [
+  { value: 'all', label: '全部' },
   { value: 'waiting', label: '等你' },
-  { value: 'stopped', label: '停住了' },
   { value: 'running', label: '在做' },
-  { value: 'result', label: '有结果' },
+  { value: 'queued', label: '排队' },
+  { value: 'stopped', label: '停住了' },
   { value: 'done', label: '做完' },
-];
-
-const DESK_FILTERS: readonly { value: TopicDeskFilter; label: string }[] = [
-  { value: 'all', label: '全部范围' },
-  { value: 'desk', label: '我在手' },
-  { value: 'lead', label: '后台托管' },
-  { value: 'closed', label: '已结案' },
+  { value: 'cancelled', label: '已停止' },
 ];
 
 const VIRTUALIZE_THRESHOLD = 40;
 
-function parseStatusParam(raw: string | null): TopicStatusFilter {
+function parseStatusParam(raw: string | null): TaskStatusFilter {
   if (
     raw === 'waiting' ||
-    raw === 'stopped' ||
     raw === 'running' ||
-    raw === 'result' ||
-    raw === 'done'
+    raw === 'queued' ||
+    raw === 'stopped' ||
+    raw === 'done' ||
+    raw === 'cancelled'
   ) {
     return raw;
   }
-  return 'all';
-}
-
-function parseDeskParam(raw: string | null): TopicDeskFilter {
-  if (raw === 'desk' || raw === 'lead' || raw === 'closed') return raw;
   return 'all';
 }
 
@@ -74,29 +68,35 @@ function useNarrowPlaceholder(): string {
     mq.addEventListener('change', sync);
     return () => mq.removeEventListener('change', sync);
   }, []);
-  return narrow ? '搜 T 号或关键词…' : '搜索 T 号、话题标题或话题要点…';
+  return narrow ? '搜 T 号或关键词…' : '搜索 T 号或话题标题…';
 }
 
-const AllTopicItemRow = React.memo(function AllTopicItemRow({
+const TaskListRow = React.memo(function TaskListRow({
   topicId,
 }: {
   topicId: string;
 }): React.ReactElement | null {
   const topic = useTopic(topicId);
+  const tone = useTopicTone(topicId);
+  const topicQuestionIds = useTopicQuestionIds(topicId);
   const store = useStore();
   const navigate = useNavigate();
-  const { engine } = useWorkspace();
+
   if (!topic) return null;
 
-  const look = STATE_LOOK[topic.tone] ?? STATE_LOOK.idle;
-  const dotColor = getTopicStatusDotClass(topic.tone);
+  const look = STATE_LOOK[tone] ?? STATE_LOOK.idle;
+  const dotColor = getTopicStatusDotClass(tone);
+  const pendingCount = topicQuestionIds.filter((qid) => {
+    const q = store.getEntity('question', qid);
+    return q && (q.status === 'open' || q.status === 'submitting' || q.status === 'uncertain');
+  }).length;
 
   const openTopic = (): void => {
     const path = buildTopicPath(topic.id);
     store.openWorkTab({
       id: `topic:${topic.id}`,
       path,
-      title: topic.title || '话题',
+      title: topic.title || (topic.number ? `T${topic.number}` : '话题'),
       kind: 'topic',
       preview: true,
       topicNumber: topic.number,
@@ -105,15 +105,13 @@ const AllTopicItemRow = React.memo(function AllTopicItemRow({
   };
 
   return (
-    <div
+    <button
+      type="button"
       data-all-topic-row={topic.id}
-      onClick={(e) => {
-        if (isInteractiveClickTarget(e.target, e.currentTarget)) return;
-        openTopic();
-      }}
-      className="flex cursor-pointer flex-col gap-2 rounded-ctl border border-line bg-surface px-3.5 py-3 transition-colors hover:border-line-strong hover:bg-hover/30 md:flex-row md:items-center md:justify-between md:gap-3 md:py-2.5"
+      data-topic-tone={tone}
+      onClick={openTopic}
+      className="v2-focus flex w-full cursor-pointer flex-col gap-1.5 rounded-ctl border border-line bg-surface px-3.5 py-3 text-left transition-colors hover:border-line-strong hover:bg-hover/40 pointer-coarse:min-h-(--v2-hit) md:flex-row md:items-center md:justify-between md:gap-3 md:py-2.5"
     >
-      {/* 手机两行布局让标题占满通栏，桌面保留左侧等宽状态圆点 */}
       <div className="flex min-w-0 flex-1 items-start gap-2.5 md:items-center">
         <span
           className={cn(
@@ -122,60 +120,29 @@ const AllTopicItemRow = React.memo(function AllTopicItemRow({
           )}
           aria-hidden="true"
         />
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5 md:flex-row md:items-center md:gap-2.5">
-          <button
-            type="button"
-            onClick={openTopic}
-            className="v2-focus min-w-0 cursor-pointer border-0 bg-transparent p-0 text-left text-[14px] font-medium leading-snug text-ink pointer-coarse:flex pointer-coarse:min-h-(--v2-hit) pointer-coarse:items-center md:flex-1 md:truncate"
-          >
-            {topic.title || '未命名话题'}
-          </button>
-
-          <div className="v2-meta-row shrink-0 text-[12px] text-ink-3">
-            {topic.number ? (
-              <span className="font-mono text-[12px] font-medium text-brand-ink tabular-nums">
-                T{topic.number}
-              </span>
-            ) : null}
-            <Badge tone={look.tone}>{look.word}</Badge>
-            {topic.unread ? (
-              <span className="size-1.5 shrink-0 rounded-full bg-brand" aria-label="未读" />
-            ) : null}
-            <Badge tone="neutral">{topic.custody === 'lead' ? '托管' : '我在手'}</Badge>
-            <span className="text-[11px] tabular-nums">{formatRelativeTime(topic.updated_at)}</span>
-          </div>
-        </div>
+        <span className="min-w-0 flex-1 break-words text-[14px] font-medium leading-snug text-ink md:truncate">
+          {topic.title || '未命名话题'}
+        </span>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
-        <Button
-          variant="quiet"
-          size="sm"
-          title={topic.pinned_at ? '取消置顶' : '置顶话题'}
-          onClick={() =>
-            void engine.togglePin(topic.id, !topic.pinned_at).catch((err) => {
-              toast.error(err instanceof Error ? err.message : '切换置顶失败');
-            })
-          }
-        >
-          <Pin className={cn('size-3.5', topic.pinned_at && 'text-brand-ink')} />
-          <span className="md:hidden">{topic.pinned_at ? '取消置顶' : '置顶'}</span>
-        </Button>
-        <Button
-          variant="quiet"
-          size="sm"
-          onClick={() =>
-            store.openRightRail('topic_ctx', topic.id, {
-              title: topic.number ? `T${topic.number} · ${topic.title}` : topic.title,
-              meta: { topicNumber: topic.number },
-            })
-          }
-        >
-          <PanelRight className="size-3.5" />
-          <span>侧栏看</span>
-        </Button>
+      <div className="v2-meta-row shrink-0 text-[12px] text-ink-3">
+        {topic.number ? (
+          <span className="font-mono text-[12px] font-medium text-brand-ink tabular-nums">
+            T{topic.number}
+          </span>
+        ) : null}
+        <Badge tone={look.tone}>{look.word}</Badge>
+        {pendingCount > 0 ? (
+          <Badge tone="warn">
+            <MessageSquareWarning className="size-3" />
+            <span>问题卡 {pendingCount}</span>
+          </Badge>
+        ) : null}
+        {topic.updated_at > 0 ? (
+          <span className="text-[11px] tabular-nums">{formatRelativeTime(topic.updated_at)}</span>
+        ) : null}
       </div>
-    </div>
+    </button>
   );
 });
 
@@ -184,7 +151,7 @@ function VirtualizedTopicsList({ topicIds }: { topicIds: readonly string[] }): R
   const virtualizer = useVirtualizer({
     count: topicIds.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 68,
+    estimateSize: () => 64,
     overscan: 8,
   });
 
@@ -192,7 +159,7 @@ function VirtualizedTopicsList({ topicIds }: { topicIds: readonly string[] }): R
     <div
       ref={scrollRef}
       data-all-topics-virtualized="true"
-      className="max-h-[70vh] overflow-y-auto pr-0.5"
+      className="max-h-[72vh] overflow-y-auto pr-0.5"
     >
       <div className="relative w-full" style={{ height: `${virtualizer.getTotalSize()}px` }}>
         {virtualizer.getVirtualItems().map((vRow) => {
@@ -206,7 +173,7 @@ function VirtualizedTopicsList({ topicIds }: { topicIds: readonly string[] }): R
               style={{ transform: `translateY(${vRow.start}px)` }}
               className="absolute top-0 left-0 w-full pb-2"
             >
-              <AllTopicItemRow topicId={tid} />
+              <TaskListRow topicId={tid} />
             </div>
           );
         })}
@@ -216,16 +183,30 @@ function VirtualizedTopicsList({ topicIds }: { topicIds: readonly string[] }): R
 }
 
 export function AllTopicsPage(): React.ReactElement {
+  const store = useStore();
   const allIds = useAllTopicIds();
   const allTopics = useEntitiesByIds('topic', allIds);
-  const deskMap = useTopicDesksByIds(allIds);
+  const pendingQuestionIds = usePendingQuestionIds();
   const placeholder = useNarrowPlaceholder();
   const ime = useImeGuard();
+
+  // 订阅 turn 与 question 索引变化，让状态计数和筛选在主进程离线时也即时刷新
+  const [toneTick, setToneTick] = React.useState(0);
+  React.useEffect(() => {
+    const bump = (): void => setToneTick((n) => n + 1);
+    const u1 = store.subscribeKey('index:runs', bump);
+    const u2 = store.subscribeKey('index:questions', bump);
+    const u3 = store.subscribeKey('cursor', bump);
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
+  }, [store]);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const query = searchParams.get('q') ?? '';
   const statusFilter = parseStatusParam(searchParams.get('status'));
-  const deskFilter = parseDeskParam(searchParams.get('desk'));
   const [searchDraft, setSearchDraft] = React.useState(query);
 
   React.useEffect(() => {
@@ -234,11 +215,7 @@ export function AllTopicsPage(): React.ReactElement {
     }
   }, [ime.composingRef, query]);
 
-  const updateParams = (patch: {
-    q?: string;
-    status?: TopicStatusFilter;
-    desk?: TopicDeskFilter;
-  }): void => {
+  const updateParams = (patch: { q?: string; status?: TaskStatusFilter }): void => {
     const next = new URLSearchParams(searchParams);
     if (patch.q !== undefined) {
       if (patch.q) next.set('q', patch.q);
@@ -248,38 +225,41 @@ export function AllTopicsPage(): React.ReactElement {
       if (patch.status === 'all') next.delete('status');
       else next.set('status', patch.status);
     }
-    if (patch.desk !== undefined) {
-      if (patch.desk === 'all') next.delete('desk');
-      else next.set('desk', patch.desk);
-    }
     setSearchParams(next, { replace: true });
   };
 
-  const filtered = React.useMemo(
-    () =>
-      filterTopicsList(
-        allTopics,
-        (tid) => deskMap.get(tid),
-        { query, status: statusFilter, desk: deskFilter },
-      ),
-    [allTopics, deskFilter, deskMap, query, statusFilter],
+  const resolveTone = React.useCallback(
+    (topic: { id: string }) => store.getTopicTone(topic.id),
+    [store],
   );
+
+  const counts = React.useMemo(() => {
+    void toneTick;
+    return countTopicTones(allTopics, resolveTone);
+  }, [allTopics, resolveTone, toneTick]);
+
+  const filtered = React.useMemo(() => {
+    void toneTick;
+    return filterTasksList(allTopics, resolveTone, { query, status: statusFilter });
+  }, [allTopics, query, resolveTone, statusFilter, toneTick]);
 
   const filteredIds = React.useMemo(() => filtered.map((t) => t.id), [filtered]);
 
   return (
     <div data-all-topics-page="true" className="flex flex-col gap-4 pb-8">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h1 className="m-0 text-[20px] font-semibold text-ink">全部话题</h1>
-          <Badge tone="neutral">{allTopics.length} 个</Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="m-0 text-[20px] font-semibold text-ink">任务列表</h1>
+          <Badge tone="neutral">{counts.all} 个</Badge>
+          {pendingQuestionIds.length > 0 ? (
+            <Badge tone="warn">待处理问题卡 {pendingQuestionIds.length}</Badge>
+          ) : null}
         </div>
-        <NewTopicButton />
       </div>
 
       <FailedOpsRetryBar />
 
-      {/* 搜索框 + 窄屏横向可滚筛选条（绝不 overflow-hidden 硬切半字） */}
+      {/* 搜索框 + 状态筛选条（窄屏横向平滑滚，绝不裁切文字） */}
       <div className="flex flex-col gap-2.5">
         <Input
           variant="search"
@@ -299,7 +279,7 @@ export function AllTopicsPage(): React.ReactElement {
             updateParams({ q: val });
           }}
           placeholder={placeholder}
-          aria-label="搜索全部话题"
+          aria-label="搜索任务列表"
         />
 
         <div
@@ -310,40 +290,25 @@ export function AllTopicsPage(): React.ReactElement {
         >
           {STATUS_FILTERS.map((item) => {
             const active = statusFilter === item.value;
+            const count = counts[item.value];
             return (
               <button
                 key={item.value}
                 type="button"
                 aria-pressed={active}
+                data-status-filter={item.value}
                 onClick={() => updateParams({ status: item.value })}
                 className={cn(
-                  'v2-focus inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-3 text-[12px] font-medium transition-colors pointer-coarse:min-h-(--v2-hit)',
+                  'v2-focus inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 text-[12px] font-medium transition-colors pointer-coarse:min-h-(--v2-hit)',
                   active
                     ? 'border-brand-line bg-brand-tint text-brand-ink'
                     : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:bg-hover hover:text-ink',
                 )}
               >
-                {item.label}
-              </button>
-            );
-          })}
-          <span className="mx-1 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
-          {DESK_FILTERS.map((item) => {
-            const active = deskFilter === item.value;
-            return (
-              <button
-                key={item.value}
-                type="button"
-                aria-pressed={active}
-                onClick={() => updateParams({ desk: item.value })}
-                className={cn(
-                  'v2-focus inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-3 text-[12px] font-medium transition-colors pointer-coarse:min-h-(--v2-hit)',
-                  active
-                    ? 'border-brand-line bg-brand-tint text-brand-ink'
-                    : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:bg-hover hover:text-ink',
-                )}
-              >
-                {item.label}
+                <span>{item.label}</span>
+                {count > 0 ? (
+                  <span className="font-mono text-[11px] opacity-80 tabular-nums">{count}</span>
+                ) : null}
               </button>
             );
           })}
@@ -353,15 +318,15 @@ export function AllTopicsPage(): React.ReactElement {
       {filteredIds.length === 0 ? (
         <div className="rounded-card border border-line bg-surface p-5 text-[13px] text-ink-3">
           {allTopics.length === 0
-            ? '当前还没有话题，点右上角「+ 新话题」即可新建。'
-            : '当前筛选条件下没有匹配的话题，可放宽状态筛选或清空关键词重试。'}
+            ? '当前还没有同步到任务记录；在飞书或旧页面发一句话后，这里会自动实时出现。'
+            : '当前筛选条件下没有匹配的话题，可切回「全部」或清空关键词重试。'}
         </div>
       ) : filteredIds.length > VIRTUALIZE_THRESHOLD ? (
         <VirtualizedTopicsList topicIds={filteredIds} />
       ) : (
         <div className="flex flex-col gap-2">
           {filteredIds.map((tid) => (
-            <AllTopicItemRow key={tid} topicId={tid} />
+            <TaskListRow key={tid} topicId={tid} />
           ))}
         </div>
       )}

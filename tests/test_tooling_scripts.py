@@ -862,6 +862,127 @@ class DeployRestartGateTests(DeployFixture):
         self.assertFalse((gate / "ready").exists())
 
 
+class DeployWebV2BuildTests(DeployFixture):
+    """deploy_bridge.sh builds <release>/web/dist-v2 strictly from the archived release before the restart gate or
+    bootstrap, skips releases without web/vite.v2.config.ts, and aborts before restart on build failure."""
+
+    def _prepare_release_and_fake_npm(self, *, fail_build=False, include_v2=True):
+        head = self.head
+        spare = exec_tempdir()
+        self.addCleanup(spare.cleanup)
+        spare_root = Path(spare.name)
+        files = {
+            "covey/__init__.py": "",
+            "bin/covey_bridge.py": "# entry\n",
+        }
+        lock_text = json.dumps({"name": "covey-web", "lockfileVersion": 3})
+        if include_v2:
+            files.update({
+                "web/package.json": json.dumps({"name": "covey-web", "scripts": {"build:v2": "vite build"}}),
+                "web/package-lock.json": lock_text,
+                "web/vite.v2.config.ts": "export default {};\n",
+                "web/tsconfig.v2.json": "{}\n",
+                "web/v2/index.html": "<!doctype html><title>Covey v2</title>\n",
+                "web/v2/src/marker.txt": "FROM_ARCHIVED_RELEASE\n",
+            })
+        release = fake_release(spare_root / "release", files)
+        (self.data / "releases").mkdir(parents=True, exist_ok=True)
+        (self.data / "releases" / head).symlink_to(release)
+
+        boot_marker = spare_root / "bootstrap-ran"
+        stub = release / "scripts" / "bootstrap_harness_bridge.sh"
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text(f"#!/bin/bash\necho ran > '{boot_marker}'\nexit 1\n")
+        stub.chmod(0o755)
+
+        import hashlib
+        lock_sha = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()
+        fake_nm = self.data / "web-node-modules" / lock_sha / "node_modules"
+        (fake_nm / ".bin").mkdir(parents=True)
+        (fake_nm / ".bin" / "vite").write_text("#!/bin/sh\nexit 0\n")
+        (fake_nm / ".bin" / "vite").chmod(0o755)
+        (fake_nm / ".covey-lock.sha256").write_text(lock_sha + "\n")
+
+        npm_calls = spare_root / "npm-calls.log"
+        fake_bin = spare_root / "fake-bin"
+        fake_bin.mkdir()
+        fake_npm = fake_bin / "npm"
+        if fail_build:
+            fake_npm.write_text(
+                f"#!/bin/bash\necho \"$PWD|$*\" >> '{npm_calls}'\necho 'simulated vite syntax error' >&2\nexit 1\n"
+            )
+        else:
+            fake_npm.write_text(
+                f"#!/bin/bash\nset -e\necho \"$PWD|$*\" >> '{npm_calls}'\n"
+                "marker=$(cat v2/src/marker.txt)\n"
+                "mkdir -p dist-v2/assets\n"
+                "printf '<!doctype html><div data-marker=\"%s\">ok</div>\\n' \"$marker\" > dist-v2/index.html\n"
+            )
+        fake_npm.chmod(0o755)
+
+        env = {
+            **self.env,
+            "PATH": f"{fake_bin}:{self.env['PATH']}",
+        }
+        self.manifest(runtime_environment(env), self.args)
+        return release, env, boot_marker, npm_calls
+
+    def test_builds_dist_v2_into_release_without_leaking_symlinks_and_reuses_cache(self):
+        release, env, boot_marker, npm_calls = self._prepare_release_and_fake_npm()
+        code, out = self.deploy(
+            "--workdir", str(self.workdir), "--profile", "bot", "--", "--sandbox", "danger-full-access",
+            env=env,
+        )
+        self.assertEqual((code, out["error"]), (1, "bootstrap failed, see bootstrap.log"), out)
+        self.assertTrue(out["web_v2"]["ok"], out)
+        self.assertFalse(out["web_v2"]["cached"])
+        self.assertEqual(out["web_v2"]["deps_source"], "data_cache")
+        self.assertTrue(boot_marker.is_file())
+        self.assertIn("FROM_ARCHIVED_RELEASE", (release / "web" / "dist-v2" / "index.html").read_text())
+        self.assertFalse((release / "web" / "node_modules").exists(), "must not leave node_modules symlink in release")
+        self.assertTrue((Path(out["run_dir"]) / "web-v2-build.log").is_file())
+        first_call = npm_calls.read_text().strip().splitlines()
+        self.assertEqual(len(first_call), 1)
+        self.assertNotIn(str(self.repo), first_call[0], "must build in staged tmp dir, never inside repo checkout")
+
+        # Second deploy against same release sees existing dist-v2/index.html and skips rebuild.
+        code2, out2 = self.deploy(
+            "--workdir", str(self.workdir), "--profile", "bot", "--", "--sandbox", "danger-full-access",
+            env=env,
+        )
+        self.assertEqual((code2, out2["error"]), (1, "bootstrap failed, see bootstrap.log"), out2)
+        self.assertTrue(out2["web_v2"]["ok"])
+        self.assertTrue(out2["web_v2"]["cached"])
+        self.assertEqual(len(npm_calls.read_text().strip().splitlines()), 1)
+
+    def test_build_failure_aborts_before_restart_gate_and_bootstrap(self):
+        release, env, boot_marker, _ = self._prepare_release_and_fake_npm(fail_build=True)
+        gate = self.root / "gate"
+        code, out = self.deploy(
+            "--workdir", str(self.workdir), "--profile", "bot", "--restart-gate", str(gate),
+            "--", "--sandbox", "danger-full-access",
+            env=env,
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("web/dist-v2 build failed", out["error"])
+        self.assertFalse(out["web_v2"]["ok"])
+        self.assertFalse((gate / "ready").exists(), "must abort before writing restart-gate ready")
+        self.assertFalse(boot_marker.exists(), "must abort before running bootstrap")
+        self.assertFalse((release / "web" / "dist-v2").exists())
+
+    def test_skips_when_release_has_no_vite_v2_config(self):
+        _, env, boot_marker, npm_calls = self._prepare_release_and_fake_npm(include_v2=False)
+        code, out = self.deploy(
+            "--workdir", str(self.workdir), "--profile", "bot", "--", "--sandbox", "danger-full-access",
+            env=env,
+        )
+        self.assertEqual((code, out["error"]), (1, "bootstrap failed, see bootstrap.log"), out)
+        self.assertTrue(out["web_v2"]["ok"])
+        self.assertTrue(out["web_v2"]["skipped"])
+        self.assertTrue(boot_marker.is_file())
+        self.assertFalse(npm_calls.exists())
+
+
 class DeployShimTests(unittest.TestCase):
     """The deploy points <data home>/bin/covey at the new release once bootstrap went through (core/home.py ensure_shim)."""
 

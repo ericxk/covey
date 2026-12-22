@@ -1,8 +1,8 @@
 /**
- * 三角色统一过程卡（ProcessCard）：
- * - 普通话题、专项负责人与管家共享一套 7 态实时渲染，运行中永不退化为裸“••• 在做…”；
- * - 1 秒计时下沉至独立叶组件（不触发章节列表每秒重绘，0 运行零定时器），停钮带防双击禁用态；
- * - 默认展开最近 3 章；正常自动调度折为 1 行 [调度]，含异常/超时/失败章节的调度轮绝不折成做完。
+ * 任务执行过程与检查点卡片（ProcessCard）：
+ * - 在跑态展示状态标签（在做 / 已跑完，正在送 / 正在停）、checkpoint.phase / next_step / plan 与步骤章节；
+ * - live_state 为空时不触发 3 分钟假静默告警；拿不到正整数 target_job_id 时禁用停止按钮；
+ * - 终态按需展开执行步骤（after_seq=0 重拉），超过 24 小时已清理时给出旧页面链接提示。
  */
 import * as React from 'react';
 import {
@@ -10,26 +10,28 @@ import {
   Check,
   ChevronRight,
   Clock,
+  ExternalLink,
   Loader2,
-  RotateCcw,
   Square,
   Wrench,
   XCircle,
 } from 'lucide-react';
-import type { TurnLiveState } from '@v2/shared';
-import { useTurnLive, useTurnSteps } from '@v2/store';
+import type { CheckpointEntity, TurnEntity, TurnLiveState } from '@v2/shared';
+import { useCheckpoint, useTurnLive, useTurnSteps } from '@v2/store';
 import { Badge, Button, cn } from '@v2/ui';
-import { TopicText } from '@v2/features/links';
 import { useSharedSecondClock } from './clock';
 import {
   computeLiveSilence,
   formatDurationSeconds,
-  getLiveStageMeta,
   groupStepsIntoChapters,
   splitRecentChapters,
   type ProcessChapter,
 } from './liveStages';
-import type { ConversationTurnDetail } from './types';
+import {
+  describeTurnStatus,
+  extractNumericJobIdFromTurn,
+  isTurnStepsLikelyPurged,
+} from './onlineDetail';
 import { useIsStopping } from './WorkspaceContext';
 
 const ChapterRow = React.memo(function ChapterRow({
@@ -70,15 +72,24 @@ const ChapterRow = React.memo(function ChapterRow({
         <ul className="m-0 flex list-none flex-col gap-1 border-t border-line px-3 py-2 text-[12px] text-ink-2">
           {chapter.steps.map((step) => {
             const label =
-              typeof step.payload.name === 'string' && step.payload.name
-                ? step.payload.name
-                : typeof step.payload.title === 'string' && step.payload.title
-                  ? step.payload.title
+              typeof step.payload.title === 'string' && step.payload.title
+                ? step.payload.title
+                : typeof step.payload.name === 'string' && step.payload.name
+                  ? step.payload.name
                   : `步骤 #${step.step_seq}`;
+            const detail =
+              typeof step.payload.detail === 'string' && step.payload.detail.trim()
+                ? step.payload.detail.trim()
+                : '';
             return (
               <li key={step.step_seq} className="flex items-start gap-2">
                 <Wrench className="mt-0.5 size-3 shrink-0 text-ink-3" />
-                <span className="min-w-0 flex-1 break-words">{label}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="break-words text-ink">{label}</div>
+                  {detail ? (
+                    <div className="mt-0.5 break-all font-mono text-[11px] text-ink-3">{detail}</div>
+                  ) : null}
+                </div>
                 <span className="shrink-0 text-[11px] text-ink-3">
                   {step.status === 'running'
                     ? '在做'
@@ -95,36 +106,94 @@ const ChapterRow = React.memo(function ChapterRow({
   );
 });
 
-/** 独立叶级 1 秒秒表与静默预警区：仅自身每秒刷新，不联动重绘外层过程卡与章节列表。 */
-function RunningHeaderAndSilence({
+function CheckpointPlanBlock({
+  checkpoint,
+}: {
+  checkpoint: CheckpointEntity;
+}): React.ReactElement | null {
+  const plan = checkpoint.plan ?? [];
+  if (plan.length === 0 && !checkpoint.next_step) return null;
+  const doneCount = plan.filter((s) => s.status === 'done').length;
+
+  return (
+    <div
+      data-checkpoint-plan={checkpoint.job_key}
+      className="flex flex-col gap-1.5 rounded-ctl border border-line bg-page/80 px-3 py-2 text-[12px]"
+    >
+      {checkpoint.next_step ? (
+        <div className="text-ink-2">
+          <span className="font-medium text-ink">下一步：</span>
+          <span>{checkpoint.next_step}</span>
+        </div>
+      ) : null}
+      {plan.length > 0 ? (
+        <div className="flex flex-col gap-1">
+          <div className="text-[11px] font-medium text-ink-3">
+            步骤计划（{doneCount}/{plan.length}）
+          </div>
+          <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+            {plan.map((step, idx) => (
+              <div
+                key={`${idx}-${step.title}`}
+                className="flex items-center gap-1.5 rounded-chip border border-line bg-surface px-2 py-1"
+              >
+                {step.status === 'done' ? (
+                  <Check className="size-3 shrink-0 text-ok-ink" />
+                ) : step.status === 'doing' ? (
+                  <Loader2 className="v2-spin size-3 shrink-0 text-brand-ink" />
+                ) : (
+                  <span className="inline-flex size-3 shrink-0 items-center justify-center font-mono text-[10px] text-ink-3">
+                    {idx + 1}
+                  </span>
+                )}
+                <span className={cn('min-w-0 truncate', step.status === 'done' ? 'text-ink-3' : 'text-ink')}>
+                  {step.title}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** 独立叶级 1 秒秒表与停钮：仅在任务运行中订阅时钟，避免外层列表每秒重绘。 */
+function RunningHeader({
   turn,
+  checkpoint,
   effectiveLive,
   onStop,
-  onOpenRuntime,
 }: {
-  turn: ConversationTurnDetail;
+  turn: TurnEntity;
+  checkpoint?: CheckpointEntity;
   effectiveLive: (TurnLiveState & { last_activity_at?: number }) | null;
   onStop?: (jobId: string, jobKey: string) => void;
-  onOpenRuntime?: () => void;
 }): React.ReactElement {
   const nowSec = useSharedSecondClock(true);
-  const stopKey = turn.jobId || turn.jobKey || turn.topicId;
-  const stopping = useIsStopping(stopKey);
-  const stageMeta = getLiveStageMeta(effectiveLive?.stage ?? turn.status);
-  const silence = computeLiveSilence(effectiveLive, turn.startedAt, nowSec);
+  const statusInfo = describeTurnStatus(turn);
+  const numericJobId = extractNumericJobIdFromTurn(turn);
+  const stopping = useIsStopping(numericJobId || turn.job_key || turn.topic_id);
+  const startBase = turn.started_at || turn.created_at || nowSec;
+  const silence = computeLiveSilence(effectiveLive, startBase, nowSec);
+
+  const phaseText =
+    effectiveLive?.label ||
+    checkpoint?.phase ||
+    turn.status_message ||
+    (statusInfo.isFinishingDelivery ? '模型已跑完，正在送出回复' : '正在推进本轮任务');
+
+  const stopDisabled = stopping || !statusInfo.canStop || !numericJobId;
 
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <Badge tone={silence.isQuietWarn ? 'warn' : stageMeta.tone}>
+          <Badge tone={silence.isQuietWarn ? 'warn' : statusInfo.tone}>
             <Loader2 className="v2-spin size-3" />
-            <span>{stageMeta.shortLabel}</span>
+            <span>{statusInfo.label}</span>
           </Badge>
-          {turn.trackLabel ? <Badge tone="neutral">{turn.trackLabel}</Badge> : null}
-          <span className="min-w-0 text-[13px] font-medium text-ink">
-            {effectiveLive?.label || stageMeta.label}
-          </span>
+          <span className="min-w-0 break-words text-[13px] font-medium text-ink">{phaseText}</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -132,18 +201,16 @@ function RunningHeaderAndSilence({
             <Clock className="size-3.5" />
             <span>已跑 {formatDurationSeconds(silence.elapsedSec)}</span>
           </span>
-          {onOpenRuntime ? (
-            <Button variant="quiet" size="sm" onClick={onOpenRuntime}>
-              详情
-            </Button>
-          ) : null}
-          {onStop ? (
+          {onStop && turn.status !== 'cancel_requested' ? (
             <Button
               variant="secondary"
               size="sm"
-              disabled={stopping}
-              data-stop-job={turn.jobId}
-              onClick={() => onStop(turn.jobId, turn.jobKey)}
+              disabled={stopDisabled}
+              data-stop-job={numericJobId || ''}
+              title={!numericJobId ? '等待服务端分配任务号，暂不能发送停止' : '停止当前在跑任务'}
+              onClick={() => {
+                if (numericJobId) onStop(numericJobId, turn.job_key);
+              }}
             >
               <Square className="size-3 fill-current" />
               <span>{stopping ? '正在停…' : '停止'}</span>
@@ -163,56 +230,57 @@ function RunningHeaderAndSilence({
 }
 
 export interface ProcessCardProps {
-  turn: ConversationTurnDetail;
+  turn: TurnEntity;
   onStop?: (jobId: string, jobKey: string) => void;
-  onRetry?: (turn: ConversationTurnDetail) => void;
-  retrying?: boolean;
-  onOpenRuntime?: () => void;
+  onLoadSteps?: (jobKey: string) => Promise<number>;
+  stepsLoaded?: boolean;
+  oldPageUrl?: string | null;
 }
 
 export function ProcessCard({
   turn,
   onStop,
-  onRetry,
-  retrying = false,
-  onOpenRuntime,
+  onLoadSteps,
+  stepsLoaded = false,
+  oldPageUrl,
 }: ProcessCardProps): React.ReactElement | null {
-  const storeLive = useTurnLive(turn.jobKey);
-  const storeSteps = useTurnSteps(turn.jobKey);
-  const isRunning = turn.status === 'running' || turn.status === 'queued';
+  const storeLive = useTurnLive(turn.job_key);
+  const storeSteps = useTurnSteps(turn.job_key);
+  const storeCheckpoint = useCheckpoint(turn.job_key);
+  const checkpoint = storeCheckpoint ?? turn.checkpoint ?? undefined;
 
-  const effectiveLive = storeLive?.live_state ?? turn.liveState ?? null;
-  const steps = storeSteps.length > 0 ? storeSteps : (turn.steps ?? []);
-  const chapters = React.useMemo(() => groupStepsIntoChapters(steps), [steps]);
+  const isRunning = turn.status === 'running' || turn.status === 'cancel_requested';
+  const effectiveLive = storeLive?.live_state ?? turn.live_state ?? null;
+  const chapters = React.useMemo(() => groupStepsIntoChapters(storeSteps), [storeSteps]);
   const { earlier, recent } = React.useMemo(() => splitRecentChapters(chapters), [chapters]);
 
   const [showEarlier, setShowEarlier] = React.useState(false);
-  const [wakeExpanded, setWakeExpanded] = React.useState(false);
   const [historyOpen, setHistoryOpen] = React.useState(false);
+  const [loadingSteps, setLoadingSteps] = React.useState(false);
 
-  // 1) 运行中轮次：一律展示轻量实时过程卡，永不退化为裸“••• 在做…”
   if (isRunning) {
-    const hasSteps = chapters.length > 0;
     return (
       <div
         data-process-card="running"
-        data-job-id={turn.jobId}
-        className="flex flex-col gap-2.5 rounded-card border border-line-strong bg-surface p-3"
+        data-job-key={turn.job_key}
+        className="flex flex-col gap-2.5 rounded-ctl border border-line-strong bg-page/40 p-3"
       >
-        <RunningHeaderAndSilence
+        <RunningHeader
           turn={turn}
+          checkpoint={checkpoint}
           effectiveLive={effectiveLive}
           onStop={onStop}
-          onOpenRuntime={onOpenRuntime}
         />
 
-        {hasSteps ? (
+        {checkpoint ? <CheckpointPlanBlock checkpoint={checkpoint} /> : null}
+
+        {chapters.length > 0 ? (
           <div className="flex flex-col gap-1.5">
             {earlier.length > 0 ? (
               <button
                 type="button"
                 onClick={() => setShowEarlier((v) => !v)}
-                className="v2-focus self-start rounded-chip border border-line bg-page px-2.5 py-1 text-[12px] font-medium text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
+                className="v2-focus self-start rounded-chip border border-line bg-surface px-2.5 py-1 text-[12px] font-medium text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
               >
                 {showEarlier ? '收起更早章节' : `展开更早 ${earlier.length} 章`}
               </button>
@@ -229,166 +297,34 @@ export function ProcessCard({
     );
   }
 
-  // 2) 负责人自动调度轮：任何异常/停住/卡住/等你/含出错章节绝不折成做完，必须外显原因与真实重试
-  if (turn.isWakeTurn) {
-    const hasFailedChapter = chapters.some((ch) => ch.status === 'failed');
-    const isFailed =
-      turn.status === 'stopped' ||
-      turn.status === 'cancelled' ||
-      turn.status === 'stuck' ||
-      turn.status === 'waiting' ||
-      Boolean(turn.failureReason) ||
-      hasFailedChapter;
-    if (isFailed) {
-      const badgeText =
-        turn.status === 'cancelled'
-          ? '已停止'
-          : turn.status === 'stuck'
-            ? '可能卡住'
-            : turn.status === 'waiting'
-              ? '等你'
-              : '停住了';
-      return (
-        <div
-          data-wake-failed="true"
-          className="flex flex-col gap-2.5 rounded-card border border-err-line bg-surface p-3.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={turn.status === 'waiting' || turn.status === 'stuck' ? 'warn' : 'err'}>
-                {badgeText}
-              </Badge>
-              <span className="text-[13px] font-semibold text-ink">
-                自动调度未跑通：{turn.wakeTitle || '定时调度轮'}
-              </span>
-            </div>
-            {onRetry ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={retrying}
-                onClick={() => onRetry(turn)}
-              >
-                <RotateCcw className={cn('size-3.5', retrying && 'v2-spin')} />
-                <span>{retrying ? '重试中…' : '重试'}</span>
-              </Button>
-            ) : null}
-          </div>
-          {turn.failureReason ? (
-            <p className="m-0 rounded-ctl border border-err-line bg-err-tint px-3 py-2 text-[12px] text-err-ink">
-              {turn.failureReason}
-            </p>
-          ) : null}
-          {turn.text ? (
-            <p className="m-0 text-[13px] text-ink-2">
-              <TopicText text={turn.text} />
-            </p>
-          ) : null}
-          {turn.metrics ? (
-            <div className="v2-meta-row text-[12px] text-ink-3">
-              <span>{turn.metrics.modelLabel}</span>
-              <span>用时 {formatDurationSeconds(turn.metrics.elapsedSec)}</span>
-              {turn.metrics.memoryNotes && turn.metrics.memoryNotes.length > 0 ? (
-                <span>已带记忆 {turn.metrics.memoryNotes.length} 条</span>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      );
+  const reportedCount = Math.max(storeSteps.length, turn.tool_step_count ?? 0);
+  if (reportedCount === 0 && !checkpoint?.plan?.length) return null;
+
+  const handleToggleHistory = async (): Promise<void> => {
+    const nextOpen = !historyOpen;
+    setHistoryOpen(nextOpen);
+    if (nextOpen && storeSteps.length === 0 && onLoadSteps && !loadingSteps) {
+      setLoadingSteps(true);
+      try {
+        await onLoadSteps(turn.job_key);
+      } finally {
+        setLoadingSteps(false);
+      }
     }
+  };
 
-    return (
-      <div
-        data-wake-collapsed={!wakeExpanded ? 'true' : 'false'}
-        className="rounded-ctl border border-line bg-surface"
-      >
-        <button
-          type="button"
-          aria-expanded={wakeExpanded}
-          onClick={() => setWakeExpanded((v) => !v)}
-          className="v2-focus flex min-h-9 w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-3 py-1.5 text-left text-[13px] text-ink-2 hover:bg-hover pointer-coarse:min-h-(--v2-hit)"
-        >
-          <ChevronRight
-            className={cn(
-              'size-3.5 shrink-0 text-ink-3 transition-transform duration-(--v2-dur-color)',
-              wakeExpanded && 'rotate-90',
-            )}
-          />
-          <Badge tone="neutral">调度</Badge>
-          <span className="min-w-0 flex-1 truncate text-ink">
-            {turn.wakeTitle || '自动调度已更新进展'}
-          </span>
-          {turn.metrics ? (
-            <span className="shrink-0 font-mono text-[11px] text-ink-3 tabular-nums">
-              {formatDurationSeconds(turn.metrics.elapsedSec)}
-            </span>
-          ) : null}
-        </button>
-        {wakeExpanded ? (
-          <div className="flex flex-col gap-2.5 border-t border-line px-3.5 py-3">
-            {turn.text ? (
-              <div className="text-[13px] leading-relaxed text-ink">
-                <TopicText text={turn.text} />
-              </div>
-            ) : null}
-            {chapters.map((ch) => (
-              <ChapterRow key={ch.id} chapter={ch} defaultOpen={false} />
-            ))}
-            {turn.metrics ? (
-              <div className="v2-meta-row text-[12px] text-ink-3">
-                <span>{turn.metrics.modelLabel}</span>
-                <span>用时 {formatDurationSeconds(turn.metrics.elapsedSec)}</span>
-                {turn.metrics.cacheHitPct !== undefined ? (
-                  <span>缓存命中 {turn.metrics.cacheHitPct}%</span>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-    );
-  }
-
-  // 3) 历史做完或无声失败过程：非唤醒无声失败（stopped/cancelled/stuck/章节失败）绝不静默返回 null
-  const isSilentFailure =
-    turn.status === 'stopped' ||
-    turn.status === 'cancelled' ||
-    turn.status === 'stuck' ||
-    Boolean(turn.failureReason) ||
-    chapters.some((ch) => ch.status === 'failed');
-
-  if (chapters.length === 0 && !isSilentFailure) return null;
-
-  const failureDisplay =
-    turn.failureReason ||
-    (turn.status === 'cancelled'
-      ? '本次执行已停止'
-      : turn.status === 'stuck'
-        ? '执行异常中断'
-        : '本次执行已停住');
+  const purgedHint =
+    historyOpen && !loadingSteps && storeSteps.length === 0 && (stepsLoaded || isTurnStepsLikelyPurged(turn));
 
   return (
     <div className="flex flex-col gap-2">
-      {isSilentFailure ? (
-        <div
-          data-process-failure="true"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-err-line bg-err-tint px-3 py-2 text-[12px] text-err-ink"
-        >
-          <span>停住了：{failureDisplay}</span>
-          {onRetry ? (
-            <Button variant="secondary" size="sm" disabled={retrying} onClick={() => onRetry(turn)}>
-              <RotateCcw className={cn('size-3.5', retrying && 'v2-spin')} />
-              <span>{retrying ? '重试中…' : '重试'}</span>
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      {chapters.length > 0 ? (
+      {reportedCount > 0 ? (
         <div>
           <button
             type="button"
             aria-expanded={historyOpen}
-            onClick={() => setHistoryOpen((v) => !v)}
+            data-steps-toggle={turn.job_key}
+            onClick={() => void handleToggleHistory()}
             className="v2-focus inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-chip border border-line bg-page px-2.5 py-1 text-[12px] font-medium text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
           >
             <ChevronRight
@@ -397,13 +333,34 @@ export function ProcessCard({
                 historyOpen && 'rotate-90',
               )}
             />
-            <span>执行过程（{steps.length} 步）</span>
+            <span>执行过程（{reportedCount} 步）</span>
           </button>
+
           {historyOpen ? (
             <div className="mt-2 flex flex-col gap-1.5">
-              {chapters.map((ch) => (
-                <ChapterRow key={ch.id} chapter={ch} defaultOpen={false} />
-              ))}
+              {loadingSteps ? (
+                <div className="flex items-center gap-2 px-1 py-1 text-[12px] text-ink-3">
+                  <Loader2 className="v2-spin size-3.5" />
+                  <span>正在加载执行步骤…</span>
+                </div>
+              ) : chapters.length > 0 ? (
+                chapters.map((ch) => <ChapterRow key={ch.id} chapter={ch} defaultOpen={false} />)
+              ) : purgedHint ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-ctl border border-line bg-page px-3 py-2 text-[12px] text-ink-3">
+                  <span>超过 24 小时的执行步骤已清理，完整记录可在旧页面查看。</span>
+                  {oldPageUrl ? (
+                    <a
+                      href={oldPageUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-brand-ink no-underline hover:underline"
+                    >
+                      <span>打开旧页面</span>
+                      <ExternalLink className="size-3" />
+                    </a>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>

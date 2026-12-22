@@ -1,32 +1,38 @@
 /**
- * 方案 A「静默舱」38px 顶栏（手机 46px）：
- * 正式签与虚线预览签、统一顶栏运行态胶囊、⌘K 入口与右侧单槽开关。
+ * 第一步顶栏（TopTabBar）：
+ * - 桌面 38px：工作标签栏（任务列表 + 已打开任务详情）与实时状态胶囊；
+ * - 手机 46px：左侧菜单按钮 + 详情页返回任务列表按钮 + 当前页标题 + 搜索与连接状态胶囊。
  */
 import * as React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Activity, Menu, PanelRight, Search, X } from 'lucide-react';
+import { ArrowLeft, Menu, RefreshCw, Search, X } from 'lucide-react';
 import {
   useActiveRunIds,
+  useBridgeMeta,
   useConnMeta,
-  useRightRail,
   useShellUi,
   useStore,
 } from '@v2/store';
 import { cn, IconButton } from '@v2/ui';
+import { evaluateBridgeHealth } from '@v2/features/runtime';
 import { matchV2Route } from '../routeTable';
 
 export interface TopTabBarProps {
   onOpenMobileMenu: () => void;
+  onManualResync?: () => void;
 }
 
-export function TopTabBar({ onOpenMobileMenu }: TopTabBarProps): React.ReactElement {
+export function TopTabBar({
+  onOpenMobileMenu,
+  onManualResync,
+}: TopTabBarProps): React.ReactElement {
   const store = useStore();
   const navigate = useNavigate();
   const location = useLocation();
   const ui = useShellUi();
   const conn = useConnMeta();
+  const { bridge } = useBridgeMeta();
   const activeRuns = useActiveRunIds();
-  const rightRail = useRightRail();
 
   React.useEffect(() => {
     store.syncActiveTabForPath(location.pathname);
@@ -45,40 +51,42 @@ export function TopTabBar({ onOpenMobileMenu }: TopTabBarProps): React.ReactElem
     }
   };
 
-  const handleToggleRuntime = (): void => {
-    if (rightRail.slot === 'runtime') {
-      store.closeRightRail();
-      return;
-    }
-    store.openRightRail('runtime', 'global', { title: '运行监视' });
-  };
-
+  const bridgeHealth = evaluateBridgeHealth(bridge);
   const connLabel =
-    conn.connState === 'live'
-      ? activeRuns.length > 0
-        ? `在做 ${activeRuns.length}`
-        : '在线'
-      : conn.connState === 'grace'
-        ? '更新重连中'
-        : conn.connState === 'halted'
-          ? '同步已暂停'
-          : conn.connState === 'offline'
-            ? '离线'
-            : '连接中';
+    conn.connState === 'halted'
+      ? '同步已暂停'
+      : conn.connState === 'offline'
+        ? '已断开'
+        : conn.connState === 'grace'
+          ? '重启重连中'
+          : bridgeHealth.level === 'stale'
+            ? '主进程离线较久'
+            : bridgeHealth.level === 'offline'
+              ? '主进程离线'
+              : bridgeHealth.level === 'degraded'
+                ? '对账降级'
+                : conn.connState === 'live'
+                  ? activeRuns.length > 0
+                    ? `在做 ${activeRuns.length}`
+                    : '在线'
+                  : '连接中';
 
   const connDot =
-    conn.connState === 'live'
-      ? activeRuns.length > 0
-        ? 'bg-brand'
-        : 'bg-ok'
-      : conn.connState === 'halted' || conn.connState === 'offline'
-        ? 'bg-err'
-        : 'bg-warn';
+    conn.connState === 'halted' || conn.connState === 'offline' || bridgeHealth.level === 'stale'
+      ? 'bg-err'
+      : bridgeHealth.level !== 'ok'
+        ? 'bg-warn'
+        : conn.connState === 'live'
+          ? activeRuns.length > 0
+            ? 'bg-brand'
+            : 'bg-ok'
+          : 'bg-warn';
 
+  const isTopicDetail = location.pathname.startsWith('/topics/');
   const mobileTitle =
     ui.tabs.find((t) => t.path === location.pathname)?.title ??
     matchV2Route(location.pathname)?.def.title ??
-    'Covey';
+    '任务列表';
 
   return (
     <header className="flex h-[46px] shrink-0 items-center justify-between gap-2 border-b border-line bg-page px-2 md:h-[38px] md:px-3">
@@ -92,14 +100,28 @@ export function TopTabBar({ onOpenMobileMenu }: TopTabBarProps): React.ReactElem
           <Menu />
         </IconButton>
 
-        {/* 桌面工作标签栏（正式签实边，预览签松石墨绿虚线边） */}
+        {isTopicDetail ? (
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="v2-focus inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border-0 bg-transparent px-2 text-[13px] font-medium text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit) md:hidden"
+          >
+            <ArrowLeft className="size-4" />
+            <span>列表</span>
+          </button>
+        ) : null}
+
+        {/* 桌面工作标签栏 */}
         <div
           role="tablist"
           aria-label="工作标签"
           className="hidden min-w-0 items-center gap-1 md:flex"
         >
           {ui.tabs.map((tab) => {
-            const active = location.pathname === tab.path;
+            const active =
+              location.pathname === tab.path ||
+              (tab.id === 'cockpit' &&
+                (location.pathname === '/' || location.pathname === '/topics'));
             return (
               <div
                 key={tab.id}
@@ -150,46 +172,29 @@ export function TopTabBar({ onOpenMobileMenu }: TopTabBarProps): React.ReactElem
         </span>
       </div>
 
-      {/* 右侧统一运行态胶囊与快捷操作 */}
+      {/* 右侧状态胶囊与快捷搜索 */}
       <div className="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
-          onClick={handleToggleRuntime}
+          onClick={onManualResync}
+          disabled={!onManualResync}
+          title={bridgeHealth.message || '点击重新同步最新状态'}
           className={cn(
-            'v2-focus v2-hit inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] border px-2.5 text-[12px] whitespace-nowrap transition-colors pointer-coarse:min-h-(--v2-hit)',
-            rightRail.slot === 'runtime'
-              ? 'border-brand bg-brand-tint font-medium text-brand-ink'
-              : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:bg-hover hover:text-ink',
+            'v2-focus v2-hit inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] border border-line bg-surface px-2.5 text-[12px] whitespace-nowrap text-ink-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)',
           )}
         >
           <span className={cn('size-2 rounded-full', connDot)} />
-          <Activity className="size-3.5" />
           <span className="tabular-nums">{connLabel}</span>
+          {onManualResync ? <RefreshCw className="size-3 text-ink-3" /> : null}
         </button>
 
         <IconButton
-          label="搜索命令面板"
+          label="搜索任务"
           size="sm"
           onClick={() => store.setCommandPaletteOpen(true)}
           className="md:hidden"
         >
           <Search />
-        </IconButton>
-
-        <IconButton
-          label={rightRail.slot ? '关闭右侧栏' : '打开运行监视'}
-          size="sm"
-          variant={rightRail.slot ? 'ghost' : 'quiet'}
-          onClick={() => {
-            if (rightRail.slot) {
-              store.closeRightRail();
-            } else {
-              store.openRightRail('runtime', 'global', { title: '运行监视' });
-            }
-          }}
-          className="hidden md:inline-flex"
-        >
-          <PanelRight />
         </IconButton>
       </div>
     </header>

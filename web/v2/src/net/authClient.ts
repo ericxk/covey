@@ -8,6 +8,7 @@ import {
   type ApprovalStatusResponse,
   type AuthCapabilities,
   type AuthDevice,
+  type AuthMeResponse,
 } from '@v2/shared';
 import { HubRequestError, type HubClient } from './hubClient';
 
@@ -120,6 +121,7 @@ export interface WaitForApprovalOptions {
 }
 
 export interface AuthClient {
+  getMe(signal?: AbortSignal): Promise<AuthMeResponse>;
   getCapabilities(signal?: AbortSignal): Promise<AuthCapabilities>;
   loginWithPasskey(deviceLabel?: string): Promise<AuthSessionResult>;
   registerPasskey(label?: string): Promise<{ ok: boolean; cred_id: string }>;
@@ -145,6 +147,13 @@ function decodeDescriptors(list?: RawDescriptor[]): PublicKeyCredentialDescripto
 
 export function createAuthClient(hub: HubClient): AuthClient {
   return {
+    getMe(signal?: AbortSignal): Promise<AuthMeResponse> {
+      return hub.request<AuthMeResponse>(`${AUTH_PREFIX}/me`, {
+        method: 'GET',
+        signal,
+      });
+    },
+
     getCapabilities(signal?: AbortSignal): Promise<AuthCapabilities> {
       return hub.request<AuthCapabilities>(`${AUTH_PREFIX}/capabilities`, {
         method: 'GET',

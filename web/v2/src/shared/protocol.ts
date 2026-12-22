@@ -1,5 +1,6 @@
 /**
- * Shared HTTP/WebSocket protocol constants, DTOs and error codes mirrored from covey/hub/protocol.py.
+ * Shared HTTP/WebSocket protocol constants, DTOs and error codes mirrored from covey/hub/protocol.py
+ * and frozen in Covey 2.0 Appendix A.
  */
 
 export const API_VERSION = 1 as const;
@@ -16,7 +17,8 @@ export const CSRF_HEADER = 'X-Covey-CSRF' as const;
 export const CSRF_VALUE = '1' as const;
 export const OP_ID_HEADER = 'X-Covey-Op-Id' as const;
 
-export const CLIENT_OP_SCOPE = 'web_op' as const;
+export const OP_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/u;
+export const QUESTION_TOKEN_PATTERN = /^[0-9A-Za-z_-]{6,128}$/u;
 
 export const WS_CLOSE_GOING_AWAY = 1001 as const;
 export const WS_CLOSE_SLOW_CONSUMER = 4008 as const;
@@ -29,6 +31,8 @@ export const WS_ENTITY_TYPES = [
   'project',
   'turn',
   'question',
+  'checkpoint',
+  'page_op',
   'timer',
   'account',
   'memory',
@@ -66,6 +70,11 @@ export const HUB_ERROR_CODES = [
 ] as const;
 
 export type HubErrorCode = (typeof HUB_ERROR_CODES)[number];
+
+/** Covey 2.0 第一步允许提交的 4 类写操作（撤回排队走 stop + job_id）。 */
+export const STEP1_WRITE_OPS = ['say', 'stop', 'recover', 'answer'] as const;
+
+export type Step1WriteOpKind = (typeof STEP1_WRITE_OPS)[number];
 
 export const HUB_WRITE_OPS = [
   'say',
@@ -146,6 +155,7 @@ export interface HubApiError {
 export type WsClientFrame =
   | {
       t: 'hello';
+      bot_id?: string;
       generation: string;
       after_seq: number;
       client_rev: string;
@@ -157,10 +167,35 @@ export type WsClientFrame =
   | { t: 'pong'; ts: number };
 
 export type WsServerFrame =
-  | { t: 'hello_ok'; generation: string; head_seq: number; min_seq: number; server_time: number }
-  | { t: 'resync_required'; reason: WsResyncReason; generation: string; head_seq: number }
+  | {
+      t: 'hello_ok';
+      bot_id?: string;
+      generation: string;
+      head_seq: number;
+      min_seq: number;
+      server_time: number;
+    }
+  | {
+      t: 'resync_required';
+      bot_id?: string;
+      reason: WsResyncReason;
+      generation: string;
+      head_seq: number;
+    }
+  | {
+      t: 'bridge';
+      bot_id?: string;
+      online: boolean;
+      at?: number | null;
+      version?: string | null;
+      copy_ok_at?: number | null;
+      reconcile_ok_at?: number | null;
+      reconcile_ms?: number | null;
+      reconcile_degraded?: boolean;
+    }
   | {
       t: 'delta';
+      bot_id?: string;
       generation: string;
       seq: number;
       entity: WsEntityType;
@@ -172,11 +207,13 @@ export type WsServerFrame =
   | { t: 'turn_live'; topic_id: string; job_key: string; track: number; live_state: Record<string, unknown> }
   | {
       t: 'turn_step';
+      bot_id?: string;
       job_key: string;
       step_seq: number;
       kind: 'tool' | 'thought' | 'stage' | 'note';
       status: 'running' | 'done' | 'failed';
       payload: Record<string, unknown>;
+      ts?: number;
     }
   | { t: 'hub_restarting'; grace_seconds: number; reason: string }
   | { t: 'ping'; ts: number }

@@ -18,10 +18,14 @@ export type {
 
 export {
   buildAllIndices,
+  buildPageOpIndices,
   buildProjectIndices,
   buildQuestionIndices,
   buildTopicIndices,
   buildTurnIndices,
+  compareTurnsChronological,
+  computeTopicTone,
+  isQuestionPending,
   isTopicInDesk,
   isTurnActive,
   repositionTopicId,
@@ -32,6 +36,7 @@ export {
 export type { TopicDomainIndices } from './reducer';
 
 export {
+  createInitialBridgeMeta,
   createInitialConnMeta,
   createInitialCursorMeta,
   createInitialMeta,
@@ -41,6 +46,7 @@ export {
 } from './schema';
 export type {
   AnyEntity,
+  BridgeMeta,
   ConnMeta,
   CursorMeta,
   EntityRecordMap,
@@ -57,12 +63,16 @@ export type {
 export {
   StoreProvider,
   useActiveRunIds,
+  useAllPageOpIds,
   useAllTopicIds,
+  useBridgeMeta,
+  useCheckpoint,
   useConnMeta,
   useCursorMeta,
   useDeskTopicIds,
   useInflightOps,
   useMeta,
+  usePageOp,
   usePendingQuestionIds,
   usePinnedTopicIds,
   useProject,
@@ -75,6 +85,9 @@ export {
   useTopic,
   useTopicDesk,
   useTopicIdByNumber,
+  useTopicPageOpIds,
+  useTopicQuestionIds,
+  useTopicTone,
   useTurn,
   useTurnLive,
   useTurnSteps,

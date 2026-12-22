@@ -11,6 +11,7 @@ import {
   HUB_ERROR_CODES,
   HUB_WRITE_OPS,
   OP_ID_HEADER,
+  OP_ID_PATTERN,
   OPS_PATH,
   UPLOADS_PATH,
   type BootstrapPayload,
@@ -23,8 +24,9 @@ import {
   type QuestionEntity,
   type SearchResponse,
   type TopicEntity,
+  type TopicTurnsResponse,
   type TurnEntity,
-  type TurnStepEntity,
+  type TurnStepsResponse,
   type WsResyncReason,
   WS_RESYNC_REASONS,
 } from '@v2/shared';
@@ -193,6 +195,7 @@ export class HubRequestError extends Error {
 
 export interface HubClientOptions {
   baseUrl?: string;
+  botId?: string;
   onUnauthorized?: (error: HubRequestError) => void;
 }
 
@@ -224,12 +227,14 @@ export interface HubClient {
   getTopicTurns(
     topicId: string,
     opts?: { beforeJobId?: string; limit?: number; foldWork?: boolean; signal?: AbortSignal },
-  ): Promise<{ items: TurnEntity[]; has_more?: boolean }>;
+  ): Promise<TopicTurnsResponse>;
+  getTurn(jobKey: string, signal?: AbortSignal): Promise<TurnEntity>;
   getTurnSteps(
     jobKey: string,
     afterSeq?: number,
     signal?: AbortSignal,
-  ): Promise<{ items: TurnStepEntity[] }>;
+    limit?: number,
+  ): Promise<TurnStepsResponse>;
   getProject(projectId: string, signal?: AbortSignal): Promise<ProjectEntity>;
   getQuestion(token: string, signal?: AbortSignal): Promise<QuestionEntity>;
   search(params: SearchParams, signal?: AbortSignal): Promise<SearchResponse>;
@@ -250,6 +255,13 @@ function joinUrl(baseUrl: string, path: string): string {
 
 export function createHubClient(options: HubClientOptions = {}): HubClient {
   const baseUrl = options.baseUrl ?? '';
+  const defaultBotId = options.botId?.trim() || '';
+
+  function appendBotQuery(path: string): string {
+    if (!defaultBotId) return path;
+    const sep = path.includes('?') ? '&' : '?';
+    return `${path}${sep}bot_id=${encodeURIComponent(defaultBotId)}`;
+  }
 
   async function request<T>(path: string, init: HubRequestOptions = {}): Promise<T> {
     const method = init.method ?? 'GET';
@@ -355,7 +367,7 @@ export function createHubClient(options: HubClientOptions = {}): HubClient {
     request,
 
     getBootstrap(signal?: AbortSignal): Promise<BootstrapPayload> {
-      return request<BootstrapPayload>(BOOTSTRAP_PATH, { method: 'GET', signal });
+      return request<BootstrapPayload>(appendBotQuery(BOOTSTRAP_PATH), { method: 'GET', signal });
     },
 
     async sendOp(req: HubOpRequest, opId?: string, signal?: AbortSignal): Promise<HubOpResponse> {
@@ -366,7 +378,13 @@ export function createHubClient(options: HubClientOptions = {}): HubClient {
         });
       }
       const resolvedOpId = opId && opId.trim() ? opId.trim() : generateOpId();
-      return request<HubOpResponse>(OPS_PATH, {
+      if (!OP_ID_PATTERN.test(resolvedOpId)) {
+        throw new HubRequestError(400, {
+          code: 'bad_request',
+          message: '操作号（op_id）格式无效，须为 8–64 位字母数字下划线或连字符',
+        });
+      }
+      return request<HubOpResponse>(appendBotQuery(OPS_PATH), {
         method: 'POST',
         body: req,
         opId: resolvedOpId,
@@ -375,32 +393,45 @@ export function createHubClient(options: HubClientOptions = {}): HubClient {
     },
 
     getTopic(topicId: string, signal?: AbortSignal): Promise<TopicEntity> {
-      return request<TopicEntity>(`${API_PREFIX}/topics/${encodeURIComponent(topicId)}`, {
-        method: 'GET',
-        signal,
-      });
+      return request<TopicEntity>(
+        appendBotQuery(`${API_PREFIX}/topics/${encodeURIComponent(topicId)}`),
+        {
+          method: 'GET',
+          signal,
+        },
+      );
     },
 
     getTopicByNumber(num: number, signal?: AbortSignal): Promise<TopicEntity> {
       const cleanNum = Math.trunc(num);
-      return request<TopicEntity>(`${API_PREFIX}/topics/by-number/${cleanNum}`, {
-        method: 'GET',
-        signal,
-      });
+      return request<TopicEntity>(
+        appendBotQuery(`${API_PREFIX}/topics/by-number/${cleanNum}`),
+        {
+          method: 'GET',
+          signal,
+        },
+      );
     },
 
     getTopicTurns(
       topicId: string,
       opts?: { beforeJobId?: string; limit?: number; foldWork?: boolean; signal?: AbortSignal },
-    ): Promise<{ items: TurnEntity[]; has_more?: boolean }> {
+    ): Promise<TopicTurnsResponse> {
       const qs = new URLSearchParams();
       if (opts?.beforeJobId) qs.set('before_job_id', opts.beforeJobId);
       if (opts?.limit !== undefined) qs.set('limit', String(opts.limit));
       if (opts?.foldWork) qs.set('fold_work', '1');
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
-      return request<{ items: TurnEntity[]; has_more?: boolean }>(
-        `${API_PREFIX}/topics/${encodeURIComponent(topicId)}/turns${suffix}`,
+      return request<TopicTurnsResponse>(
+        appendBotQuery(`${API_PREFIX}/topics/${encodeURIComponent(topicId)}/turns${suffix}`),
         { method: 'GET', signal: opts?.signal },
+      );
+    },
+
+    getTurn(jobKey: string, signal?: AbortSignal): Promise<TurnEntity> {
+      return request<TurnEntity>(
+        appendBotQuery(`${API_PREFIX}/turns/${encodeURIComponent(jobKey)}`),
+        { method: 'GET', signal },
       );
     },
 
@@ -408,26 +439,36 @@ export function createHubClient(options: HubClientOptions = {}): HubClient {
       jobKey: string,
       afterSeq?: number,
       signal?: AbortSignal,
-    ): Promise<{ items: TurnStepEntity[] }> {
-      const suffix = afterSeq !== undefined ? `?after_seq=${Math.max(0, Math.trunc(afterSeq))}` : '';
-      return request<{ items: TurnStepEntity[] }>(
-        `${API_PREFIX}/turns/${encodeURIComponent(jobKey)}/steps${suffix}`,
+      limit?: number,
+    ): Promise<TurnStepsResponse> {
+      const qs = new URLSearchParams();
+      if (afterSeq !== undefined) qs.set('after_seq', String(Math.max(0, Math.trunc(afterSeq))));
+      if (limit !== undefined) qs.set('limit', String(Math.max(1, Math.trunc(limit))));
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      return request<TurnStepsResponse>(
+        appendBotQuery(`${API_PREFIX}/turns/${encodeURIComponent(jobKey)}/steps${suffix}`),
         { method: 'GET', signal },
       );
     },
 
     getProject(projectId: string, signal?: AbortSignal): Promise<ProjectEntity> {
-      return request<ProjectEntity>(`${API_PREFIX}/projects/${encodeURIComponent(projectId)}`, {
-        method: 'GET',
-        signal,
-      });
+      return request<ProjectEntity>(
+        appendBotQuery(`${API_PREFIX}/projects/${encodeURIComponent(projectId)}`),
+        {
+          method: 'GET',
+          signal,
+        },
+      );
     },
 
     getQuestion(token: string, signal?: AbortSignal): Promise<QuestionEntity> {
-      return request<QuestionEntity>(`${API_PREFIX}/questions/${encodeURIComponent(token)}`, {
-        method: 'GET',
-        signal,
-      });
+      return request<QuestionEntity>(
+        appendBotQuery(`${API_PREFIX}/questions/${encodeURIComponent(token)}`),
+        {
+          method: 'GET',
+          signal,
+        },
+      );
     },
 
     search(params: SearchParams, signal?: AbortSignal): Promise<SearchResponse> {

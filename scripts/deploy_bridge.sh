@@ -81,7 +81,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 unset HTTPS_PROXY
 exec python3 -I - "$ROOT" "$@" <<'PY'
-import argparse, ast, atexit, fcntl, glob, json, os, re, shlex, shutil, socket, stat, subprocess, sys, time
+import argparse, ast, atexit, fcntl, glob, hashlib, json, os, re, shlex, shutil, socket, stat, subprocess, sys, time
 from pathlib import Path
 
 result = {"ok": False}
@@ -709,6 +709,153 @@ if not (release / "bin" / "covey_bridge.py").exists():
         what = "git archive"
     if pack.returncode:
         finish(error=f"{what} failed: {pack.stderr[-500:]}")
+
+
+def ensure_web_v2_dist(release_dir, repo_dir, data_dir, tmp_dir, run_dir):
+    """Build ``<release>/web/dist-v2`` strictly from the archived release's ``web/`` tree (never the dirty checkout).
+
+    Runs on host-local ``tmp_dir`` with lock-hashed ``node_modules`` reuse, writes the log to ``run_dir/web-v2-build.log``,
+    and atomically places ``dist-v2`` into the release before the restart gate or bootstrap runs.
+    """
+    release_web = release_dir / "web"
+    if not (release_web / "vite.v2.config.ts").is_file() or not (release_web / "package.json").is_file():
+        return {"ok": True, "skipped": True, "reason": "no web/vite.v2.config.ts"}
+    dist_dir = release_web / "dist-v2"
+    if (dist_dir / "index.html").is_file():
+        return {"ok": True, "cached": True, "dist": str(dist_dir)}
+
+    npm_bin = shutil.which("npm")
+    if not npm_bin:
+        return {"ok": False, "error": "npm is not on PATH"}
+
+    lock_file = release_web / "package-lock.json"
+    lock_sha = hashlib.sha256(lock_file.read_bytes()).hexdigest() if lock_file.is_file() else ""
+    lock_stamp = ".covey-lock.sha256"
+
+    def usable_deps(cand, allow_unstamped=False):
+        if not cand.is_dir() or not (cand / ".bin" / "vite").exists():
+            return False
+        if not lock_sha:
+            return True
+        stamp = cand / lock_stamp
+        if stamp.is_file():
+            try:
+                return stamp.read_text(encoding="utf-8").strip() == lock_sha
+            except OSError:
+                return False
+        return allow_unstamped
+
+    deps_dir, deps_source = None, ""
+    env_nm = os.environ.get("COVEY_WEB_NODE_MODULES", "").strip()
+    if env_nm:
+        cand = Path(env_nm)
+        if usable_deps(cand, allow_unstamped=True):
+            deps_dir, deps_source = cand, "env"
+
+    if deps_dir is None and lock_sha:
+        data_cand = data_dir / "web-node-modules" / lock_sha / "node_modules"
+        if usable_deps(data_cand, allow_unstamped=True):
+            deps_dir, deps_source = data_cand, "data_cache"
+
+    if deps_dir is None and lock_sha:
+        common_out = sh(["git", "rev-parse", "--git-common-dir"], cwd=repo_dir, timeout=15)
+        if common_out.returncode == 0 and common_out.stdout.strip():
+            common = Path(common_out.stdout.strip())
+            common = (repo_dir / common).resolve() if not common.is_absolute() else common
+            land_cand = common / "covey-land" / "web-node-modules" / lock_sha / "node_modules"
+            if usable_deps(land_cand, allow_unstamped=True):
+                deps_dir, deps_source = land_cand, "land_cache"
+
+    if deps_dir is None:
+        shared_root = data_dir / "web-node-modules"
+        shared_root.mkdir(parents=True, exist_ok=True)
+        cache_key = lock_sha or "nolock"
+        target_root = shared_root / cache_key
+        lock_fd = os.open(shared_root / "lock", os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            cached = target_root / "node_modules"
+            if usable_deps(cached, allow_unstamped=True):
+                deps_dir, deps_source = cached, "data_cache"
+            else:
+                temp_root = shared_root / f".install-{cache_key[:12]}-{os.getpid()}"
+                shutil.rmtree(temp_root, ignore_errors=True)
+                temp_root.mkdir(parents=True, exist_ok=True)
+                for fname in ("package.json", "package-lock.json", ".npmrc"):
+                    src = release_web / fname
+                    if src.is_file():
+                        shutil.copy2(src, temp_root / fname)
+                ci_cmd = [npm_bin, "ci", "--no-audit", "--no-fund"] if lock_file.is_file() else [
+                    npm_bin, "install", "--no-audit", "--no-fund"]
+                try:
+                    ci_done = sh(ci_cmd, cwd=temp_root, timeout=900, log="web-v2-npm-ci.log")
+                except subprocess.TimeoutExpired:
+                    shutil.rmtree(temp_root, ignore_errors=True)
+                    return {"ok": False, "error": "npm ci timed out after 900s (see web-v2-npm-ci.log)"}
+                if ci_done.returncode or not (temp_root / "node_modules" / ".bin" / "vite").exists():
+                    shutil.rmtree(temp_root, ignore_errors=True)
+                    tail = (ci_done.stderr or ci_done.stdout).strip()[-300:]
+                    return {"ok": False, "error": f"npm ci failed (exit {ci_done.returncode}): {tail}"}
+                if lock_sha:
+                    (temp_root / "node_modules" / lock_stamp).write_text(lock_sha + "\n", encoding="utf-8")
+                if target_root.exists():
+                    shutil.rmtree(temp_root, ignore_errors=True)
+                else:
+                    temp_root.rename(target_root)
+                deps_dir, deps_source = target_root / "node_modules", "npm_ci"
+                installs = sorted(
+                    (p for p in shared_root.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                for old_dir in installs[2:]:
+                    shutil.rmtree(old_dir, ignore_errors=True)
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+
+    stage = tmp_dir / f"web-v2-build-{os.getpid()}"
+    tmp_dest = release_web / f".dist-v2.tmp.{os.getpid()}"
+    try:
+        shutil.rmtree(stage, ignore_errors=True)
+        stage.mkdir(parents=True, exist_ok=True)
+        for fname in ("package.json", "package-lock.json", "vite.v2.config.ts", "tsconfig.v2.json", ".npmrc"):
+            src = release_web / fname
+            if src.is_file():
+                shutil.copy2(src, stage / fname)
+        if not (release_web / "v2").is_dir():
+            return {"ok": False, "error": "archived release is missing web/v2 directory"}
+        shutil.copytree(release_web / "v2", stage / "v2", symlinks=False)
+        (stage / "node_modules").symlink_to(deps_dir.resolve())
+        build_env = {**os.environ, "NODE_ENV": "production"}
+        try:
+            built = sh([npm_bin, "run", "build:v2"], cwd=stage, timeout=600, log="web-v2-build.log", env=build_env)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "npm run build:v2 timed out after 600s (see web-v2-build.log)"}
+        if built.returncode:
+            tail = (built.stderr or built.stdout).strip()[-300:]
+            return {"ok": False, "error": f"npm run build:v2 exited {built.returncode}: {tail}"}
+        built_dist = stage / "dist-v2"
+        if not (built_dist / "index.html").is_file():
+            return {"ok": False, "error": "build succeeded without dist-v2/index.html (see web-v2-build.log)"}
+        shutil.rmtree(tmp_dest, ignore_errors=True)
+        shutil.copytree(built_dist, tmp_dest, symlinks=False)
+        try:
+            tmp_dest.rename(dist_dir)
+        except OSError:
+            shutil.rmtree(tmp_dest, ignore_errors=True)
+            if not (dist_dir / "index.html").is_file():
+                return {"ok": False, "error": f"failed to place {dist_dir}"}
+        return {"ok": True, "cached": False, "dist": str(dist_dir), "deps_source": deps_source}
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        shutil.rmtree(tmp_dest, ignore_errors=True)
+
+
+web_v2 = ensure_web_v2_dist(release, repo, DATA, deploy_tmp_dir, run)
+result["web_v2"] = web_v2
+if not web_v2.get("ok"):
+    finish(error=f"web/dist-v2 build failed: {web_v2.get('error', 'unknown error')}")
 GATE_SECONDS = 300
 gate = Path(args.restart_gate) if args.restart_gate else None
 if gate is not None:

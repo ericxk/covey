@@ -1,16 +1,19 @@
 /**
- * 纯派生索引计算与分域增量重算助手，供 EntityStore 在 bootstrap 和增量 delta 时复用。
+ * 纯派生索引计算、列表 tone 推导与分域增量重算助手，供 EntityStore 在 bootstrap 和增量 delta 时复用。
  */
 import type {
+  PageOpEntity,
   ProjectEntity,
   QuestionEntity,
+  ToneKey,
   TopicDeskEntity,
   TopicEntity,
   TurnEntity,
 } from '@v2/shared';
 import type { StoreIndices } from './schema';
 
-const ACTIVE_TURN_STATUSES = new Set(['running', 'queued', 'cancel_requested']);
+const ACTIVE_TURN_STATUSES = new Set(['running', 'queued', 'waiting_workspace', 'cancel_requested']);
+const PENDING_QUESTION_STATUSES = new Set(['open', 'submitting', 'uncertain']);
 
 export function sameStringArray(a: readonly string[] | undefined, b: readonly string[]): boolean {
   if (!a || a.length !== b.length) return false;
@@ -46,6 +49,99 @@ export function isTopicInDesk(
 
 export function isTurnActive(turn: TurnEntity): boolean {
   return ACTIVE_TURN_STATUSES.has(turn.status);
+}
+
+export function isQuestionPending(question: Pick<QuestionEntity, 'status'>): boolean {
+  return PENDING_QUESTION_STATUSES.has(question.status);
+}
+
+function turnOrderTimestamp(turn: TurnEntity): number {
+  if (typeof turn.created_at === 'number' && Number.isFinite(turn.created_at) && turn.created_at > 0) {
+    return turn.created_at;
+  }
+  if (typeof turn.started_at === 'number' && Number.isFinite(turn.started_at) && turn.started_at > 0) {
+    return turn.started_at;
+  }
+  if (typeof turn.updated_at === 'number' && Number.isFinite(turn.updated_at) && turn.updated_at > 0) {
+    return turn.updated_at;
+  }
+  return 0;
+}
+
+function turnNumericJobId(turn: TurnEntity): number {
+  const raw = turn.job_id;
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0) return raw;
+  if (typeof raw === 'string' && /^[1-9]\d*$/u.test(raw.trim())) return Number(raw.trim());
+  return 0;
+}
+
+export function compareTurnsChronological(a: TurnEntity, b: TurnEntity): number {
+  const ta = turnOrderTimestamp(a);
+  const tb = turnOrderTimestamp(b);
+  if (ta !== tb) return ta - tb;
+  const ja = turnNumericJobId(a);
+  const jb = turnNumericJobId(b);
+  if (ja !== jb) return ja - jb;
+  return a.id.localeCompare(b.id);
+}
+
+/**
+ * 列表 tone 前端推导（严格对齐 Covey 2.0 附录 A4，主进程离线时列表仍准）：
+ * 排除 merged_into_job_id != null 与 never_started === true 的记录后，从上往下先中先算：
+ * 1. 有 open / uncertain 问题卡，或最新任务为 waiting_user → waiting
+ * 2. 有 running / cancel_requested → running
+ * 3. 有 queued / waiting_workspace → queued
+ * 4. 最新任务为 failed / interrupted → stopped
+ * 5. 最新任务为 cancelled → cancelled
+ * 6. 最新任务为 done / continued → done
+ * 7. 否则 → idle（若本地尚无任何任务与问题卡记录，则回退服务端给出的 fallbackTone 或 idle）
+ */
+export function computeTopicTone(
+  turns: readonly TurnEntity[],
+  questions: readonly QuestionEntity[],
+  fallbackTone?: ToneKey,
+): ToneKey {
+  if (turns.length === 0 && questions.length === 0) {
+    return fallbackTone ?? 'idle';
+  }
+
+  for (const q of questions) {
+    if (q.status === 'open' || q.status === 'uncertain') {
+      return 'waiting';
+    }
+  }
+
+  const validTurns = turns.filter((t) => {
+    const merged = t.merged_into_job_id;
+    const isMerged = merged !== null && merged !== undefined && String(merged).trim() !== '';
+    return !isMerged && t.never_started !== true;
+  });
+
+  if (validTurns.length === 0) {
+    return 'idle';
+  }
+
+  let latest = validTurns[0];
+  let hasRunning = false;
+  let hasQueued = false;
+  for (const t of validTurns) {
+    if (compareTurnsChronological(latest, t) < 0) {
+      latest = t;
+    }
+    if (t.status === 'running' || t.status === 'cancel_requested') {
+      hasRunning = true;
+    } else if (t.status === 'queued' || t.status === 'waiting_workspace') {
+      hasQueued = true;
+    }
+  }
+
+  if (latest.status === 'waiting_user') return 'waiting';
+  if (hasRunning) return 'running';
+  if (hasQueued) return 'queued';
+  if (latest.status === 'failed' || latest.status === 'interrupted') return 'stopped';
+  if (latest.status === 'cancelled') return 'cancelled';
+  if (latest.status === 'done' || latest.status === 'continued') return 'done';
+  return 'idle';
 }
 
 export interface TopicDomainIndices {
@@ -144,14 +240,14 @@ export function buildTurnIndices(turns: ReadonlyMap<string, TurnEntity>): {
 
   const topicTurnIds = new Map<string, readonly string[]>();
   for (const [topicId, list] of topicTurnBuckets.entries()) {
-    list.sort((a, b) => a.started_at - b.started_at || a.id.localeCompare(b.id));
+    list.sort(compareTurnsChronological);
     topicTurnIds.set(
       topicId,
       Object.freeze(list.map((item) => item.id)),
     );
   }
 
-  activeRuns.sort((a, b) => b.started_at - a.started_at || a.id.localeCompare(b.id));
+  activeRuns.sort((a, b) => compareTurnsChronological(b, a));
   return {
     topicTurnIds,
     activeRunIds: Object.freeze(activeRuns.map((t) => t.id)),
@@ -160,12 +256,71 @@ export function buildTurnIndices(turns: ReadonlyMap<string, TurnEntity>): {
 
 export function buildQuestionIndices(questions: ReadonlyMap<string, QuestionEntity>): {
   pendingQuestionIds: readonly string[];
+  topicQuestionIds: ReadonlyMap<string, readonly string[]>;
 } {
-  const pendingQuestions = Array.from(questions.values())
-    .filter((q) => q.status === 'open')
-    .sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id));
+  const pendingQuestions: QuestionEntity[] = [];
+  const byTopic = new Map<string, QuestionEntity[]>();
+
+  for (const q of questions.values()) {
+    if (q.status === 'held') continue;
+    if (PENDING_QUESTION_STATUSES.has(q.status)) {
+      pendingQuestions.push(q);
+    }
+    if (q.topic_id) {
+      const bucket = byTopic.get(q.topic_id) ?? [];
+      bucket.push(q);
+      byTopic.set(q.topic_id, bucket);
+    }
+  }
+
+  pendingQuestions.sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id));
+
+  const topicQuestionIds = new Map<string, readonly string[]>();
+  for (const [topicId, list] of byTopic.entries()) {
+    list.sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id));
+    topicQuestionIds.set(
+      topicId,
+      Object.freeze(list.map((q) => q.id)),
+    );
+  }
+
   return {
     pendingQuestionIds: Object.freeze(pendingQuestions.map((q) => q.id)),
+    topicQuestionIds,
+  };
+}
+
+export function buildPageOpIndices(pageOps: ReadonlyMap<string, PageOpEntity>): {
+  topicPageOpIds: ReadonlyMap<string, readonly string[]>;
+  allPageOpIds: readonly string[];
+} {
+  const all = Array.from(pageOps.values());
+  const byTopic = new Map<string, PageOpEntity[]>();
+  for (const op of all) {
+    if (!op.topic_id) continue;
+    const bucket = byTopic.get(op.topic_id) ?? [];
+    bucket.push(op);
+    byTopic.set(op.topic_id, bucket);
+  }
+
+  const compareAsc = (a: PageOpEntity, b: PageOpEntity): number =>
+    (a.n || 0) - (b.n || 0) ||
+    (a.created_at || 0) - (b.created_at || 0) ||
+    a.id.localeCompare(b.id);
+
+  const topicPageOpIds = new Map<string, readonly string[]>();
+  for (const [topicId, list] of byTopic.entries()) {
+    list.sort(compareAsc);
+    topicPageOpIds.set(
+      topicId,
+      Object.freeze(list.map((op) => op.id)),
+    );
+  }
+
+  all.sort((a, b) => compareAsc(b, a));
+  return {
+    topicPageOpIds,
+    allPageOpIds: Object.freeze(all.map((op) => op.id)),
   };
 }
 
@@ -210,6 +365,7 @@ export function buildAllIndices(tables: {
   projects: ReadonlyMap<string, ProjectEntity>;
   turns: ReadonlyMap<string, TurnEntity>;
   questions: ReadonlyMap<string, QuestionEntity>;
+  pageOps?: ReadonlyMap<string, PageOpEntity>;
   resolveTopic?: (topic: TopicEntity) => TopicEntity;
   resolveDesk?: (topicId: string) => TopicDeskEntity | undefined;
 }): StoreIndices {
@@ -220,11 +376,13 @@ export function buildAllIndices(tables: {
   const projectPart = buildProjectIndices(tables.projects);
   const turnPart = buildTurnIndices(tables.turns);
   const questionPart = buildQuestionIndices(tables.questions);
+  const pageOpPart = buildPageOpIndices(tables.pageOps ?? new Map());
 
   return {
     ...topicPart,
     ...projectPart,
     ...turnPart,
     ...questionPart,
+    ...pageOpPart,
   };
 }
