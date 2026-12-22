@@ -19,14 +19,15 @@ from covey.core import spoken, turn_source
 from covey.core.attachments import message_words
 from covey.core.jobs import job_field, job_path, read_job_record
 from covey.core.memory_gate import Proof, Proven, kept_to
-from covey.core.message_ref import EDIT_HEAD
+from covey.core.message_ref import EDIT_HEAD, RECALL_HEAD
 
 _SENTENCE = re.compile(r"[^。！？!?；;\n]*(?:[。！？!?；;]+|\n|$)")
 # A line of a list: its mark (1. - （2） 一、 ①), or pushed in under the one above.
 _LISTED = re.compile(r"\s+\S|[-*+]\s|[•·①-⑳]|[（(]?\d{1,2}[.、)）](?!\d)|[一二三四五六七八九十]+、")
 # What a text with other people's words in it says of them: a merged forward's whole (feishu/forward.py; the short form
-# 「[合并转发 3 条]」 has none), and a group's messages taken as one (app/app.py).
-_OTHERS_TOO = re.compile(r"合并转发消息，共 \d+ 条记录|收到一条合并转发消息|同话题串连续消息（合并判定）")
+# 「[合并转发 3 条]」 has none), a group's messages taken as one (app/app.py), the message quoted outside Feishu
+# (app/channels/plain_presenter.py).
+_OTHERS_TOO = re.compile(r"合并转发消息，共 \d+ 条记录|收到一条合并转发消息|同话题串连续消息（合并判定）|\[引用消息\]")
 
 
 def by_click(access, open_id: str, via: str, *, question: str = "") -> Proven | None:
@@ -91,16 +92,21 @@ def sentences_of(quote, text) -> str:
 def old_words(job, state_dir=None) -> str:
     """The words of who sent the turn of ``job`` (a job or its record) of a release before ``spoken``, out of its
     ``user_text``: of an answer's turn what he answered and added, once its question record (under ``state_dir``) tells them
-    from the questions exactly; of a feedback the feedback. '' where his words cannot be told from the Bridge's or a model's:
-    a hand-on, an edited message, a merged forward, an answer whose questions are not found."""
-    from covey.app.answers import ANSWER_START, FEEDBACK_START, answer_parts
+    from the questions exactly; of a feedback the feedback and the notes he added. '' where his words cannot be told from the
+    Bridge's or a model's: a hand-on, an edited or recalled message, a merged forward or quoted message, an answer the butler
+    gave, or one whose questions are not found."""
+    from covey.app.answers import ANSWER_START, DELEGATE_ANSWER, FEEDBACK_START, NOTE_SECTION, RELAYED_HEADS, SKIPPED, answer_parts
     from covey.app.turns.answer_cards import asked_questions
 
     said = str(job_field(job, "user_text"))
-    if turn_source.kind(job) == turn_source.HANDOVER or said.lstrip().startswith(EDIT_HEAD) or _OTHERS_TOO.search(said):
+    if (turn_source.kind(job) == turn_source.HANDOVER or turn_source.via(job) == "butler" or _OTHERS_TOO.search(said)
+            or said.lstrip().startswith((EDIT_HEAD, RECALL_HEAD))):
         return ""
+    # What the butler or a lead sent on while it waited stands last (app/answers.py answer_message): theirs, to the end.
+    said = re.split("|".join(rf"\n\n{head}" for head in RELAYED_HEADS.values()), said, maxsplit=1)[0]
     if said.startswith(FEEDBACK_START):
-        return said[len(FEEDBACK_START):]
+        first, *rest = NOTE_SECTION.split(said[len(FEEDBACK_START):])
+        return "\n".join(filter(None, map(message_words, (first, *rest[1::2]))))
     if not said.lstrip().startswith(ANSWER_START):
         return message_words(said)  # Not an answer's: no question record to read (a topic's every turn is read when it is tidied).
     # A turn run again has an id of its own; its source still names the question.
@@ -110,7 +116,7 @@ def old_words(job, state_dir=None) -> str:
     parts = answer_parts(said, asked)
     if not asked or [text for kind, text in parts if kind == "question"] != asked:
         return ""
-    return "\n".join(text for kind, text in parts if kind in ("answer", "note"))
+    return "\n".join(text for kind, text in parts if kind in ("answer", "note") and text not in (SKIPPED, DELEGATE_ANSWER))
 
 
 def turn_rows(state_dir, record) -> list:

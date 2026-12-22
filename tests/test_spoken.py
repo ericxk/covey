@@ -17,6 +17,7 @@ from support.records import write_topic
 from support.state_db import db_home, file_home
 from test_butler import BUTLER, CHAT, ButlerUnifiedCase
 
+from covey.app.answers import FEEDBACK_START
 from covey.app.butler import butler_asks
 from covey.app.memory import memory_proof, memory_turn
 from covey.app.steer.source_watch import SourceWatch
@@ -26,7 +27,7 @@ from covey.core.deliveries import update_delivery, written_since
 from covey.core.groups import activated, save_group
 from covey.core.jobs import find_job_record, upsert_job_record
 from covey.core.memory_gate import Proof
-from covey.core.message_ref import EDIT_HEAD
+from covey.core.message_ref import EDIT_HEAD, RECALL_HEAD
 from covey.core.state import write_json
 from covey.core.topics import remember_topic_message
 from covey.feishu.media import MERGE_FORWARD_TYPE, enrich_incoming_event
@@ -312,10 +313,31 @@ class OldRecordTest(unittest.TestCase):
                 ("a-merged-forward", dict(user_text=OLD_FORWARD), []),
                 ("one-in-a-group-of-his", dict(user_text="【发送人：用户本人】\n\n" + OLD_FORWARD), []),
                 ("a-groups-messages-taken-as-one", dict(user_text="同话题串连续消息（合并判定）：\n同事甲：" + THEIRS + "\n\n" + HIS), []),
+                ("a-message-quoted-outside-feishu", dict(user_text=f"[引用消息]\n{THEIRS}\n\n{HIS}"), []),
+                ("a-recalled-one", dict(user_text=f"{RECALL_HEAD}不要再按它做：「{HIS}」"), []),
+                ("a-feedback", dict(user_text=FEEDBACK_START + HIS), [HIS]),
                 ("a-forward-in-short-with-his-words", dict(user_text="[合并转发 2 条]\n" + HIS), ["[合并转发 2 条]\n" + HIS]),
                 ("nobody-said", dict(user_text=HIS, spoken=[]), [])):
             with self.subTest(name):
                 self.assertEqual(self.rows(**record), his)
+
+    def test_what_was_sent_on_to_him_beside_an_answer_or_a_feedback_is_not_his(self):
+        """As the release before wrote them (``answer_message``): the butler's and a lead's notes last, his own before."""
+        from covey.app.answers import SKIPPED, answer_message, set_aside_answers
+
+        question, picked = {"id": "q", "question": "先做哪个"}, {"q": {"answers": [HIS]}}
+        his, relayed = {"text": "先看日志"}, [{"text": THEIRS + "\n\n用户另外补充：\n" + THEIRS, "by": by} for by in ("butler", "lead")]
+        source = turn_source.make(turn_source.ANSWER, asserted_by=turn_source.PARTY_OWNER, origin={"question": "ab" * 8})
+        for name, answers, feedback, notes, words in (
+                ("feedback", picked, HIS, relayed, HIS), ("feedback-and-a-note", picked, HIS, [*relayed, his], HIS + "\n先看日志"),
+                ("answer", picked, "", [*relayed, his], HIS + "\n先看日志"),
+                ("skipped", set_aside_answers([question]), "", [his], "先看日志")):
+            with self.subTest(name), mock.patch("covey.app.turns.answer_cards.asked_questions", return_value=["先做哪个"]):
+                shown, *_ = answer_message({"questions": [question]}, answers, feedback, notes)
+                self.assertIn(THEIRS if relayed[0] in notes else SKIPPED, shown)
+                self.assertEqual(self.rows(user_text=shown, message_id="answer-" + "ab" * 8, turn_source=source), [words])
+                # The butler's answer for him: its words and its pick.
+                self.assertEqual(self.rows(user_text=shown, message_id="answer-" + "ab" * 8, turn_source={**source, "via": "butler"}), [])
 
     def test_an_answers_question_is_found_by_the_turns_source(self):
         """A turn run again has an id of its own; Feishu's text may keep Windows line ends."""

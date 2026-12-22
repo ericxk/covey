@@ -46,7 +46,7 @@ from pathlib import Path
 
 from covey.core import state_router, turn_source
 from covey.core.loops import every
-from covey.core.message_ref import EDIT_HEAD, is_feishu_message_id
+from covey.core.message_ref import EDIT_HEAD, RECALL_HEAD, is_feishu_message_id
 from covey.core.source_book import GRACE_SECONDS, MAX_AGE_SECONDS, Watched
 from covey.core.spoken import said
 from covey.feishu.messenger import CardWriteOp, deliver_card
@@ -65,7 +65,6 @@ def preview(text) -> str:
 
 
 ANSWERED_LINE = "你撤回了这条消息，但它已经作为回答提交（或随回答交给了模型），撤回不影响它。"
-RECALL_HEAD = "【用户撤回了刚才那条补充】"  # The web page reads it and EDIT_HEAD off a topic's line (app/web/web_said.py).
 
 
 def edited_text(text) -> str:

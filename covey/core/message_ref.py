@@ -23,6 +23,7 @@ from covey.core.channel_ids import (
 FEISHU_MESSAGE_ID_RE = re.compile(r"om_[A-Za-z0-9_-]+")
 # What an edited message's text begins with as it reaches a model (app/steer/source_watch.py edited_text): the Bridge's words.
 EDIT_HEAD = "【用户编辑了刚才的消息】修改后的全文如下，以它为准；按原文已经做了的部分，需要时调整："
+RECALL_HEAD = "【用户撤回了刚才那条补充】"  # And a recalled supplement's (recalled_text). The web page reads both off a topic's line.
 
 
 def is_synthetic_message_id(value) -> bool:
