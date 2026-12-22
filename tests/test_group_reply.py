@@ -778,10 +778,11 @@ class ReviewRegressionsTests(UnifiedCase):
 
             def gen_empty(_ctx, j, _sid, _prog):
                 write_json(Path(j.checkpoint_path), {"phase": "done", "no_reply": True, "requires_user": False})
-                return RunResult("", "sid-1", outcome=ExecutionOutcome(
+                outcome = ExecutionOutcome(
                     "failed", "output_missing", identity_confirmed=True, cleanup_confirmed=True,
                     protection_confirmed=True, resume_allowed=False,
-                ))
+                )
+                return RunResult(outcome.summary(), "sid-1", is_error=True, outcome=outcome)  # As the backends return it.
 
             harness.app.runs.generate_reply_for_worker = gen_empty
             harness.run(job)
@@ -1256,7 +1257,7 @@ class ReviewRegressionsTests(UnifiedCase):
             ("user", "oc_bad_chat"),
         ])
 
-    def test_personal_group_pure_at_excluded_and_is_error_output_missing_not_silenced(self):
+    def test_personal_group_pure_at_excluded_and_a_turn_that_broke_off_is_not_silenced(self):
         runs_inst = self.app.apps["claude"].runs
         self.access.spaces = dataclasses.replace(spaces.DEFAULT, personal_groups=frozenset({"oc_pers_q"}))
         pers_job = SimpleNamespace(chat_id="oc_pers_q", topic_id="3" * 64, group_card_hold=True, group_listen=False,
@@ -1296,17 +1297,15 @@ class ReviewRegressionsTests(UnifiedCase):
                 sessions_dir=j.sessions_dir, **fields,
             )
 
-            def gen_errored_empty(_ctx, j, _sid, _prog):
+            def gen_broken_off(_ctx, j, _sid, _prog):
                 write_json(Path(j.checkpoint_path), {"phase": "done", "no_reply": True, "requires_user": False})
-                return RunResult(
-                    "", "sid-err", is_error=True, error="backend_crash",
-                    outcome=ExecutionOutcome(
-                        "failed", "output_missing", identity_confirmed=True, cleanup_confirmed=True,
-                        protection_confirmed=True, resume_allowed=False,
-                    ),
+                outcome = ExecutionOutcome(
+                    "failed", "process_exit", identity_confirmed=True, cleanup_confirmed=True,
+                    protection_confirmed=True, resume_allowed=False,
                 )
+                return RunResult(outcome.summary(), "sid-err", is_error=True, outcome=outcome)
 
-            harness.app.runs.generate_reply_for_worker = gen_errored_empty
+            harness.app.runs.generate_reply_for_worker = gen_broken_off
             harness.run(job)
             rec = find_job_record(harness.ctx.state_dir, job.message_id)
             self.assertNotEqual(rec.get("quiet_skip"), True)

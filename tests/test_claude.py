@@ -128,6 +128,14 @@ class ClaudeAlignmentTests(unittest.TestCase):
         diag = self.ctx.state_dir / "claude-diagnostics" / (RUN + ".json")
         self.assertEqual(diag.stat().st_mode & 0o777, 0o600)
 
+    def test_a_cli_that_ended_before_its_result_broke_off(self):
+        """Not ``output_missing``, a turn that ended properly with no text: a group's is let pass in silence when its model
+        chose not to reply (app/turns/turn_settle.py), one that broke off never is."""
+        for rc, category in ((1, "process_exit"), (0, "root_incomplete")):
+            with self.subTest(rc=rc):
+                answer = self.finish_rows([{"type": "system", "subtype": "init", "session_id": SID}, assistant()], rc=rc)
+                self.assertEqual((answer.is_error, answer.outcome.error_code), (True, category))
+
     def test_identity_and_complete_text_required(self):
         initial = {"type": "system", "subtype": "init", "session_id": SID}
         for rows in (

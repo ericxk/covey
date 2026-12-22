@@ -355,6 +355,8 @@ class ClaudeReplyState:
     def finish(self, rc, *, cleanup, failure=None, stopped=False):
         """The run's outcome. ``stopped``: the Bridge stopped a CLI that had not exited after a
         settled result, so its exit code says nothing about the turn."""
+        if failure is None and self.result is None:  # It broke off before its result: not a turn that ended with no text.
+            failure = ("failed", "root_incomplete" if rc == 0 else "process_exit")
         status, code = failure or result_failure(self.result)
         if self.policy_event:
             status, code = "cancelled", "policy_" + self.policy_event["kind"]

@@ -198,9 +198,10 @@ def _settle_status(turn, result, job, outcome, reply, is_error, *, ctx=None, run
                         or getattr(job, "native_question_deferred", False)
                         or getattr(job, "native_question_active", False))
     group_eligible = _group_quiet_eligible(ctx, job, runtime)
+    # A turn that ended properly with nothing to say: every backend reports it as the failure ``output_missing``, its text
+    # the words of that failure. One that broke off has a code of its own (process_exit, root_incomplete ...) and is said.
     output_missing_no_reply = (
-        not is_error and not str(getattr(result, "text", "") or "").strip()
-        and outcome is not None and outcome.error_code == "output_missing" and result.public_reply is None
+        outcome is not None and outcome.error_code == "output_missing" and result.public_reply is None
         and group_eligible and cp.get("no_reply") is True and not needs_owner(cp) and not has_question
     )
     held = result.public_reply is not None and turn.verified_delivery is None
