@@ -28,6 +28,11 @@ CHECKPOINT_BYTES = 4 * 1024 * 1024
 CHECKPOINT_SECONDS = 30.0
 TRUNCATE_IDLE = 60.0
 TRUNCATE_BYTES = 16 * 1024 * 1024
+# Non-quiet writes to these tables (plus workflows rows whose entity_id starts with "page_op:") advance meta.last_delta_seq.
+DELTA_TABLES = frozenset({"turns", "checkpoints", "topics", "questions"})
+PAGE_OP_TERMINAL_STATES = ("done", "failed", "expired", "uncertain")
+CLEANUP_BATCH = 5000
+CLEANUP_MAX_BATCHES = 20
 # SQLite's primary result codes (sqlite3.h) and, for a Python before 3.11 (no sqlite_errorcode), their messages' words.
 CODE_KINDS = {10: "lost", 14: "lost", 11: "corrupt", 26: "corrupt", 13: "full", 5: "locked", 6: "locked"}
 MESSAGE_KINDS = (
@@ -105,6 +110,10 @@ class Database:
     def min_changes_seq(self) -> int:
         return int(self.meta.get("min_changes_seq", "1"))
 
+    @property
+    def last_delta_seq(self) -> int:
+        return int(self.meta.get("last_delta_seq", "0"))
+
     def sizes(self) -> dict:
         found = {}
         for name, path in (("db_bytes", self.path), ("wal_bytes", Path(f"{self.path}-wal"))):
@@ -153,13 +162,25 @@ class Database:
         quiet: int = 0,
         payload_json: str = "{}",
     ) -> int:
-        """Append one row into ``changes`` within the caller's active transaction and return its ``seq``."""
+        """Append one row into ``changes`` within the caller's active transaction and return its ``seq``.
+
+        Non-quiet changes to pushable page-delta entities atomically advance ``meta.last_delta_seq`` in the same
+        transaction so change-stream consumers can skip heartbeats and step frames without false cursor expiry.
+        """
         cur = self.conn.execute(
             "INSERT INTO changes(entity_type, entity_id, op, revision, quiet, payload_json, ts) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (entity_type, entity_id, op, revision, quiet, payload_json, time.time()),
         )
-        return int(cur.lastrowid)
+        seq = int(cur.lastrowid)
+        if not quiet and (
+            entity_type in DELTA_TABLES
+            or (entity_type == "workflows" and entity_id.startswith("page_op:"))
+        ):
+            val = str(seq)
+            self.conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('last_delta_seq', ?)", (val,))
+            self.meta["last_delta_seq"] = val
+        return seq
 
     def reserve_card_seq(self, channel_id: str, card_id: str, field: str = "seq") -> dict:
         """Atomically increment ``seq`` or ``config_seq`` in ``card_sequences`` inside a short ``BEGIN IMMEDIATE`` (does not append to ``changes``)."""
@@ -224,7 +245,89 @@ class Database:
             "generation": self.generation,
             "min_changes_seq": min_seq,
             "latest_seq": self.latest_change_seq(),
+            "last_delta_seq": self.last_delta_seq,
         }
+
+    def cleanup_expired(
+        self,
+        cutoff: float,
+        batch_size: int = CLEANUP_BATCH,
+        max_batches: int = CLEANUP_MAX_BATCHES,
+    ) -> dict[str, int]:
+        """Delete rows older than ``cutoff`` from ``changes``, ``turn_steps`` and terminal ``page_op`` workflows.
+
+        Expired ``turn_steps`` and terminal ``page_op`` rows are deleted directly by SQL without writing ``changes``
+        rows (never deleting ``accepted`` or ``running`` ops). Trimming ``changes`` advances ``meta.min_changes_seq``
+        monotonically inside the same transaction.
+        """
+        counts = {"changes": 0, "turn_steps": 0, "page_ops": 0}
+        has_work = (
+            self.conn.execute("SELECT 1 FROM changes WHERE ts < ? LIMIT 1", (cutoff,)).fetchone() is not None
+            or self.conn.execute("SELECT 1 FROM turn_steps WHERE ts < ? LIMIT 1", (cutoff,)).fetchone() is not None
+            or self.conn.execute(
+                "SELECT 1 FROM workflows WHERE kind = 'page_op' "
+                "AND state IN ('done', 'failed', 'expired', 'uncertain') AND updated_at < ? LIMIT 1",
+                (cutoff,),
+            ).fetchone() is not None
+        )
+        if not has_work:
+            return counts
+        for _ in range(max_batches):
+            meta_before = dict(self.meta)
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                old_changes = self.conn.execute(
+                    "SELECT seq FROM changes WHERE ts < ? ORDER BY ts ASC, seq ASC LIMIT ?",
+                    (cutoff, batch_size),
+                ).fetchall()
+                c_del = 0
+                if old_changes:
+                    seqs = [int(r[0]) for r in old_changes]
+                    placeholders = ",".join("?" for _ in seqs)
+                    cur = self.conn.execute(f"DELETE FROM changes WHERE seq IN ({placeholders})", seqs)
+                    c_del = max(0, int(cur.rowcount))
+                    new_min = max(self.min_changes_seq, max(seqs) + 1)
+                    if new_min != self.min_changes_seq:
+                        val = str(new_min)
+                        self.conn.execute(
+                            "INSERT OR REPLACE INTO meta(k, v) VALUES ('min_changes_seq', ?)",
+                            (val,),
+                        )
+                        self.meta["min_changes_seq"] = val
+
+                s_cur = self.conn.execute(
+                    "DELETE FROM turn_steps WHERE rowid IN ("
+                    "SELECT rowid FROM turn_steps WHERE ts < ? ORDER BY ts ASC LIMIT ?)",
+                    (cutoff, batch_size),
+                )
+                s_del = max(0, int(s_cur.rowcount))
+
+                p_cur = self.conn.execute(
+                    "DELETE FROM workflows WHERE rowid IN ("
+                    "SELECT rowid FROM workflows WHERE kind = 'page_op' "
+                    "AND state IN ('done', 'failed', 'expired', 'uncertain') "
+                    "AND updated_at < ? ORDER BY updated_at ASC LIMIT ?)",
+                    (cutoff, batch_size),
+                )
+                p_del = max(0, int(p_cur.rowcount))
+
+                if c_del or s_del or p_del:
+                    self.conn.execute("COMMIT")
+                    self.dirty = True
+                else:
+                    self.conn.execute("ROLLBACK")
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    self.conn.execute("ROLLBACK")
+                self.meta.clear()
+                self.meta.update(meta_before)
+                raise
+            counts["changes"] += c_del
+            counts["turn_steps"] += s_del
+            counts["page_ops"] += p_del
+            if c_del < batch_size and s_del < batch_size and p_del < batch_size:
+                break
+        return counts
 
     def copy_to(self, tmp: Path) -> dict:
         """Copy the database as of now into ``tmp`` (``sqlite3.backup()``): the part of a backup that needs the open
@@ -293,12 +396,22 @@ def migrate(conn: sqlite3.Connection) -> dict[str, str]:
             if number > current:
                 for statement in statements:
                     conn.execute(statement)
+        for statement in schema.ENSURE_INDEXES:
+            conn.execute(statement)
         meta["schema_version"] = str(version.SCHEMA_VERSION)
         meta["epoch"] = str(int(meta.get("epoch", "0")) + 1)
         meta.setdefault("generation", uuid.uuid4().hex)
         meta.setdefault("min_changes_seq", "1")
+        if "last_delta_seq" not in meta:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM changes WHERE quiet = 0 AND "
+                "(entity_type IN ('turns', 'checkpoints', 'topics', 'questions') "
+                "OR (entity_type = 'workflows' AND entity_id LIKE 'page_op:%'))"
+            ).fetchone()
+            meta["last_delta_seq"] = str(int(row[0]) if row and row[0] is not None else 0)
         meta.setdefault("next_topic_number", "1")
         meta.setdefault("next_job_id", "1")
+        meta.setdefault("next_page_op", "1")
         conn.executemany("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", sorted(meta.items()))
         conn.execute("COMMIT")
     except BaseException:

@@ -452,12 +452,23 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (3, SCHEMA_V3_DDL),
 )
 
+# Additive indexes applied idempotently on every open/migrate without bumping SCHEMA_VERSION so an older v3 core can
+# always reopen the same database file on rollback.
+ENSURE_INDEXES: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_turns_updated          ON turns(updated_at)",
+    "CREATE INDEX IF NOT EXISTS idx_changes_entity_seq     ON changes(entity_type, seq)",
+    "CREATE INDEX IF NOT EXISTS idx_questions_updated      ON questions(updated_at)",
+    "CREATE INDEX IF NOT EXISTS idx_workflows_kind_updated ON workflows(kind, updated_at)",
+)
+
 
 def create_tables(conn: sqlite3.Connection) -> None:
-    """Every table of every version on an empty database (``conn``): what ``migrate`` leaves a new one."""
+    """Every table and additive index on an empty database (``conn``): what ``migrate`` leaves a new one."""
     for _number, statements in MIGRATIONS:
         for statement in statements:
             conn.execute(statement)
+    for statement in ENSURE_INDEXES:
+        conn.execute(statement)
 
 
 @functools.cache

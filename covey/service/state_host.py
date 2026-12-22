@@ -55,6 +55,7 @@ RELEASE = Path(__file__).resolve().parents[2]
 CHILD_ENV = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ")  # All a process of the standard library needs.
 NUMBER = re.compile(r"^(SERVICE_VERSION|SCHEMA_VERSION|CLIENT_PROTO) = (\d+)\s*$", re.M)
 NUMBERS = {}  # {release: its numbers}: a release's files never change.
+PAGE_SERVICE_VERSION = 7
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,7 @@ class Target:
     python: str
     lock_root: str | None
     env: tuple[tuple[str, str], ...]
+    page: bool = False
 
     @property
     def socket(self) -> Path:
@@ -100,32 +102,73 @@ def target_of(manifest: dict, environ) -> Target | None:
                   tuple(sorted((name, value) for name, value in environ.items() if name in CHILD_ENV)))
 
 
+def page_target_of(manifest: dict, environ) -> Target | None:
+    """The host-local page-database Target for ``manifest`` in ``environ`` (v7+ releases), or None."""
+    main = target_of(manifest, environ)
+    if main is None or release_numbers(main.release).get("SERVICE_VERSION", 0) < PAGE_SERVICE_VERSION:
+        return None
+    return Target(
+        place.page_state_dir(main.state_dir),
+        main.release,
+        main.python,
+        main.lock_root,
+        main.env,
+        page=True,
+    )
+
+
+def targets_of(manifest: dict, environ) -> tuple[Target, ...]:
+    """Every state-service Target managed for ``manifest``: its main database and (on v7+) its host-local page DB."""
+    main = target_of(manifest, environ)
+    if main is None:
+        return ()
+    page = page_target_of(manifest, environ)
+    return (main, page) if page is not None else (main,)
+
+
 def launch(target: Target) -> subprocess.Popen:
     """``serve`` for ``target`` from its release, in a session of its own (a Manager or Bridge that goes leaves it
-    running), with local-disk ``state.log`` and ``--local-dir``/``--log-dir`` passed for v2+ releases."""
+    running), with local-disk ``state.log`` and ``--local-dir``/``--log-dir`` passed for v2+ main targets; page-DB
+    targets always live on local disk and have their 0700 state directory created before startup."""
     folder = place.folder(target.state_dir)
-    with contextlib.suppress(OSError):
-        folder.mkdir(mode=0o700, exist_ok=True)
-    try:
-        log_path = local_paths.state_log(target.state_dir, probe_write=False)
-    except OSError:
+    if target.page:
+        allow_tmp = target.state_dir.parts[:2] == ("/", "tmp")
+        place.ensure_private_dir(target.state_dir, allow_unsticky_parent=allow_tmp)
+        place.ensure_private_dir(folder, allow_unsticky_parent=allow_tmp)
         log_path = folder / place.LOG
-    try:
-        local_dir = local_paths.state_db_dir(target.state_dir, probe_write=False)
-    except OSError:
-        local_dir = folder
-    argv = [
-        target.python,
-        "-B",
-        str(target.release / ENTRY),
-        "serve",
-        "--state-dir",
-        str(target.state_dir),
-        "--lock-root",
-        target.lock_root or "",
-    ]
-    if release_numbers(target.release).get("SERVICE_VERSION", 0) >= 2:
-        argv.extend(["--local-dir", str(local_dir), "--log-dir", str(log_path.parent)])
+        argv = [
+            target.python,
+            "-B",
+            str(target.release / ENTRY),
+            "serve",
+            "--state-dir",
+            str(target.state_dir),
+            "--lock-root",
+            target.lock_root or "",
+        ]
+    else:
+        with contextlib.suppress(OSError):
+            folder.mkdir(mode=0o700, exist_ok=True)
+        try:
+            log_path = local_paths.state_log(target.state_dir, probe_write=False)
+        except OSError:
+            log_path = folder / place.LOG
+        try:
+            local_dir = local_paths.state_db_dir(target.state_dir, probe_write=False)
+        except OSError:
+            local_dir = folder
+        argv = [
+            target.python,
+            "-B",
+            str(target.release / ENTRY),
+            "serve",
+            "--state-dir",
+            str(target.state_dir),
+            "--lock-root",
+            target.lock_root or "",
+        ]
+        if release_numbers(target.release).get("SERVICE_VERSION", 0) >= 2:
+            argv.extend(["--local-dir", str(local_dir), "--log-dir", str(log_path.parent)])
     with open_log_fd(log_path) as fd:
         return subprocess.Popen(
             argv,
@@ -213,8 +256,8 @@ def hold(target: Target, now: float, include_exits: bool = True) -> tuple[str, f
 class Keeper:
     """One launcher's look after one state directory's service (see the module)."""
 
-    def __init__(self, log, own_version: int = version.SERVICE_VERSION):
-        self.log, self.own_version = log, own_version
+    def __init__(self, log, own_version: int = version.SERVICE_VERSION, label: str = "state service"):
+        self.log, self.own_version, self.label = log, own_version, label
         self.lock = threading.Lock()
         self.work = None  # The thread doing what the last pass decided.
         self.child, self.started = None, 0.0  # The process this launcher started last, and when (time.monotonic()).
@@ -229,7 +272,7 @@ class Keeper:
             if text == self.said:
                 return
             self.said = text
-        self.log(f"state service: {text}")
+        self.log(f"{self.label}: {text}")
 
     def tend(self, target: Target) -> str:
         """One look at ``target``'s service; what it found or set going: running, busy (an earlier pass's work still
@@ -370,17 +413,21 @@ def watch(state_dir: Path, stopping: threading.Event, log, environ=None) -> thre
     except (OSError, ValueError) as exc:
         log(f"state service: not looked after, {path} cannot be read: {exc}")
         return None
-    target = target_of(manifest, environ) if isinstance(manifest, dict) else None
-    if target is None:
+    targets = targets_of(manifest, environ) if isinstance(manifest, dict) else ()
+    if not targets:
         return None
-    keeper = Keeper(log)
+    keepers = [
+        (target, Keeper(log, label="page state service" if target.page else "state service"))
+        for target in targets
+    ]
 
     def loop():
         while not stopping.is_set():
-            try:
-                keeper.tend(target)
-            except Exception as exc:  # noqa: BLE001 - the Bridge goes on; the next look tries again
-                keeper.say(f"look failed: {type(exc).__name__}: {exc}")
+            for target, keeper in keepers:
+                try:
+                    keeper.tend(target)
+                except Exception as exc:  # noqa: BLE001 - the Bridge goes on; the next look tries again
+                    keeper.say(f"look failed: {type(exc).__name__}: {exc}")
             stopping.wait(CHECK)
 
     thread = threading.Thread(target=loop, daemon=True, name="state-service")

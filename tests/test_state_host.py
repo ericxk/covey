@@ -327,8 +327,14 @@ class ManagerTest(unittest.TestCase):
                 runner = manager.Manager(root, base_delay=0, max_delay=0)
                 runner.ensure_state()
                 runner.ensure_state()  # Within CHECK seconds: no second look.
-            self.assertEqual([(target.state_dir, target.lock_root) for target in looked], [(root / "state", "/locks/a")])
-            self.assertEqual(list(runner.state_keepers), ["s1"])
+            self.assertEqual(
+                [(target.state_dir, target.lock_root, target.page) for target in looked],
+                [
+                    (root / "state", "/locks/a", False),
+                    (place.page_state_dir(root / "state"), "/locks/a", True),
+                ],
+            )
+            self.assertEqual(list(runner.state_keepers), ["s1", "s1:page"])
 
     def test_a_failing_pass_is_said_once_and_the_manager_goes_on(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -360,7 +366,10 @@ class ManagerTest(unittest.TestCase):
                 runner.ensure_state()
                 runner.state_checked = -state_host.CHECK
                 runner.ensure_state()  # Same error on 01_a is throttled; 02_b is looked at again.
-            self.assertEqual(ok_targets, [root / "s2", root / "s2"])
+            self.assertEqual(
+                ok_targets,
+                [root / "s2", place.page_state_dir(root / "s2"), root / "s2", place.page_state_dir(root / "s2")],
+            )
             self.assertEqual(len(said), 1, said)
             self.assertIn("01_a", said[0])
             self.assertIn("ValueError", said[0])
@@ -379,13 +388,21 @@ class WatchTest(unittest.TestCase):
                 path.write_text(json.dumps(manifest(state, entry=Path("/tests/fake_bridge.py"))), encoding="utf-8")
                 self.assertIsNone(state_host.watch(state, stopping, said.append, {"COVEY_MANAGED": "1"}), "a test's command")
                 path.write_text(json.dumps(manifest(state)), encoding="utf-8")
-                looked = threading.Event()
-                with mock.patch.object(state_host.Keeper, "tend", lambda keeper, target: looked.set()):
+                looked = []
+                both = threading.Event()
+
+                def record_tend(keeper, target):
+                    looked.append((target.state_dir, target.page))
+                    if len(looked) >= 2:
+                        both.set()
+
+                with mock.patch.object(state_host.Keeper, "tend", record_tend):
                     thread = state_host.watch(state, stopping, said.append, {"COVEY_MANAGED": "1"})
-                    self.assertTrue(looked.wait(5))
+                    self.assertTrue(both.wait(5))
                     stopping.set()
                     thread.join(5)
                 self.assertFalse(thread.is_alive())
+                self.assertEqual(looked[:2], [(state, False), (place.page_state_dir(state), True)])
 
 
 class ReportTest(unittest.TestCase):
@@ -519,6 +536,66 @@ class EntryTest(unittest.TestCase):
         cmd_v1 = popen_v1.call_args.args[0]
         self.assertNotIn("--local-dir", cmd_v1)
         self.assertNotIn("--log-dir", cmd_v1)
+
+    def test_page_target_creates_0700_dir_and_launches_local_page_service(self):
+        import stat as stat_mod
+
+        home = _local_home(self)
+        m = manifest(home.state, entry=local_checkout() / "bin" / "covey_bridge.py")
+        env = {"COVEY_LOCK_ROOT": str(home.locks), "PATH": os.environ.get("PATH", "")}
+
+        # Pre-v7 releases do not get a page DB target.
+        v6 = {local_checkout(): {"SERVICE_VERSION": 6, "SCHEMA_VERSION": 3, "CLIENT_PROTO": 2}}
+        with mock.patch.dict(state_host.NUMBERS, v6):
+            self.assertIsNone(state_host.page_target_of(m, env))
+            self.assertEqual(len(state_host.targets_of(m, env)), 1)
+
+        # v7+ releases get both main and local page DB targets; launch creates 0700 page_state_dir and starts local DB.
+        custom_page_dir = home.root / "local_page_root" / "page" / home.key
+        self.assertFalse(custom_page_dir.exists())
+        with mock.patch.object(place, "page_state_dir", return_value=custom_page_dir):
+            targets = state_host.targets_of(m, env)
+            self.assertEqual(len(targets), 2)
+            page_target = targets[1]
+            self.assertTrue(page_target.page)
+            self.assertEqual(page_target.state_dir, custom_page_dir)
+            self.assertEqual(page_target.socket, place.page_socket_path(home.state, str(home.locks)))
+
+            # Verify launch argv omits --local-dir and creates 0700 directory before Popen.
+            fake_proc = mock.Mock(pid=77777)
+            with mock.patch.object(state_host.subprocess, "Popen", return_value=fake_proc) as popen:
+                self.assertIs(state_host.launch(page_target), fake_proc)
+            self.assertEqual(stat_mod.S_IMODE(os.lstat(custom_page_dir).st_mode), 0o700)
+            self.assertEqual(stat_mod.S_IMODE(os.lstat(place.folder(custom_page_dir)).st_mode), 0o700)
+            cmd = popen.call_args.args[0]
+            self.assertIn("--state-dir", cmd)
+            self.assertIn(str(custom_page_dir), cmd)
+            self.assertNotIn("--local-dir", cmd)
+
+            # Real Keeper starts the local page DB process from scratch after deleting custom_page_dir.
+            import shutil
+            shutil.rmtree(custom_page_dir)
+            said = []
+            keeper = state_host.Keeper(said.append, label="page state service")
+            with mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": str(home.locks)}):
+                self.assertEqual(keeper.tend(page_target), "starting")
+                keeper.work.join(30)
+                self.assertFalse(keeper.work.is_alive())
+            self.addCleanup(state_host.drain, custom_page_dir, str(home.locks), 10)
+            deadline = time.monotonic() + 15.0
+            pong = None
+            while time.monotonic() < deadline:
+                try:
+                    pong = client.ping(page_target.socket, timeout=1.0)
+                    if pong.get("warm"):
+                        break
+                except (client.Unreachable, client.Refused):
+                    pass
+                time.sleep(0.05)
+            self.assertIsNotNone(pong, said)
+            self.assertFalse(pong["tiered"])
+            self.assertEqual(pong["service_version"], version.SERVICE_VERSION)
+            self.assertEqual(stat_mod.S_IMODE(os.lstat(custom_page_dir).st_mode), 0o700)
 
 
 if __name__ == "__main__":

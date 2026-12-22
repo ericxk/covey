@@ -726,26 +726,6 @@ class WalShipper:
                 with contextlib.suppress(OSError):
                     (snaps_dir / f"{stale.name}.sha256").unlink()
 
-    def reset_for_staged_load(self, swap_fn) -> None:
-        """Atomically swap the local database under full shipper locks, clearing stale replica lineage until resync."""
-        with self._ship_lock, self._manifest_lock, self.wal_rotate_lock:
-            new_generation = swap_fn()
-            self.wal_cycle += 1
-            self.awaiting_wal_header = True
-            self.shipped_offset = 0
-            self.frame_count = 0
-            self.seg_seq = 0
-            self.wal_header = None
-            self.last_cksum = (0, 0)
-            self.generation = new_generation
-            self.base_snapshot = None
-            self.inherited_wal_segments = []
-            self.wal_segments = []
-            self.own_snapshot_published = False
-            self.pending_generation_publish = False
-            self.needs_resync_snapshot = True
-            self.manifest_pending = False
-
     def flush_sync(self, budget: float = FLUSH_BUDGET, close_shipping: bool = False) -> bool:
         """Preempt any in-flight snapshot immediately and flush remaining WAL segments within ``budget`` seconds."""
         self.cancel_snapshot.set()

@@ -14,10 +14,10 @@ import time
 
 from covey.state import db, schema, wire
 
-SYSTEM_META_KEYS = frozenset({"schema_version", "epoch", "generation", "min_changes_seq"})
+SYSTEM_META_KEYS = frozenset({"schema_version", "epoch", "generation", "min_changes_seq", "last_delta_seq"})
 # Counters that hand out numbers: a crash may leave a gap, never a repeat, so they only move forward (``meta.next_seq``
 # hands one out, ``meta.raise_seq`` lifts the floor); a plain write could set one back.
-SEQ_META_KEYS = frozenset({"next_topic_number", "next_job_id"})
+SEQ_META_KEYS = frozenset({"next_topic_number", "next_job_id", "next_page_op"})
 # client_ops holds idempotency claims (claim, then finish) and the web inbox ledger: written only by the client_op.* ops,
 # which keep a claim's request hash and lifecycle, never by a generic row write.
 LEDGER_SCOPES = frozenset({"web_op"})
@@ -1040,6 +1040,79 @@ def _topic_mark_seen_in_tx(database: db.Database, args: dict) -> tuple[dict, int
     }, seq
 
 
+def _page_op_put_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
+    """Atomically deduplicate by ``op_id`` / ``req_hash`` and enqueue one ``workflows(kind='page_op')`` row with a
+    persistent monotonic ``n`` from ``meta.next_page_op``."""
+    op_id = args.get("op_id")
+    topic_id = args.get("topic_id")
+    kind = args.get("kind")
+    req_hash = args.get("req_hash")
+    payload = args.get("payload")
+    job_key = args.get("job_key", "")
+    if not isinstance(op_id, str) or not op_id.strip() or len(op_id) > 256 or "\0" in op_id:
+        raise OpError("bad_request", "page_op.put requires non-empty op_id (at most 256 chars)")
+    if not isinstance(topic_id, str) or not topic_id or len(topic_id) > 256 or "\0" in topic_id:
+        raise OpError("bad_request", "page_op.put requires non-empty topic_id (at most 256 chars)")
+    if not isinstance(kind, str) or not kind or len(kind) > 64 or "\0" in kind:
+        raise OpError("bad_request", "page_op.put requires non-empty kind (at most 64 chars)")
+    if not isinstance(req_hash, str) or not req_hash or len(req_hash) > 256 or "\0" in req_hash:
+        raise OpError("bad_request", "page_op.put requires non-empty req_hash (at most 256 chars)")
+    if not isinstance(payload, dict):
+        raise OpError("bad_request", "page_op.put payload must be an object")
+    if not isinstance(job_key, str) or len(job_key) > 256 or "\0" in job_key:
+        raise OpError("bad_request", "page_op.put job_key must be a string (at most 256 chars)")
+    created_at = _time_arg(args, "created_at", time.time())
+    try:
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise OpError("bad_request", f"page_op.put payload is not valid JSON: {exc}") from None
+
+    conn = database.conn
+    spec = TABLE_SPECS["workflows"]
+    cols_sql = ", ".join(spec.columns)
+    existing_raw = conn.execute(
+        f"SELECT {cols_sql} FROM workflows WHERE kind = 'page_op' AND wf_id = ?",
+        (op_id,),
+    ).fetchone()
+    if existing_raw is not None:
+        existing = _row_dict(spec.columns, existing_raw)
+        try:
+            stored_doc = json.loads(existing["payload_json"])
+        except (TypeError, ValueError):
+            stored_doc = None
+        stored_hash = stored_doc.get("req_hash") if isinstance(stored_doc, dict) else None
+        if stored_hash == req_hash:
+            return {"duplicate": True, "row": existing, "seq": 0}, 0
+        raise OpError("conflict", "op_id already used with different payload", detail={"op_id": op_id})
+
+    allocated, _ = _meta_next_seq_in_tx(database, {"key": "next_page_op"})
+    n = allocated["value"]
+    payload_json = json.dumps(
+        {"n": n, "kind": kind, "req_hash": req_hash, "payload": payload, "message": None},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    conn.execute(
+        "INSERT INTO workflows(kind, wf_id, topic_id, job_key, state, payload_json, revision, created_at, updated_at) "
+        "VALUES ('page_op', ?, ?, ?, 'accepted', ?, 1, ?, ?)",
+        (op_id, topic_id, job_key, payload_json, created_at, created_at),
+    )
+    seq = database.append_change("workflows", f"page_op:{op_id}", "upsert", 1, 0)
+    row = {
+        "kind": "page_op",
+        "wf_id": op_id,
+        "topic_id": topic_id,
+        "job_key": job_key,
+        "state": "accepted",
+        "payload_json": payload_json,
+        "revision": 1,
+        "created_at": created_at,
+        "updated_at": created_at,
+    }
+    return {"duplicate": False, "row": row, "seq": seq}, seq
+
+
 _TX_HANDLERS = {
     "upsert": _upsert_row_in_tx,
     "delete": _delete_rows_in_tx,
@@ -1052,6 +1125,7 @@ _TX_HANDLERS = {
     "client_op_put": _client_op_put_in_tx,
     "client_op_delete": _client_op_delete_in_tx,
     "topic_mark_seen": _topic_mark_seen_in_tx,
+    "page_op_put": _page_op_put_in_tx,
 }
 
 
@@ -1129,6 +1203,11 @@ def client_op_finish(database: db.Database, args: dict) -> tuple[dict, int]:
 def topic_mark_seen(database: db.Database, args: dict) -> tuple[dict, int]:
     """Atomically advance ``seen_at`` and clear ``unseen_mark`` in ``topic_desk``."""
     return _run_in_tx(database, lambda: _topic_mark_seen_in_tx(database, args))
+
+
+def page_op_put(database: db.Database, args: dict) -> tuple[dict, int]:
+    """Atomically deduplicate and enqueue one ``page_op`` row in ``workflows`` with a monotonic ``n``."""
+    return _run_in_tx(database, lambda: _page_op_put_in_tx(database, args))
 
 
 def kv_list(database: db.Database, args: dict) -> dict:

@@ -724,9 +724,11 @@ class Manager:
                 if not isinstance(manifest, dict):
                     self.reported.pop(key, None)
                     continue
-                target = state_host.target_of(manifest, service_environment(base, manifest.get("environment") or {}))
-                if target is not None:
-                    self.state_keepers.setdefault(manifest["id"], state_host.Keeper(say)).tend(target)
+                env = service_environment(base, manifest.get("environment") or {})
+                for target in state_host.targets_of(manifest, env):
+                    keeper_id = f"{manifest['id']}:page" if target.page else manifest["id"]
+                    label = "page state service" if target.page else "state service"
+                    self.state_keepers.setdefault(keeper_id, state_host.Keeper(say, label=label)).tend(target)
             except Exception as exc:  # noqa: BLE001 - one broken manifest must not stop the other services' look
                 error = f"{type(exc).__name__}: {exc}"
                 if self.reported.get(key) != error:

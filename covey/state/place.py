@@ -198,6 +198,44 @@ def _select_local_root(
     raise OSError("no writable local directory available: " + "; ".join(errors))
 
 
+def _local_state_root(
+    mountinfo: str | os.PathLike[str] | None = None,
+    platform: str | None = None,
+) -> Path:
+    """Pick the host-local state root using pure stdlib ``pwd.getpwuid`` and ``fs.inspect`` (zero env reads)."""
+    plat = sys.platform if platform is None else platform
+    uid = os.getuid()
+    pw_home: Path | None = None
+    try:
+        raw_dir = pwd.getpwuid(uid).pw_dir
+        if raw_dir:
+            pw_home = Path(raw_dir)
+    except (KeyError, OSError):
+        pw_home = None
+
+    if plat == "darwin":
+        state_candidates: list[tuple[Path, int, bool]] = []
+        if pw_home is not None:
+            state_candidates.append((pw_home / "Library" / "Application Support" / "Covey", 0, False))
+        var_state = Path(f"/private/var/tmp/covey-state-u{uid}")
+        tmp_state = Path(f"/tmp/covey-state-u{uid}")
+        state_candidates.extend([(var_state, MIN_FALLBACK_BYTES, False), (var_state, 0, False), (tmp_state, 0, True)])
+        return _select_local_root(state_candidates, mountinfo)
+
+    candidates: list[tuple[Path, int, bool]] = []
+    if pw_home is not None:
+        candidates.append((pw_home / ".local" / "state" / "covey", 0, False))
+    var_tmp = Path(f"/var/tmp/covey-state-u{uid}")
+    plain_tmp = Path(f"/tmp/covey-state-u{uid}")
+    candidates.extend([
+        (var_tmp, MIN_FALLBACK_BYTES, False),
+        (plain_tmp, 0, False),
+        (var_tmp, 0, False),
+        (plain_tmp, 0, True),
+    ])
+    return _select_local_root(candidates, mountinfo)
+
+
 def default_local_dirs(
     state_dir: Path | str,
     mountinfo: str | os.PathLike[str] | None = None,
@@ -216,43 +254,46 @@ def default_local_dirs(
     plat = sys.platform if platform is None else platform
     uid = os.getuid()
     key = service_key(state_dir, mountinfo=mountinfo)
-    pw_home: Path | None = None
-    try:
-        raw_dir = pwd.getpwuid(uid).pw_dir
-        if raw_dir:
-            pw_home = Path(raw_dir)
-    except (KeyError, OSError):
-        pw_home = None
-
+    state_root = _local_state_root(mountinfo=mountinfo, platform=plat)
     if plat == "darwin":
-        state_candidates: list[tuple[Path, int, bool]] = []
+        pw_home: Path | None = None
+        try:
+            raw_dir = pwd.getpwuid(uid).pw_dir
+            if raw_dir:
+                pw_home = Path(raw_dir)
+        except (KeyError, OSError):
+            pw_home = None
         log_candidates: list[tuple[Path, int, bool]] = []
         if pw_home is not None:
-            state_candidates.append((pw_home / "Library" / "Application Support" / "Covey", 0, False))
             log_candidates.append((pw_home / "Library" / "Logs" / "Covey", 0, False))
-        var_state = Path(f"/private/var/tmp/covey-state-u{uid}")
-        tmp_state = Path(f"/tmp/covey-state-u{uid}")
-        state_candidates.extend([(var_state, MIN_FALLBACK_BYTES, False), (var_state, 0, False), (tmp_state, 0, True)])
         var_log = Path(f"/private/var/tmp/covey-logs-u{uid}")
         tmp_log = Path(f"/tmp/covey-logs-u{uid}")
         log_candidates.extend([(var_log, MIN_FALLBACK_BYTES, False), (var_log, 0, False), (tmp_log, 0, True)])
-        state_root = _select_local_root(state_candidates, mountinfo)
         logs_root = _select_local_root(log_candidates, mountinfo)
         return state_root / "state" / key, logs_root / key
 
-    candidates: list[tuple[Path, int, bool]] = []
-    if pw_home is not None:
-        candidates.append((pw_home / ".local" / "state" / "covey", 0, False))
-    var_tmp = Path(f"/var/tmp/covey-state-u{uid}")
-    plain_tmp = Path(f"/tmp/covey-state-u{uid}")
-    candidates.extend([
-        (var_tmp, MIN_FALLBACK_BYTES, False),
-        (plain_tmp, 0, False),
-        (var_tmp, 0, False),
-        (plain_tmp, 0, True),
-    ])
-    state_root = _select_local_root(candidates, mountinfo)
     return state_root / "state" / key, state_root / "logs" / key
+
+
+def page_state_dir(
+    state_dir: Path | str,
+    mountinfo: str | os.PathLike[str] | None = None,
+    platform: str | None = None,
+) -> Path:
+    """Host-local page database directory: ``<local_state_root>/page/<service_key(state_dir)>`` (zero env/NFS reads)."""
+    key = service_key(state_dir, mountinfo=mountinfo)
+    return _local_state_root(mountinfo=mountinfo, platform=platform) / "page" / key
+
+
+def page_socket_path(
+    state_dir: Path | str,
+    lock_root: str | None = None,
+    mountinfo: str | os.PathLike[str] | None = None,
+    platform: str | None = None,
+) -> Path:
+    """Unix socket path for ``state_dir``'s host-local page database instance."""
+    page_dir = page_state_dir(state_dir, mountinfo=mountinfo, platform=platform)
+    return socket_path(lock_root, service_key(page_dir, mountinfo=mountinfo))
 
 
 def fsync_dir(directory: Path) -> None:

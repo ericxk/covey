@@ -40,7 +40,7 @@ class Uncertain(Unreachable):
 _REPLAY_SAFE = frozenset({
     "ping", "status", "kv.get", "kv.list", "table.get", "table.list", "table.count", "meta.get", "changes.since",
     "changes.watch", "kv.put", "kv.delete", "meta.put", "meta.next_seq", "meta.raise_seq",
-    "client_op.finish", "client_op.put", "client_op.delete", "topic.mark_seen", "channel.delete",
+    "client_op.finish", "client_op.put", "client_op.delete", "topic.mark_seen", "channel.delete", "page_op.put",
 })
 
 
@@ -65,7 +65,8 @@ def replay_safe(op: str, args: dict) -> bool:
     names = {"upsert": "table.upsert", "delete": "table.delete", "channel_upsert": "channel.upsert",
              "meta_next_seq": "meta.next_seq", "meta_raise_seq": "meta.raise_seq", "meta_put": "meta.put",
              "client_op_claim": "client_op.claim", "client_op_finish": "client_op.finish",
-             "client_op_put": "client_op.put", "client_op_delete": "client_op.delete", "topic_mark_seen": "topic.mark_seen"}
+             "client_op_put": "client_op.put", "client_op_delete": "client_op.delete", "topic_mark_seen": "topic.mark_seen",
+             "page_op_put": "page_op.put"}
     return all(isinstance(step, dict) and isinstance(step.get("args"), dict)
                and _step_replay_safe(names.get(step.get("op"), ""), step["args"]) for step in steps)
 

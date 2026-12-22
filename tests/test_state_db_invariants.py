@@ -29,7 +29,7 @@ from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
 from covey.core.state import claim_once, read_json, write_json
 from covey.core.store import directory_store
 from covey.service import pairing, state_import
-from covey.state import client, db, ops, schema, wire
+from covey.state import client, db, ops, place, schema, wire
 
 setUpModule, tearDownModule = leftover_check(timeout=5)
 
@@ -304,7 +304,7 @@ class MemoryMoveUndoTest(unittest.TestCase):
 
 
 class ImportedDatabaseTest(unittest.TestCase):
-    """A file-mode directory imported (service/state_import.py round 1), loaded as the database and switched to DB mode
+    """A file-mode directory imported (service/state_import.py round 1), opened as the database and switched to DB mode
     takes calls that name the newest version's columns: the import makes its tables as the service does."""
 
     def test_an_imported_directory_switched_to_db_mode_takes_a_claim(self):
@@ -312,17 +312,15 @@ class ImportedDatabaseTest(unittest.TestCase):
         state = home.state
         self.addCleanup(state_adapter.close_clients)
         write_json(state / "repos.json", {"repos": {}})
-        staging = home.root / "staging.sqlite"
-        state_import.run_round1(state, staging)
-        with contextlib.closing(sqlite3.connect(str(staging))) as conn:
+        home.folder.mkdir(mode=0o700, exist_ok=True)
+        imported = home.folder / place.DATABASE
+        state_import.run_round1(state, imported)
+        with contextlib.closing(sqlite3.connect(str(imported))) as conn:
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             conn.execute("PRAGMA journal_mode=DELETE")
             self.assertEqual(schema.missing_columns(conn), [])
         proc = home.serve()
         home.ping(pid=proc.pid)
-        state_adapter.call(state, "mode.flip", {"to": "file", "flip_hold": True})
-        sha = hashlib.sha256(staging.read_bytes()).hexdigest()
-        state_adapter.call(state, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
         state_adapter.call(state, "mode.flip", {"to": "db", "flip_hold": False})
         state_adapter.reset_mode_cache()
         self.assertEqual(state_adapter.mode_of(state), "db")
@@ -639,6 +637,8 @@ class LostAnswersTest(unittest.TestCase):
                                                                  {"op": "meta_next_seq", "args": {}}]}))
         self.assertFalse(client.replay_safe("tx.batch", {"ops": [{"op": "mystery", "args": {}}]}))
         self.assertFalse(client.replay_safe("channel.upsert", {"row": {}, "match_empty_msg": False}))
+        self.assertTrue(client.replay_safe("page_op.put", {"op_id": "op1"}))
+        self.assertTrue(client.replay_safe("tx.batch", {"ops": [{"op": "page_op_put", "args": {"op_id": "op1"}}]}))
 
 
 class DecisionWritersTest(unittest.TestCase):

@@ -1544,172 +1544,6 @@ class TieredChaosTest(unittest.TestCase):
         self.assertTrue(place.heal_path(str(locks), key).is_file())
         self.assertFalse((folder / place.CORRUPT).exists(), "network local heal counter must not write NFS corrupt.json")
 
-    def test_chaos_7_database_load_staged_atomic_swap_and_sync_baseline_snapshot(self):
-        state_dir, local_dir, log_dir, locks = self._make_tiered_env()
-        svc, _, _ = self._start_tiered_service(state_dir, local_dir, log_dir, locks)
-        old_gen = svc.database.generation
-        old_epoch = svc.database.epoch
-
-        # Build a valid v2 staging database on the same filesystem as local_dir.
-        def build_staging(name: str, corrupt: bool = False, schema_ver: int = version.SCHEMA_VERSION,
-                          versions: int = version.SCHEMA_VERSION) -> tuple[Path, str]:
-            path = local_dir / name
-            if corrupt:
-                path.write_bytes(b"corrupted staging payload" * 100)
-                return path, wal_ship.sha256_file(path)
-            c = sqlite3.connect(str(path), timeout=0, isolation_level=None)
-            c.execute("PRAGMA journal_mode=WAL")
-            for _number, statements in schema.MIGRATIONS[:versions]:
-                for sql in statements:
-                    c.execute(sql)
-            c.execute("BEGIN IMMEDIATE")
-            c.executemany(
-                "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)",
-                [("schema_version", str(schema_ver)), ("epoch", "1"), ("generation", "stage-gen"), ("min_changes_seq", "1")],
-            )
-            c.execute(
-                "INSERT INTO kv_settings(namespace, key, value_json, schema_version, revision, updated_at) "
-                "VALUES ('core', 'staged_item', '{\"imported\":true}', 1, 1, 10.0)"
-            )
-            # Pre-send browse-card placeholders with empty message_id must coexist cleanly.
-            c.execute(
-                "INSERT INTO channel_bindings(channel_id, binding_kind, entity_type, entity_id, message_id) "
-                "VALUES ('feishu', 'browse_card', 'topic', 't1', ''), ('feishu', 'browse_card', 'topic', 't1', '')"
-            )
-            c.execute("COMMIT")
-            c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-            c.close()
-            for suffix in ("-wal", "-shm"):
-                with contextlib.suppress(FileNotFoundError):
-                    Path(f"{path}{suffix}").unlink()
-            return path, wal_ship.sha256_file(path)
-
-        staging, sha = build_staging("staging.sqlite")
-
-        # Gate 1: refused without active flip_hold.
-        with self.assertRaises(client.Refused) as no_hold:
-            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
-        self.assertEqual(no_hold.exception.code, "conflict")
-
-        # Gate 2: refused with expired flip_hold.
-        client.request(svc.socket, "mode.flip", {"flip_hold": {"holder_pid": os.getpid(), "expires_at": time.time() - 10}})
-        with self.assertRaises(client.Refused) as exp_hold:
-            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
-        self.assertEqual(exp_hold.exception.code, "conflict")
-
-        # Gate 3: refused when mode == 'db'.
-        client.request(svc.socket, "mode.flip", {"to": "db", "flip_hold": {"holder_pid": os.getpid(), "expires_at": time.time() + 300}})
-        with self.assertRaises(client.Refused) as wrong_mode:
-            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
-        self.assertEqual(wrong_mode.exception.code, "mode_changed")
-
-        # Activate valid mode='file' + unexpired flip_hold.
-        client.request(svc.socket, "mode.flip", {"to": "file", "flip_hold": {"holder_pid": os.getpid(), "expires_at": time.time() + 300}})
-
-        # Gate 4: refused on SHA-256 mismatch, sidecar -wal, corrupt DB, wrong schema_version and degraded_ro.
-        with self.assertRaises(client.Refused) as bad_sha:
-            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": "0" * 64})
-        self.assertEqual(bad_sha.exception.code, "conflict")
-
-        Path(f"{staging}-wal").write_bytes(b"sidecar")
-        with self.assertRaises(client.Refused) as has_wal:
-            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
-        self.assertEqual(has_wal.exception.code, "bad_request")
-        Path(f"{staging}-wal").unlink()
-
-        bad_db, bad_db_sha = build_staging("corrupt.sqlite", corrupt=True)
-        with self.assertRaises(client.Refused) as corrupt_err:
-            client.request(svc.socket, "database.load_staged", {"staging_path": str(bad_db), "expected_sha256": bad_db_sha})
-        self.assertEqual(corrupt_err.exception.code, "corrupt")
-
-        old_schema_db, old_schema_sha = build_staging("old_schema.sqlite", schema_ver=1)
-        with self.assertRaises(client.Refused) as schema_err:
-            client.request(svc.socket, "database.load_staged", {"staging_path": str(old_schema_db), "expected_sha256": old_schema_sha})
-        self.assertEqual(schema_err.exception.code, "bad_request")
-
-        # The newest version's number on tables made without its migration (an import that ran only the earlier ones).
-        short_db, short_sha = build_staging("short_tables.sqlite", versions=version.SCHEMA_VERSION - 1)
-        with self.assertRaises(client.Refused) as short_err:
-            client.request(svc.socket, "database.load_staged", {"staging_path": str(short_db),
-                                                                "expected_sha256": short_sha})
-        self.assertEqual(short_err.exception.code, "bad_request")
-        self.assertIn("client_ops.attempt", short_err.exception.message)
-
-        # Gate 5: refused when staging_path lives on a different filesystem (e.g. /dev/shm tmpfs vs /var/tmp overlay).
-        if os.path.isdir("/dev/shm") and os.stat("/dev/shm").st_dev != os.stat(local_dir).st_dev:
-            other_fs = locks / "cross_fs.sqlite"
-            other_fs.write_bytes(staging.read_bytes())
-            with self.assertRaises(client.Refused) as xdev_err:
-                client.request(svc.socket, "database.load_staged", {"staging_path": str(other_fs), "expected_sha256": sha})
-            self.assertEqual(xdev_err.exception.code, "bad_request")
-            other_fs.unlink()
-
-        # Gate 6: refused while in degraded_ro isolation.
-        svc.lease_mgr.enter_read_only("test_gate")
-        with self.assertRaises(client.Refused) as ro_load:
-            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
-        self.assertEqual(ro_load.exception.code, "busy")
-        self.assertEqual(svc.lease_mgr.try_reclaim_from_ro(), "reclaimed")
-        self.assertTrue(svc.shipper.retarget_epoch(svc.lease_mgr.epoch, svc.database.generation))
-        self.assertTrue(svc.lease_mgr.promote_writable(svc.lease_mgr.epoch, "healthy"))
-
-        # Happy path: atomic swap, epoch+1, new generation, synchronous baseline snapshot into ep-<E>/manifest.json.
-        loaded = client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
-        self.assertTrue(loaded["loaded"])
-        self.assertEqual(loaded["epoch"], old_epoch + 1)
-        self.assertEqual(loaded["lease_epoch"], svc.lease_mgr.epoch)
-        self.assertNotEqual(loaded["generation"], old_gen)
-        self.assertIsNotNone(loaded["snapshot"])
-        self.assertFalse(staging.exists(), "staging file was atomically replaced into live covey.sqlite")
-
-        # Live queries immediately serve staged data; old generation cursor returns generation_changed.
-        got = client.request(svc.socket, "kv.get", {"namespace": "core", "key": "staged_item"})
-        self.assertEqual(got["value"], {"imported": True})
-        with self.assertRaises(client.Refused) as gen_err:
-            client.request(svc.socket, "changes.since", {"generation": old_gen, "after_seq": 0})
-        self.assertEqual(gen_err.exception.code, "generation_changed")
-
-        # Cold recovery on a brand-new local directory restores 100% of staged rows from the synchronously published snapshot.
-        fresh_local = local_dir.parent / "cold_after_staged"
-        cold = recover.recover_network_db(state_dir, fresh_local, str(locks), place.service_key(state_dir), True, svc.lease_mgr.epoch + 1, mock.Mock())
-        self.addCleanup(cold.database.close)
-        self.assertEqual(
-            cold.database.conn.execute("SELECT value_json FROM kv_settings WHERE namespace='core' AND key='staged_item'").fetchone(),
-            ('{"imported":true}',),
-        )
-        self.assertEqual(
-            cold.database.conn.execute("SELECT COUNT(*) FROM channel_bindings WHERE message_id = ''").fetchone(),
-            (2,),
-        )
-
-    def _build_staged_v2(self, path: Path, kv_items: dict[str, object], topic_count: int = 0) -> str:
-        conn = sqlite3.connect(str(path), timeout=0, isolation_level=None)
-        conn.execute("PRAGMA journal_mode=WAL")
-        schema.create_tables(conn)  # Every migration: one claiming SCHEMA_VERSION with fewer columns is refused.
-        conn.execute("BEGIN IMMEDIATE")
-        conn.executemany(
-            "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)",
-            [("schema_version", str(version.SCHEMA_VERSION)), ("epoch", "1"), ("generation", "stage-g"), ("min_changes_seq", "1")],
-        )
-        for key, value in kv_items.items():
-            conn.execute(
-                "INSERT INTO kv_settings(namespace, key, value_json, schema_version, revision, updated_at) "
-                "VALUES ('core', ?, ?, 1, 1, 10.0)",
-                (key, json.dumps(value, ensure_ascii=False, separators=(",", ":"))),
-            )
-        for idx in range(topic_count):
-            conn.execute(
-                "INSERT INTO topics(topic_id, topic_number, title) VALUES (?, ?, ?)",
-                (f"topic-{idx}", idx + 1, f"Topic {idx}"),
-            )
-        conn.execute("COMMIT")
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-        conn.close()
-        for suffix in ("-wal", "-shm"):
-            with contextlib.suppress(FileNotFoundError):
-                Path(f"{path}{suffix}").unlink()
-        return wal_ship.sha256_file(path)
-
     def test_unclaimed_ro_retry_observes_ttl_against_live_writer(self):
         state_dir, _, _, _ = self._make_tiered_env()
         epochs = place.epochs_dir(state_dir)
@@ -1897,82 +1731,6 @@ class TieredChaosTest(unittest.TestCase):
         self.assertFalse(cold.truncated)
         rows = dict(cold.database.conn.execute("SELECT key, value_json FROM kv_settings WHERE namespace='core'").fetchall())
         self.assertEqual(rows, {"tx1": "1", "tx2": "2"})
-
-    def test_load_staged_preserves_staging_sha_handles_inflight_and_resyncs_cleanly(self):
-        state_dir, local_dir, log_dir, locks = self._make_tiered_env()
-        svc, _, _ = self._start_tiered_service(state_dir, local_dir, log_dir, locks)
-        client.request(svc.socket, "kv.put", {"namespace": "core", "key": "before", "value": "old"})
-        svc.shipper.ship_once()
-        client.request(
-            svc.socket,
-            "mode.flip",
-            {"to": "file", "flip_hold": {"holder_pid": os.getpid(), "expires_at": time.time() + 300}},
-        )
-
-        # 1. os.replace failure keeps caller's staging SHA-256 intact, reopens live DB, and allows clean retry.
-        staging_a = local_dir / "staging_retry.sqlite"
-        orig_sha_a = self._build_staged_v2(staging_a, {"retry_k": "ok"})
-        orig_replace = os.replace
-
-        def fail_db_replace(src, dst):
-            if Path(dst) == svc.database.path:
-                raise OSError(errno.EBUSY, "transient busy")
-            return orig_replace(src, dst)
-
-        with mock.patch.object(os, "replace", side_effect=fail_db_replace):
-            with self.assertRaises(client.Refused) as err_a:
-                client.request(svc.socket, "database.load_staged", {"staging_path": str(staging_a), "expected_sha256": orig_sha_a})
-            self.assertEqual(err_a.exception.code, "busy")
-        self.assertEqual(wal_ship.sha256_file(staging_a), orig_sha_a)
-        alive_put = client.request(svc.socket, "kv.put", {"namespace": "core", "key": "alive_after_fail", "value": 1})
-        self.assertEqual(alive_put["revision"], 1)
-        retried = client.request(svc.socket, "database.load_staged", {"staging_path": str(staging_a), "expected_sha256": orig_sha_a})
-        self.assertTrue(retried["loaded"])
-
-        # 2. snapshot_in_flight timeout rejects busy WITHOUT swapping live DB or touching staging.
-        staging_b = local_dir / "staging_inflight.sqlite"
-        sha_b = self._build_staged_v2(staging_b, {"inflight_k": "v"})
-        svc.shipper.snapshot_in_flight = True
-        try:
-            with self.assertRaises(client.Refused) as err_b:
-                client.request(
-                    svc.socket,
-                    "database.load_staged",
-                    {"staging_path": str(staging_b), "expected_sha256": sha_b},
-                    timeout=15.0,
-                )
-            self.assertEqual(err_b.exception.code, "busy")
-        finally:
-            svc.shipper.snapshot_in_flight = False
-        self.assertTrue(staging_b.is_file())
-        self.assertEqual(wal_ship.sha256_file(staging_b), sha_b)
-        self.assertEqual(client.request(svc.socket, "kv.get", {"namespace": "core", "key": "retry_k"})["value"], "ok")
-
-        # 3. Sync snapshot failure after swap clears stale replica lineage, blocks ship_once, then async resync recovers all 50 topics.
-        staging_c = local_dir / "staging_multi.sqlite"
-        sha_c = self._build_staged_v2(staging_c, {"staged_multi": "yes"}, topic_count=50)
-        with mock.patch.object(svc.shipper, "take_snapshot", return_value=None):
-            with self.assertRaises(client.Refused) as err_c:
-                client.request(svc.socket, "database.load_staged", {"staging_path": str(staging_c), "expected_sha256": sha_c})
-            self.assertEqual(err_c.exception.code, "busy")
-        self.assertIsNone(svc.shipper.base_snapshot)
-        self.assertEqual(svc.shipper.wal_segments, [])
-        self.assertTrue(svc.shipper.needs_resync_snapshot)
-        client.request(svc.socket, "kv.put", {"namespace": "core", "key": "post_swap", "value": 2})
-        self.assertEqual(svc.shipper.ship_once(), "idle")
-
-        svc._run_async_snapshot(svc.lease_mgr.epoch)
-        self.assertFalse(svc.shipper.needs_resync_snapshot)
-        self.assertTrue(svc.shipper.own_snapshot_published)
-        cold = recover.recover_network_db(
-            state_dir, local_dir.parent / "cold_multi", str(locks), place.service_key(state_dir), True, svc.lease_mgr.epoch + 1, mock.Mock()
-        )
-        self.addCleanup(cold.database.close)
-        self.assertEqual(cold.database.conn.execute("SELECT COUNT(*) FROM topics").fetchone()[0], 50)
-        self.assertEqual(
-            cold.database.conn.execute("SELECT value_json FROM kv_settings WHERE namespace='core' AND key='post_swap'").fetchone(),
-            ("2",),
-        )
 
     def test_legacy_v1_kept_until_baseline_snapshot_publishes(self):
         state_dir, local_dir, log_dir, locks = self._make_tiered_env()
@@ -2175,54 +1933,6 @@ class TieredChaosTest(unittest.TestCase):
         thread.join(5.0)
         self.assertFalse(thread.is_alive())
         self.assertEqual(svc._done_codes, [db.FENCED])
-
-    def test_load_staged_clears_cancel_snapshot_on_abort_and_claims_snapshot_atomically(self):
-        state_dir, local_dir, log_dir, locks = self._make_tiered_env()
-        svc, _, _ = self._start_tiered_service(state_dir, local_dir, log_dir, locks)
-        client.request(
-            svc.socket,
-            "mode.flip",
-            {"to": "file", "flip_hold": {"holder_pid": os.getpid(), "expires_at": time.time() + 300}},
-        )
-
-        # 1. Aborting on snapshot_in_flight timeout must clear cancel_snapshot so future snapshots still work.
-        stg1 = local_dir / "stg_cancel.sqlite"
-        sha1 = self._build_staged_v2(stg1, {"k1": "v1"})
-        svc.shipper.snapshot_in_flight = True
-        try:
-            with self.assertRaises(client.Refused) as busy_err:
-                client.request(
-                    svc.socket,
-                    "database.load_staged",
-                    {"staging_path": str(stg1), "expected_sha256": sha1},
-                    timeout=15.0,
-                )
-            self.assertEqual(busy_err.exception.code, "busy")
-        finally:
-            svc.shipper.snapshot_in_flight = False
-        self.assertFalse(svc.shipper.cancel_snapshot.is_set())
-        snap_after = svc.shipper.take_snapshot(
-            lambda: svc.shipper.try_truncate_wal(svc.database.conn, 0.0, force=True, pin_for_snapshot=True)
-        )
-        self.assertIsNotNone(snap_after)
-
-        # 2. Clearing cancel_snapshot inside _snap_lock prevents background snapshot preemption between swap and snapshot.
-        orig_clear = svc.shipper.cancel_snapshot.clear
-
-        def steal_on_clear():
-            orig_clear()
-            svc.shipper.snapshot_in_flight = True
-
-        with mock.patch.object(svc.shipper.cancel_snapshot, "clear", side_effect=steal_on_clear):
-            loaded = client.request(
-                svc.socket,
-                "database.load_staged",
-                {"staging_path": str(stg1), "expected_sha256": sha1},
-            )
-        self.assertTrue(loaded["loaded"])
-        self.assertIsNotNone(loaded["snapshot"])
-        self.assertFalse(svc.shipper.snapshot_in_flight)
-        self.assertFalse(svc.shipper.cancel_snapshot.is_set())
 
     def test_unclaimed_ro_local_resume_promotion_publishes_valid_snapshot_manifest(self):
         state_dir, local_dir, log_dir, locks = self._make_tiered_env()
@@ -2478,17 +2188,21 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
         return folder, svc, thread
 
     def test_protocol_versions_and_v3_handshake_compatibility(self):
-        self.assertEqual(version.SERVICE_VERSION, 6)
+        self.assertEqual(version.SERVICE_VERSION, 7)
         self.assertEqual(version.PROTO_MIN, 1)
         self.assertEqual(version.PROTO_MAX, 3)
         self.assertEqual(version.SCHEMA_VERSION, 3)
         self.assertEqual(version.CLIENT_PROTO, 2)
         self.assertEqual(server.WATCHERS_MAX, 16)
         self.assertNotIn("changes.watch", server.DATABASE_OPS)
+        self.assertNotIn("database.load_staged", server.DATABASE_OPS)
 
         _, svc, _ = self._start_local_service()
         info = client.ping(svc.socket)
-        self.assertEqual((info["service_version"], info["proto_min"], info["proto_max"]), (6, 1, 3))
+        self.assertEqual((info["service_version"], info["proto_min"], info["proto_max"]), (7, 1, 3))
+        with self.assertRaises(client.Refused) as removed_err:
+            client.request(svc.socket, "database.load_staged", {"staging_path": "/nope", "expected_sha256": "0" * 64})
+        self.assertEqual(removed_err.exception.code, "unknown_op")
 
         with client.connect(svc.socket, 5.0) as sock:
             default_hello = client.introduce(sock, "bridge", "", 5.0)
@@ -2683,8 +2397,8 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
             self.assertEqual(bad.exception.code, "bad_request", f"{op}: {bad.exception.message}")
         self.assertEqual(client.request(svc.socket, "table.count", {"table": "topic_desk"})["count"], 0)
 
-    def test_changes_watch_cursor_boundaries_and_load_staged_generation_wake(self):
-        folder, svc, _ = self._start_local_service()
+    def test_changes_watch_cursor_boundaries_and_generation_wake(self):
+        _, svc, _ = self._start_local_service()
         gen = svc.database.generation
 
         # Insert rows at seq=10, 11 and set min_changes_seq=10 to test the exact min_changes_seq - 1 boundary.
@@ -2714,6 +2428,7 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
         self.assertEqual([r["seq"] for r in joined["rows"]], [10, 11])
         self.assertEqual(joined["min_changes_seq"], 10)
         self.assertEqual(joined["latest_seq"], 11)
+        self.assertEqual(joined["last_delta_seq"], 0)
 
         # after_seq == min_changes_seq - 2 (8) fails with cursor_expired + structured detail.
         with self.assertRaises(client.Refused) as expired:
@@ -2724,24 +2439,7 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
             {"reason": "trimmed", "generation": gen, "min_seq": 10, "head_seq": 11},
         )
 
-        # A blocked changes.watch wakes immediately with generation_changed + detail upon database.load_staged.
-        client.request(
-            svc.socket,
-            "mode.flip",
-            {"flip_hold": {"by": "test", "expires_at": time.time() + 60.0}},
-        )
-        staging = folder / "staged.sqlite"
-        stg_conn = sqlite3.connect(str(staging), isolation_level=None)
-        try:
-            db.migrate(stg_conn)
-            stg_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        finally:
-            stg_conn.close()
-        for suffix in ("-wal", "-shm"):
-            with contextlib.suppress(FileNotFoundError):
-                Path(f"{staging}{suffix}").unlink()
-        staging_sha = wal_ship.sha256_file(staging)
-
+        # A blocked changes.watch wakes immediately with generation_changed + detail when generation changes.
         caught_box: list[Exception] = []
 
         def watch_until_gen_change() -> None:
@@ -2757,11 +2455,18 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(svc._watchers, 1)
 
-        loaded = client.request(
-            svc.socket,
-            "database.load_staged",
-            {"staging_path": str(staging), "expected_sha256": staging_sha},
-        )
+        new_gen = "gen-rotated-for-watch"
+
+        def rotate_generation() -> dict:
+            conn = svc.database.conn
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('generation', ?)", (new_gen,))
+            conn.execute("COMMIT")
+            svc.database.meta["generation"] = new_gen
+            svc._notify_watchers()
+            return {}
+
+        svc.on_database("rotate_gen", rotate_generation)
         wt.join(3.0)
         self.assertFalse(wt.is_alive())
         self.assertEqual(len(caught_box), 1)
@@ -2772,9 +2477,9 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
             exc.detail,
             {
                 "reason": "generation_changed",
-                "generation": loaded["generation"],
-                "min_seq": 1,
-                "head_seq": 0,
+                "generation": new_gen,
+                "min_seq": 10,
+                "head_seq": 11,
             },
         )
 
@@ -2937,6 +2642,453 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
             self.assertIsInstance(err, (client.Refused, client.Unreachable))
             if isinstance(err, client.Refused):
                 self.assertEqual(err.code, "busy")
+
+
+class PageDbFoundationTest(unittest.TestCase):
+    """Local page-DB path derivation, v3 additive indexes, meta.last_delta_seq, page_op.put and 24h cleanup."""
+
+    def test_page_state_dir_and_socket_path_are_local_zero_env_and_isolated_from_main(self):
+        from covey.state import fs
+
+        with tempfile.TemporaryDirectory(dir=local_temp_root()) as tmp:
+            state_dir = Path(tmp) / "bot_state"
+            state_dir.mkdir(mode=0o700)
+            key = place.service_key(state_dir)
+            base_dir = place.page_state_dir(state_dir)
+            base_sock = place.page_socket_path(state_dir, lock_root="/dev/shm/covey-test-lck")
+            self.assertEqual(base_dir.parent.name, "page")
+            self.assertEqual(base_dir.name, key)
+            self.assertNotEqual(base_dir, state_dir)
+            self.assertEqual(
+                base_sock,
+                place.socket_path("/dev/shm/covey-test-lck", place.service_key(base_dir)),
+            )
+            # Polluted HOME / XDG_STATE_HOME never change page_state_dir or page_socket_path.
+            with mock.patch.dict(os.environ, {"HOME": "/sandbox/fake", "XDG_STATE_HOME": "/sandbox/xdg"}):
+                self.assertEqual(place.page_state_dir(state_dir), base_dir)
+                self.assertEqual(place.page_socket_path(state_dir, lock_root="/dev/shm/covey-test-lck"), base_sock)
+
+            # Network state_dir still lands under <local_state_root>/page/<key> without probing the network path.
+            mountinfo = Path(tmp) / "mountinfo"
+            mountinfo.write_text(
+                "1 0 0:1 / / rw - ext4 /dev/sda1 rw\n"
+                "2 1 0:2 / /mnt/net rw - nfs4 server:/share rw\n",
+                encoding="utf-8",
+            )
+            net_state = Path("/mnt/net/data/bot-a")
+            inspected: list[str] = []
+            orig_inspect = fs.inspect
+
+            def spy_inspect(path, *a, **kw):
+                inspected.append(str(path))
+                return orig_inspect(path, *a, **kw)
+
+            with mock.patch.object(fs, "inspect", side_effect=spy_inspect):
+                net_page = place.page_state_dir(net_state, mountinfo=mountinfo, platform="linux")
+            self.assertFalse(any(p.startswith("/mnt/net") for p in inspected), inspected)
+            self.assertEqual(net_page.parent.name, "page")
+            self.assertEqual(net_page.name, place.service_key(net_state, mountinfo=mountinfo))
+
+            # Darwin selects ~/Library/Application Support/Covey/page/<key> when local writable, and falls back when not.
+            fake_pw = mock.Mock(pw_dir="/Users/user")
+
+            def fake_inspect_darwin(path, mountinfo=None):
+                p = str(path)
+                if p.startswith("/Users/user"):
+                    return fs.FsInfo(p, "/", "apfs", "local", False, False, False, True, 10 << 30)
+                return fs.FsInfo(p, "/", "apfs", "local", False, False, False, True, 2 << 30)
+
+            with mock.patch.object(place.pwd, "getpwuid", return_value=fake_pw), \
+                    mock.patch.object(fs, "inspect", side_effect=fake_inspect_darwin):
+                darwin_dir = place.page_state_dir(net_state, mountinfo=mountinfo, platform="darwin")
+            self.assertEqual(
+                darwin_dir,
+                Path("/Users/user/Library/Application Support/Covey/page") / place.service_key(net_state, mountinfo=mountinfo),
+            )
+
+            # Linux fallback to /var/tmp when pw_dir is on network, then /tmp when /var/tmp is full/unwritable.
+            def fake_inspect_fallback(path, mountinfo=None):
+                p = str(path)
+                if p.startswith("/home/"):
+                    return fs.FsInfo(p, "/home", "nfs4", "network", False, False, False, True, 10 << 30)
+                if p.startswith("/var/tmp"):
+                    return fs.FsInfo(p, "/var/tmp", "ext4", "local", True, False, False, False, 0)
+                return fs.FsInfo(p, "/tmp", "tmpfs", "memory", False, False, True, True, 1 << 30)
+
+            with mock.patch.object(place.pwd, "getpwuid", return_value=mock.Mock(pw_dir="/home/user")), \
+                    mock.patch.object(fs, "inspect", side_effect=fake_inspect_fallback):
+                fb_dir = place.page_state_dir(net_state, mountinfo=mountinfo, platform="linux")
+            self.assertEqual(
+                fb_dir,
+                Path(f"/tmp/covey-state-u{os.getuid()}/page") / place.service_key(net_state, mountinfo=mountinfo),
+            )
+
+    def test_v3_ensure_indexes_are_idempotent_and_used_by_query_plans(self):
+        expected = {
+            "idx_turns_updated",
+            "idx_changes_entity_seq",
+            "idx_questions_updated",
+            "idx_workflows_kind_updated",
+        }
+        # 1. Offline create_tables() includes all 4 additive indexes.
+        with contextlib.closing(sqlite3.connect(":memory:")) as mem:
+            schema.create_tables(mem)
+            made = {r[0] for r in mem.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+            self.assertTrue(expected.issubset(made), expected - made)
+
+        # 2. Existing v3 DB created without the 4 indexes gets them on migrate() without bumping SCHEMA_VERSION.
+        with tempfile.TemporaryDirectory(dir=local_temp_root()) as tmp:
+            folder = Path(tmp)
+            db_path = folder / place.DATABASE
+            conn = sqlite3.connect(str(db_path), isolation_level=None)
+            try:
+                for _num, stmts in schema.MIGRATIONS:
+                    for sql in stmts:
+                        conn.execute(sql)
+                conn.execute("BEGIN IMMEDIATE")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)",
+                    [("schema_version", "3"), ("epoch", "2"), ("generation", "old-v3-gen"), ("min_changes_seq", "1")],
+                )
+                conn.execute(
+                    "INSERT INTO changes(seq, entity_type, entity_id, op, revision, quiet, payload_json, ts) "
+                    "VALUES (7, 'turns', 'jk_1', 'upsert', 1, 0, '{}', ?)",
+                    (time.time(),),
+                )
+                conn.execute("COMMIT")
+            finally:
+                conn.close()
+
+            opened = db.open_database(folder)
+            try:
+                self.assertEqual(opened.meta["schema_version"], "3")
+                self.assertEqual(opened.epoch, 3)
+                self.assertEqual(opened.last_delta_seq, 7)
+                self.assertEqual(opened.meta["next_page_op"], "1")
+                idx_names = {r[0] for r in opened.conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+                self.assertTrue(expected.issubset(idx_names), expected - idx_names)
+                for sql, idx_name in (
+                    ("EXPLAIN QUERY PLAN SELECT job_key FROM turns WHERE updated_at >= 1 ORDER BY updated_at DESC LIMIT 10", "idx_turns_updated"),
+                    ("EXPLAIN QUERY PLAN SELECT seq FROM changes WHERE entity_type = 'turns' AND seq > 0 ORDER BY seq ASC LIMIT 10", "idx_changes_entity_seq"),
+                    ("EXPLAIN QUERY PLAN SELECT token FROM questions WHERE updated_at >= 1 ORDER BY updated_at DESC LIMIT 10", "idx_questions_updated"),
+                    ("EXPLAIN QUERY PLAN SELECT wf_id FROM workflows WHERE kind = 'page_op' AND updated_at >= 1 ORDER BY updated_at DESC LIMIT 10", "idx_workflows_kind_updated"),
+                ):
+                    plan_text = " ".join(r[3] for r in opened.conn.execute(sql).fetchall())
+                    self.assertIn(idx_name, plan_text)
+            finally:
+                opened.close()
+
+            # Reopening again is cleanly idempotent.
+            reopened = db.open_database(folder)
+            self.addCleanup(reopened.close)
+            self.assertEqual(reopened.meta["schema_version"], "3")
+            self.assertEqual(reopened.epoch, 4)
+
+    def test_last_delta_seq_tracks_only_non_quiet_pushable_entities_and_rolls_back_on_error(self):
+        _, svc, _ = ChangesWatchAndDetailTest._start_local_service(self)
+        gen = svc.database.generation
+        st0 = client.request(svc.socket, "status")
+        self.assertEqual(st0["last_delta_seq"], 0)
+        self.assertEqual(
+            client.request(svc.socket, "changes.since", {"generation": gen, "after_seq": 0})["last_delta_seq"],
+            0,
+        )
+
+        # Protected system meta key cannot be overwritten via meta.put or table.upsert.
+        for op, args in (
+            ("meta.put", {"entries": {"last_delta_seq": "99"}}),
+            ("table.upsert", {"table": "meta", "row": {"k": "last_delta_seq", "v": "99"}}),
+        ):
+            with self.assertRaises(client.Refused) as err:
+                client.request(svc.socket, op, args)
+            self.assertEqual(err.exception.code, "bad_request")
+
+        # Non-pushable writes (kv_settings, turn_steps, non-page_op workflows) and quiet writes do NOT advance last_delta_seq.
+        now = time.time()
+        client.request(svc.socket, "kv.put", {"namespace": "page", "key": "bridge", "value": {"ts": now}})
+        client.request(
+            svc.socket,
+            "table.upsert",
+            {"table": "turn_steps", "row": {"job_key": "j1", "step_seq": 1, "kind": "tool", "payload_json": "{}", "ts": now}},
+        )
+        client.request(
+            svc.socket,
+            "table.upsert",
+            {"table": "workflows", "row": {"kind": "other", "wf_id": "w1", "state": "open", "payload_json": "{}"}},
+        )
+        client.request(
+            svc.socket,
+            "table.upsert",
+            {"table": "turns", "quiet": True, "row": {"job_key": "j_quiet", "topic_id": "t1", "status": "done"}},
+        )
+        self.assertEqual(client.request(svc.socket, "status")["last_delta_seq"], 0)
+
+        # Pushable non-quiet writes (turns, checkpoints, topics, questions, workflows page_op) advance last_delta_seq.
+        for table, row in (
+            ("turns", {"job_key": "j_live", "topic_id": "t1", "status": "running"}),
+            ("checkpoints", {"job_key": "j_live", "topic_id": "t1", "phase": "p", "payload_json": "{}"}),
+            ("topics", {"topic_id": "t1", "title": "Topic 1"}),
+            ("questions", {"token": "q1", "topic_id": "t1", "status": "pending"}),
+        ):
+            res = client.request(svc.socket, "table.upsert", {"table": table, "row": row})
+            self.assertGreater(res["seq"], 0)
+            self.assertEqual(client.request(svc.socket, "status")["last_delta_seq"], res["seq"])
+
+        op_res = client.request(
+            svc.socket,
+            "page_op.put",
+            {"op_id": "op_delta_1", "topic_id": "t1", "kind": "say", "req_hash": "h1", "payload": {"text": "hi"}},
+        )
+        delta_seq = op_res["seq"]
+        self.assertEqual(client.request(svc.socket, "status")["last_delta_seq"], delta_seq)
+        since = client.request(svc.socket, "changes.since", {"generation": gen, "after_seq": 0})
+        self.assertEqual(since["last_delta_seq"], delta_seq)
+        watched = client.changes_watch(svc.socket, gen, after_seq=delta_seq - 1, wait_ms=0)
+        self.assertEqual(watched["last_delta_seq"], delta_seq)
+
+        # Trailing heartbeat/step does NOT move last_delta_seq past delta_seq.
+        hb = client.request(svc.socket, "kv.put", {"namespace": "page", "key": "bridge", "value": {"ts": now + 10}})
+        self.assertGreater(hb["seq"], delta_seq)
+        self.assertEqual(client.request(svc.socket, "status")["last_delta_seq"], delta_seq)
+
+        # Rolled-back tx.batch restores in-memory and on-disk last_delta_seq.
+        with self.assertRaises(client.Refused) as rolled:
+            client.request(
+                svc.socket,
+                "tx.batch",
+                {
+                    "ops": [
+                        {"op": "upsert", "args": {"table": "topics", "row": {"topic_id": "t_rb", "title": "RB"}}},
+                        {"op": "upsert", "args": {"table": "turns", "expect_rev": 999, "row": {"job_key": "j_live", "topic_id": "t1", "status": "done"}}},
+                    ]
+                },
+            )
+        self.assertEqual(rolled.exception.code, "conflict")
+        self.assertEqual(client.request(svc.socket, "status")["last_delta_seq"], delta_seq)
+        self.assertEqual(
+            client.request(svc.socket, "meta.get", {"keys": ["last_delta_seq"]})["entries"]["last_delta_seq"],
+            str(delta_seq),
+        )
+
+    def test_page_op_put_atomic_concurrency_conflict_validation_and_restart_persistence(self):
+        home = local_home(self)
+        proc = home.serve()
+        home.ping(proc.pid)
+
+        # 20 concurrent threads racing on the exact same op_id allocate only 1 monotonic n.
+        barrier = threading.Barrier(20)
+        results: list[dict] = []
+        errors: list[Exception] = []
+        lock = threading.Lock()
+
+        def worker() -> None:
+            cli = client.Client(home.socket, "race")
+            try:
+                barrier.wait(timeout=10.0)
+                ans = cli.call(
+                    "page_op.put",
+                    {
+                        "op_id": "op_race_shared_001",
+                        "topic_id": "t_race",
+                        "kind": "say",
+                        "req_hash": "hash-race-1",
+                        "payload": {"text": "hello"},
+                        "created_at": 1700000000.5,
+                    },
+                    timeout=10.0,
+                )
+                with lock:
+                    results.append(ans)
+            except Exception as exc:  # noqa: BLE001
+                with lock:
+                    errors.append(exc)
+            finally:
+                cli.close()
+
+        threads = [threading.Thread(target=worker) for _ in range(20)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(15.0)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 20)
+        fresh = [r for r in results if not r["duplicate"]]
+        dups = [r for r in results if r["duplicate"]]
+        self.assertEqual((len(fresh), len(dups)), (1, 19))
+        self.assertGreater(fresh[0]["seq"], 0)
+        self.assertTrue(all(r["seq"] == 0 for r in dups))
+        ns = {json.loads(r["row"]["payload_json"])["n"] for r in results}
+        self.assertEqual(ns, {1})
+        stored_doc = json.loads(fresh[0]["row"]["payload_json"])
+        self.assertEqual(
+            stored_doc,
+            {"n": 1, "kind": "say", "req_hash": "hash-race-1", "payload": {"text": "hello"}, "message": None},
+        )
+        self.assertEqual(fresh[0]["row"]["state"], "accepted")
+
+        # Same op_id with different req_hash raises conflict without consuming next_page_op.
+        with self.assertRaises(client.Refused) as conflict_err:
+            client.request(
+                home.socket,
+                "page_op.put",
+                {"op_id": "op_race_shared_001", "topic_id": "t_race", "kind": "say", "req_hash": "hash-diff", "payload": {"text": "other"}},
+            )
+        self.assertEqual(conflict_err.exception.code, "conflict")
+
+        # Bad arguments are rejected with bad_request and do not consume next_page_op.
+        for bad in (
+            {"op_id": "", "topic_id": "t", "kind": "say", "req_hash": "h", "payload": {}},
+            {"op_id": "op_bad_1", "topic_id": "", "kind": "say", "req_hash": "h", "payload": {}},
+            {"op_id": "op_bad_2", "topic_id": "t", "kind": "", "req_hash": "h", "payload": {}},
+            {"op_id": "op_bad_3", "topic_id": "t", "kind": "say", "req_hash": "", "payload": {}},
+            {"op_id": "op_bad_4", "topic_id": "t", "kind": "say", "req_hash": "h", "payload": ["not-dict"]},
+            {"op_id": "op_bad_5", "topic_id": "t", "kind": "say", "req_hash": "h", "payload": {"x": float("nan")}},
+            {"op_id": "op_bad_6", "topic_id": "t", "kind": "say", "req_hash": "h", "payload": {}, "created_at": float("inf")},
+        ):
+            with self.assertRaises(client.Refused) as bad_err:
+                client.request(home.socket, "page_op.put", bad)
+            self.assertEqual(bad_err.exception.code, "bad_request")
+
+        # Restart service and verify next_page_op continues monotonically from 2 (never resets to 1).
+        client.request(home.socket, "drain", {"by": "restart-test"})
+        self.assertEqual(proc.wait(10), 0)
+        proc2 = home.serve()
+        home.ping(proc2.pid)
+        second = client.request(
+            home.socket,
+            "page_op.put",
+            {"op_id": "op_after_restart_002", "topic_id": "t_race", "kind": "stop", "req_hash": "hash-2", "payload": {"target_job_id": "42"}},
+        )
+        self.assertFalse(second["duplicate"])
+        self.assertEqual(json.loads(second["row"]["payload_json"])["n"], 2)
+        self.assertEqual(
+            client.request(home.socket, "meta.get", {"keys": ["next_page_op"]})["entries"]["next_page_op"],
+            "3",
+        )
+
+    def test_24h_cleanup_trims_changes_steps_and_terminal_page_ops_without_touching_live_ops_or_appending_changes(self):
+        _, svc, _ = ChangesWatchAndDetailTest._start_local_service(self)
+        now = time.time()
+        old = now - 25 * 3600.0
+        fresh = now - 60.0
+
+        # Seed old and fresh rows across turn_steps, page_op workflows (all 6 states), non-page_op workflows, and turns.
+        for state_name in ("accepted", "running", "done", "failed", "expired", "uncertain"):
+            client.request(
+                svc.socket,
+                "table.upsert",
+                {
+                    "table": "workflows",
+                    "row": {
+                        "kind": "page_op",
+                        "wf_id": f"old_{state_name}",
+                        "topic_id": "t1",
+                        "state": state_name,
+                        "payload_json": json.dumps({"n": 1, "kind": "say", "req_hash": state_name, "payload": {}, "message": None}),
+                        "created_at": old,
+                        "updated_at": old,
+                    },
+                },
+            )
+            client.request(
+                svc.socket,
+                "table.upsert",
+                {
+                    "table": "workflows",
+                    "row": {
+                        "kind": "page_op",
+                        "wf_id": f"fresh_{state_name}",
+                        "topic_id": "t1",
+                        "state": state_name,
+                        "payload_json": json.dumps({"n": 2, "kind": "say", "req_hash": state_name, "payload": {}, "message": None}),
+                        "created_at": fresh,
+                        "updated_at": fresh,
+                    },
+                },
+            )
+        # Non-page_op workflow with old updated_at must NEVER be deleted.
+        client.request(
+            svc.socket,
+            "table.upsert",
+            {
+                "table": "workflows",
+                "row": {"kind": "memory_log", "wf_id": "old_other", "topic_id": "t1", "state": "done", "payload_json": "{}", "updated_at": old},
+            },
+        )
+        # Old and fresh turn_steps.
+        client.request(
+            svc.socket,
+            "table.upsert",
+            {"table": "turn_steps", "row": {"job_key": "jk_old", "step_seq": 1, "kind": "tool", "payload_json": "{}", "ts": old}},
+        )
+        client.request(
+            svc.socket,
+            "table.upsert",
+            {"table": "turn_steps", "row": {"job_key": "jk_fresh", "step_seq": 1, "kind": "tool", "payload_json": "{}", "ts": fresh}},
+        )
+
+        # Backdate first 5 changes rows to old; record seq ceiling and last_delta_seq before cleanup.
+        def backdate_changes() -> dict:
+            svc.database.conn.execute("BEGIN IMMEDIATE")
+            svc.database.conn.execute("UPDATE changes SET ts = ? WHERE seq <= 5", (old,))
+            svc.database.conn.execute("COMMIT")
+            return {
+                "latest": svc.database.latest_change_seq(),
+                "last_delta": svc.database.last_delta_seq,
+                "total": svc.database.conn.execute("SELECT COUNT(*) FROM changes").fetchone()[0],
+            }
+
+        before = svc.on_database("backdate", backdate_changes)[0]
+
+        # Run tick() with CLEANUP_INTERVAL=0 to trigger cleanup.
+        with mock.patch.object(server, "CLEANUP_INTERVAL", 0.0):
+            svc.on_database("tick_cleanup", lambda: svc.tick() or {})
+
+        after_status = client.request(svc.socket, "status")
+        # 1. min_changes_seq advanced to 6; latest_seq did NOT grow (zero changes rows written for deleted steps/ops!).
+        self.assertEqual(
+            client.request(svc.socket, "meta.get", {"keys": ["min_changes_seq"]})["entries"]["min_changes_seq"],
+            "6",
+        )
+        since_after = client.request(svc.socket, "changes.since", {"generation": svc.database.generation, "after_seq": 5})
+        self.assertEqual(since_after["latest_seq"], before["latest"])
+        self.assertEqual(len(since_after["rows"]), before["total"] - 5)
+        self.assertEqual(after_status["last_delta_seq"], before["last_delta"])
+        with self.assertRaises(client.Refused) as trimmed:
+            client.request(svc.socket, "changes.since", {"generation": svc.database.generation, "after_seq": 4})
+        self.assertEqual(trimmed.exception.code, "cursor_expired")
+
+        # 2. Expired turn_steps deleted; fresh turn_steps kept.
+        steps = client.request(svc.socket, "table.list", {"table": "turn_steps"})["rows"]
+        self.assertEqual([s["job_key"] for s in steps], ["jk_fresh"])
+
+        # 3. Only old terminal page_op rows deleted; accepted/running, fresh terminal rows, and other workflow kinds survive.
+        wfs = client.request(svc.socket, "table.list", {"table": "workflows"})["rows"]
+        remaining = {(w["kind"], w["wf_id"]) for w in wfs}
+        for state_name in ("done", "failed", "expired", "uncertain"):
+            self.assertNotIn(("page_op", f"old_{state_name}"), remaining)
+            self.assertIn(("page_op", f"fresh_{state_name}"), remaining)
+        for live_state in ("accepted", "running"):
+            self.assertIn(("page_op", f"old_{live_state}"), remaining)
+            self.assertIn(("page_op", f"fresh_{live_state}"), remaining)
+        self.assertIn(("memory_log", "old_other"), remaining)
+
+        # 4. Deleting ALL remaining changes rows advances min_changes_seq to latest + 1 seamlessly.
+        def backdate_all() -> dict:
+            svc.database.conn.execute("BEGIN IMMEDIATE")
+            svc.database.conn.execute("UPDATE changes SET ts = ?", (old,))
+            svc.database.conn.execute("COMMIT")
+            return {}
+
+        svc.on_database("backdate_all", backdate_all)
+        with mock.patch.object(server, "CLEANUP_INTERVAL", 0.0):
+            svc.on_database("tick_cleanup_all", lambda: svc.tick() or {})
+        self.assertEqual(
+            client.request(svc.socket, "meta.get", {"keys": ["min_changes_seq"]})["entries"]["min_changes_seq"],
+            str(before["latest"] + 1),
+        )
+        empty_ok = client.request(svc.socket, "changes.since", {"generation": svc.database.generation, "after_seq": before["latest"]})
+        self.assertEqual(empty_ok["rows"], [])
 
 
 if __name__ == "__main__":
