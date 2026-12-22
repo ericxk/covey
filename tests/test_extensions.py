@@ -95,7 +95,8 @@ class EnabledTest(ExtensionCase):
 
     def test_an_empty_variable_means_none_even_with_a_file(self):
         self.enable_file("alpha\n")
-        self.assertEqual(extensions.enabled({"COVEY_EXTENSIONS": ""}, self.root), [])
+        with mock.patch.object(extensions, "package_compat", side_effect=AssertionError("must not scan disk")):
+            self.assertEqual(extensions.enabled({"COVEY_EXTENSIONS": ""}, self.root), [])
         self.assertEqual(self.load(COVEY_EXTENSIONS=""), ())
 
     def test_a_name_that_is_not_a_package_is_refused(self):

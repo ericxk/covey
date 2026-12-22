@@ -243,10 +243,13 @@ def enabled(environ=None, root: Path = ROOT) -> list[str]:
     Renamed packages declared in ``PACKAGE_ALIASES`` map automatically, and retired packages absent from the
     search path are logged and skipped instead of blocking startup or upgrade."""
     environ = os.environ if environ is None else environ
-    aliases, retired, present = package_compat(environ, root)
     if cenv.has(ENABLED_ENV, environ):
         raw_names = _names(cenv.get(ENABLED_ENV, "", environ).split(","))
+        if not raw_names:
+            return []
+        aliases, retired, present = package_compat(environ, root)
         return _apply_compat_list(raw_names, aliases, retired, present, ENABLED_ENV)
+    aliases, retired, present = package_compat(environ, root)
     names = _apply_compat_list(_names(_lines(root / ENABLED_FILE)), aliases, retired, present, str(root / ENABLED_FILE))
     on, off, _ = inspect_choices(environ, root, _compat=(aliases, retired, present))
     return [name for name in names + [n for n in on if n not in names] if name not in off]

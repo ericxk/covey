@@ -40,13 +40,6 @@ from covey.core.defaults import RECOMMENDED
 class SettingsCase(UnifiedCase):
     def setUp(self):
         super().setUp()
-        # Keep the settings page's about thread off the checkout's sibling <repo>-data/bridge-services on a network disk.
-        services = self.root / "services"
-        service_env = mock.patch.dict(os.environ, {"COVEY_SERVICE_ROOT": str(services)})
-        service_env.start()
-        self.addCleanup(service_env.stop)
-        from covey.app.panels import about_panel
-        self.addCleanup(about_panel._hosting.pop, str(services), None)
         self.app.runtime.access.remember_owner_chat("dm")
         (self.root / ".git").mkdir(exist_ok=True)  # docs is a checkout: before repos.json the page lists only those (T870 Wave 3.5).
         write_json(config_path(self.ctx.state_dir), {"default": "project", "workspaces": {

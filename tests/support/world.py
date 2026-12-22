@@ -12,6 +12,7 @@ Every app logs into ``self.logs`` instead of stdout. Before a fixture's temporar
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import time
@@ -174,9 +175,17 @@ class UnifiedCase(unittest.TestCase):
 
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        # Keep about_panel.hosting() off the checkout's sibling <repo>-data/bridge-services on a network disk,
+        # and register its restore before stop_background so background threads finish while isolation holds.
+        services = self.root / 'services'
+        service_env = mock.patch.dict(os.environ, {'COVEY_SERVICE_ROOT': str(services)})
+        service_env.start()
+        self.addCleanup(service_env.stop)
+        from covey.app.panels import about_panel
+        self.addCleanup(about_panel._hosting.pop, str(services), None)
         self.built = []  # Every UnifiedBridgeApp bridge() made: one per restart.
         self.addCleanup(stop_background, self, lambda: self.built, Leftovers())
-        self.root = Path(self.tmp.name)
         self.work = self.root / 'project'
         self.work.mkdir()
         self.state_dir = self.make_state_dir()

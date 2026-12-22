@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from covey.core import harness_probe, protocol
-from support import exec_tempdir
+from support import exec_tempdir, local_tempdir
 from covey.service import boot, doctor, doctor_words, install, launchd
 
 
@@ -51,18 +52,71 @@ class LaunchdTests(unittest.TestCase):
         self.assertEqual(data['ProgramArguments'][0], '/py/python3')
         self.assertEqual(data['ProgramArguments'][-3:], ['--root', str(self.root), 'run'])
         from covey.core import local_paths
-        expected_log = local_paths.service_logs_dir(local_paths.data_home_for_service_root(self.root), probe_write=False) / 'launchd.log'
+        expected_log = (
+            local_paths.service_logs_dir(
+                local_paths.data_home_for_service_root(self.root), probe_write=False, environ=env,
+            )
+            / 'launchd.log'
+        )
         self.assertEqual(data['StandardOutPath'], str(expected_log))
         self.assertEqual(data['EnvironmentVariables'],
                          {'PATH': '/opt/homebrew/bin:/usr/bin', 'COVEY_DATA_HOME': '/data',
                           'PYTHONDONTWRITEBYTECODE': '1'})
         self.assertIs(data['AbandonProcessGroup'], True)
 
+    def test_plist_log_path_follows_explicit_environ_over_process_xdg_state_home(self):
+        from covey.core import local_paths
+
+        local_tmp = local_tempdir()
+        self.addCleanup(local_tmp.cleanup)
+        proc_xdg = Path(local_tmp.name) / 'proc-state'
+        explicit_xdg = Path(local_tmp.name) / 'explicit-state'
+        proc_xdg.mkdir(mode=0o700)
+        explicit_xdg.mkdir(mode=0o700)
+
+        env_without_xdg = {'PATH': '/opt/homebrew/bin:/usr/bin', 'COVEY_DATA_HOME': '/data'}
+        env_with_xdg = {**env_without_xdg, 'XDG_STATE_HOME': str(explicit_xdg)}
+        with mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(proc_xdg)}, clear=False):
+            without_data = launchd.plist_data(self.root, 'com.example.covey', python='/py/python3',
+                                              environ=env_without_xdg)
+            with_data = launchd.plist_data(self.root, 'com.example.covey', python='/py/python3',
+                                           environ=env_with_xdg)
+
+        expected_without = (
+            local_paths.service_logs_dir(
+                local_paths.data_home_for_service_root(self.root), probe_write=False, environ=env_without_xdg,
+            )
+            / 'launchd.log'
+        )
+        expected_with = (
+            local_paths.service_logs_dir(
+                local_paths.data_home_for_service_root(self.root), probe_write=False, environ=env_with_xdg,
+            )
+            / 'launchd.log'
+        )
+        self.assertEqual(without_data['StandardOutPath'], str(expected_without))
+        self.assertFalse(Path(without_data['StandardOutPath']).is_relative_to(proc_xdg))
+        self.assertEqual(with_data['StandardOutPath'], str(expected_with))
+        self.assertEqual(with_data['StandardErrorPath'], str(expected_with))
+        if sys.platform != 'darwin':
+            self.assertTrue(Path(with_data['StandardOutPath']).is_relative_to(explicit_xdg))
+        self.assertNotIn('XDG_STATE_HOME', with_data['EnvironmentVariables'])
+
     def test_install_writes_plist_and_bootstraps_after_a_bootout(self):
         run = Calls()
-        result = launchd.install(self.root, activate=True, run=run, home=self.home, environ={})
+        local_tmp = local_tempdir()
+        self.addCleanup(local_tmp.cleanup)
+        xdg_state = Path(local_tmp.name) / 'state'
+        xdg_state.mkdir(mode=0o700)
+        result = launchd.install(self.root, activate=True, run=run, home=self.home,
+                                 environ={'XDG_STATE_HOME': str(xdg_state)})
+        log_dir = Path(result['log']).parent
+        if log_dir != self.root and not log_dir.is_relative_to(xdg_state):
+            self.addCleanup(shutil.rmtree, log_dir, ignore_errors=True)
         path = self.home / 'Library/LaunchAgents/com.covey.manager.plist'
         self.assertEqual(result['plist'], str(path))
+        if sys.platform != 'darwin':
+            self.assertTrue(Path(result['log']).is_relative_to(xdg_state))
         self.assertEqual(plistlib.loads(path.read_bytes())['Label'], 'com.covey.manager')
         self.assertFalse(path.stat().st_mode & (stat.S_IWGRP | stat.S_IWOTH))
         uid = f'gui/{os.getuid()}'
@@ -72,7 +126,11 @@ class LaunchdTests(unittest.TestCase):
 
     def test_install_without_activate_only_writes_the_file(self):
         run = Calls()
-        self.assertFalse(launchd.install(self.root, run=run, home=self.home)['started'])
+        result = launchd.install(self.root, run=run, home=self.home)
+        log_dir = Path(result['log']).parent
+        if log_dir != self.root:
+            self.addCleanup(shutil.rmtree, log_dir, ignore_errors=True)
+        self.assertFalse(result['started'])
         self.assertEqual(run.calls, [])
 
     def test_install_fallback_log_path_is_written_into_plist(self):
@@ -90,7 +148,10 @@ class LaunchdTests(unittest.TestCase):
     def test_status_and_uninstall(self):
         run = Calls({'launchctl print': (0, 'state = running\n')})
         self.assertEqual(launchd.status(run=run, home=self.home)['registered'], False)
-        launchd.install(self.root, run=run, home=self.home)
+        installed = launchd.install(self.root, run=run, home=self.home)
+        log_dir = Path(installed['log']).parent
+        if log_dir != self.root:
+            self.addCleanup(shutil.rmtree, log_dir, ignore_errors=True)
         row = launchd.status(run=run, home=self.home)
         self.assertTrue(row['loaded'] and row['running'])
         row = launchd.status(run=Calls({'launchctl print': (113, '')}), home=self.home)

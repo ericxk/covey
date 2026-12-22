@@ -62,12 +62,8 @@ def facts(state_dir, apps, runtime) -> dict:
     wire-compatible empty ``groups``/``features`` lists."""
     titles, down = welcome.harnesses(apps, runtime)
     try:
-        enabled_pkgs = extensions.enabled()
-        loaded = {ext.package: ext for ext in extensions.manifests()}
-        packages = [
-            pkg for pkg in enabled_pkgs
-            if (loaded[pkg].visibility if pkg in loaded else "user") != "internal"
-        ]
+        # Read the process-cached manifests instead of rescanning extension manifests on disk every snapshot.
+        packages = [ext.package for ext in extensions.manifests() if ext.visibility != "internal"]
     except extensions.ExtensionError:
         packages = []
     return {
