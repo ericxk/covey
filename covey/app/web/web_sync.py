@@ -3224,6 +3224,11 @@ class WebSync:
         try:
             with card_lanes.collecting() as later:
                 state, message = self.ops.run(row)
+            if state == "failed" and self.runtime.shutdown.is_set() and stops_by_number(row):
+                # Its thread pools and threads are closing, which alone fails a stop: neither written down nor acknowledged here,
+                # it is done by the next Bridge (``inbox_once``), which says so itself when there is nothing to stop.
+                self.runtime.log(f"web op stop seq={seq} not done as the Bridge goes: left to the next one")
+                return
             op_data = self.ops.pop_op_data(op_id)
             raw_msg = str(message)
             clipped_msg = raw_msg[:499] + "…" if len(raw_msg) > 500 else raw_msg

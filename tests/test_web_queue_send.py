@@ -599,6 +599,24 @@ class WebQueueSendOpsTest(QueueOpsCase):
         self.assertIsNone(web_sync.Ledger(self.state, self.web.server.base_url).get("op-later"))
         self.assertEqual(self.app.steered, [])
 
+    def test_a_stop_that_fails_as_the_bridge_goes_is_left_to_the_next(self):
+        """``cannot schedule new futures after interpreter shutdown`` went to the page as 没办成 while the task went on."""
+        self.topic(status="running")
+        self.jobs[TOPIC] = [make_live_job(4, "web-q4", started=True)]
+        self.runtime.shutdown.set()
+        self.web.op("stop", 1, "op-closing", TOPIC, target_job_id="4")
+        closing = RuntimeError("cannot schedule new futures after interpreter shutdown")
+        with mock.patch.object(self.sync.ops, "topic", side_effect=closing):
+            self.sync.inbox_once()
+        self.assertEqual(self.web.acks, [])
+
+        self.runtime.shutdown.clear()
+        self.sync.ledger = web_sync.Ledger(self.state, self.web.server.base_url)
+        with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=False):
+            self.sync.inbox_once()
+        self.assertEqual([(ack["op_id"], ack["state"]) for ack in self.web.acks], [("op-closing", "done")])
+        self.assertEqual([each["job_id"] for each in self.app.stopped], ["4"])
+
     def test_say_supplement_with_target_job_id_checks_running_target_and_keeps_compat(self):
         from covey.app.steer.steering import SteerRefused
 
