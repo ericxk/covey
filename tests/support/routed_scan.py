@@ -34,7 +34,7 @@ ROUTED_OS_CALLS = frozenset({"open", "stat", "lstat", "scandir", "listdir", "unl
 # ``(handled, value)`` pair unpacked into a name (PAIRS); a bare call is the file half only on that side of the answer.
 TRUTHY = frozenset({"is_db_mode", "is_routed", "route_path", "route_directory", "find_db_state_root",
                     "write_routed_json", "write_routed_text", "delete_routed_path", "append_routed_jsonl"})
-NONE_ONLY = frozenset({"routed_path_exists", "list_routed_directory"})
+NONE_ONLY = frozenset({"routed_path_exists", "list_routed_directory", "fields_of_routed_directory"})
 PAIRS = frozenset({"read_routed_json", "read_routed_text", "claim_routed_once"})
 ROUTING_TESTS = TRUTHY | NONE_ONLY | PAIRS
 ROUTING_MODULES = frozenset({"covey.core.state_router", "covey.core.state_adapter"})

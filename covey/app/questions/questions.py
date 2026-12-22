@@ -1173,7 +1173,10 @@ def recover_question_delivery(ctx, harness_questions, log):
         # the card it was never shown, and leaves nothing to redeliver.
         if (record.get("body_delivery_required") and record.get("display_pending")
                 and record.get("status", "pending") == "pending" and not triage.held(record)):
-            asked = read_job_record(job_file(ctx.state_dir, str(record.get("job_key") or "")), archived=False)
+            job_key = str(record.get("job_key") or "").strip()
+            asked = read_job_record(job_file(ctx.state_dir, job_key), archived=False) if job_key else None
+            if asked is not None and str(asked.get("key") or "") != job_key:
+                asked = None
             original = _in_scope(filter(None, [asked]), record)
             if original and original.get("execution_status") == "waiting_user" and original.get("status") not in ended:
                 # Restart does not publish a form or assume an interrupted send succeeded.

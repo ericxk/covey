@@ -816,12 +816,20 @@ class TaskControls(Redelivery):
         if not queued_only and not job.execution_started:
             # A queued card leaves streaming before anything writes it (its cancelled state's repaint does, below).
             self.cards.leave_streaming(ctx, job)
+        by, by_id = self.stopper(action, operator)
+        why = action.get("why", "")
         with job.execution_lock:
             queued_cancel = not job.execution_started
             if queued_only and not queued_cancel:
                 return False
+            # Set stop metadata before cancel_event.set() under execution_lock so a worker waking in runs.py never
+            # observes cancel_event set with an empty cancel_requested_by and misclassifies an owner stop as failed.
+            job.cancel_requested_by, job.cancel_requested_by_id = by, by_id
+            job.cancel_why = why
             if queued_cancel:
                 job.cancelled_before_start = True
+            else:
+                job.cancel_requested_at = utc_now_iso()
             job.cancel_event.set()
             # Its turn is still being made ready (its prompt takes 14 s at the median, 36 s at p90) and now starts no backend (app/turns/
             # runs.py looks at the stop under this lock). Only its own process knows: the Bridge's copy of a task runner's job does not.
@@ -830,9 +838,6 @@ class TaskControls(Redelivery):
         if queued_cancel:
             if queued_only:
                 self.cards.leave_streaming(ctx, job)
-            # Who took it out of the queue, kept as a running one's stop is (T990: a lead's or 代答's was read as the owner's).
-            job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
-            job.cancel_why = action.get("why", "")  # The lead's or the butler's why (core/jobs.py parse_job_stop_action_value).
             self.record_job_state(ctx, job, "cancelled", RECALLED_QUEUED if recalled else "已取消排队，未执行")
             self.close_unstarted_job(ctx, job, "已停止 · 你撤回了原消息" if recalled else "已停止 · 没开始就撤下了",
                                      "你撤回了这条消息，它不会执行；其他任务继续。" if recalled else "本条消息不会执行；其他任务继续。",
@@ -855,9 +860,6 @@ class TaskControls(Redelivery):
                                      self.voice.key("cancel-queued-ack", message_id), voice=self.voice)
             return True
         hard_stop_later(job, self.runtime.log)  # Before any record or card write: those may wait on the disk.
-        job.cancel_requested_at = utc_now_iso()
-        job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
-        job.cancel_why = action.get("why", "")  # Its stop's status line says it (app/turns/worker.py, core/turn_words.py stop_line).
         asked = "原消息已撤回，停止任务" if recalled else "用户点击卡片停止按钮"
         if nothing_runs:  # Stopped here and now: the page says so at once (core/jobs.py as_shown), not when the prompt is made.
             mark(job, "execution_finished")  # Its turn is over: without it the topic built whole takes it for one never run.

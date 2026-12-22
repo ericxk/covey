@@ -1442,3 +1442,72 @@ class IndexKeptTest(unittest.TestCase):
         store_module.note_change(self.path, 'b.json')  # A thread again for the next one.
         self.assertTrue(store_module.flush_notes())
         self.assertEqual((self.path / store_module.JOURNAL).read_text().splitlines(), ['a.json', 'b.json'])
+
+    def test_fields_of_in_db_mode_uses_point_lookup_and_matches_file_mode(self):
+        from support.state_db import db_home, file_home
+        from covey.core import state_adapter, state_router
+        from covey.core.jobs import upsert_job_record
+
+        file_state = file_home(self).state
+        db_state = db_home(self).state
+        sample_a = {"job_id": 1, "topic_id": "t1", "chat_id": "c1", "status": "done",
+                    "updated_at": "2026-12-22T10:00:00Z", "backend": "claude"}
+        sample_b = {"job_id": 2, "topic_id": "t2", "chat_id": "c1", "status": "running",
+                    "updated_at": "2026-12-22T10:01:00Z", "backend": "claude"}
+        upsert_job_record(file_state, "k-a", **sample_a)
+        upsert_job_record(file_state, "k-b", **sample_b)
+        file_fields = directory_store(file_state / "jobs").fields_of({"k-a.json", "missing.json"})
+
+        upsert_job_record(db_state, "k-a", **sample_a)
+        upsert_job_record(db_state, "k-b", **sample_b)
+        where_calls = []
+        orig_list_all = state_adapter.list_all
+
+        def spy_list_all(state_dir, table, *, where=None, **kwargs):
+            where_calls.append((table, where))
+            return orig_list_all(state_dir, table, where=where, **kwargs)
+
+        with mock.patch.object(state_router, "list_routed_directory", side_effect=AssertionError("must not full-scan")), \
+                mock.patch.object(state_adapter, "list_all", side_effect=spy_list_all):
+            db_fields = directory_store(db_state / "jobs").fields_of({"k-a.json", "missing.json"})
+        self.assertEqual(set(db_fields), set(file_fields))
+        self.assertEqual(set(db_fields["k-a.json"]), set(file_fields["k-a.json"]))
+        for k in ("job_id", "topic_id", "chat_id", "status"):
+            self.assertEqual(db_fields["k-a.json"][k], file_fields["k-a.json"][k])
+        self.assertIn("updated_at", db_fields["k-a.json"])
+        self.assertTrue(where_calls and where_calls[0][0] == "turns")
+        self.assertEqual(where_calls[0][1]["job_key"], {"in": ["k-a", "missing"]})
+
+    def test_recover_question_delivery_ignores_empty_job_key_and_warm_honors_stop(self):
+        from covey.app.questions.questions import recover_question_delivery
+        from covey.core.harness import BridgeContext
+        from covey.core.jobs import find_job_record, upsert_job_record
+        from covey.core.state import write_json
+
+        state = self.path.parent / "q_state"
+        upsert_job_record(state, "job", job_id=1, topic_id="t1", chat_id="c1",
+                          status="running", execution_status="waiting_user", backend="claude")
+        write_json(state / "questions" / ("b" * 16 + ".json"), {
+            "token": "b" * 16, "job_key": "", "job_id": 2, "topic_id": "t1", "chat_id": "c1",
+            "status": "pending", "body_delivery_required": True, "display_pending": True, "questions": [],
+        })
+        ctx = BridgeContext(
+            state_dir=state, workdir=state, default_workdir=state, workspace_name="w", topic_id="", profile="p",
+            history_path=state / "h.jsonl", session_path=state / "s.json", sessions_dir=state / "sessions",
+            model="claude", effort="medium", timeout=60, backend_cmd="true", skip_permissions=True,
+        )
+        recover_question_delivery(ctx, [], lambda _m: None)
+        self.assertEqual(find_job_record(state, "job")["status"], "running")
+
+        # warm(stop=...) exits before fetching remaining batches once stop is set.
+        for i in range(6):
+            self.write(f"w{i}.json", {"topic_id": "t", "job_id": i, "status": "done"})
+        store = directory_store(self.path)
+        store.query()
+        store.save_index(every=0)
+        store_module._stores.clear()
+        fresh = directory_store(self.path)
+        stop = threading.Event()
+        stop.set()
+        fresh.warm(stop=stop)
+        self.assertEqual(fresh.records, {})

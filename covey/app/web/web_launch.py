@@ -363,8 +363,9 @@ def _branch_source(state_dir: Path, chat: str, payload: dict) -> dict | None:
     if not title:
         origin_meta = source_topic.get("origin") if isinstance(source_topic.get("origin"), dict) else {}
         title = cut(origin_meta.get("title"), BRANCH_TITLE_CHARS)
+    from covey.core.jobs import as_shown
     source_running = any(
-        job.get("status") in {"running", "cancel_requested"}
+        as_shown(job).get("status") in {"running", "cancel_requested"}
         for _, job in directory_store(state_dir / "jobs").query(topic_id=from_topic)
     )
     return {

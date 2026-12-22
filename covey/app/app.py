@@ -429,12 +429,13 @@ class BridgeApp:
         ctx = self.submission.event_context(self.harness.context, event)
         self.reply(ctx, chat_id, HARNESS_CHANGED_REPLY, self.key("harness-changed", message_id))
 
-    def handle_card_action_event(self, event: dict[str, Any], ctx: BridgeContext, item: dict | None = None) -> None:
+    def handle_card_action_event(self, event: dict[str, Any], ctx: BridgeContext, item: dict | None = None) -> bool:
         """``item``: the card's message as Feishu returned it, when app/unified.py had to ask; every click comes
         through there, a task runner's inbox click too. Asked here only when it is not given and the topic
-        aliases do not know the card, which after unified's own check is next to never."""
+        aliases do not know the card, which after unified's own check is next to never. Returns True when a handler
+        accepted the click without raising, False when refused, unclaimed or failed."""
         if not self.runtime.access.allows(str(event.get("operator_id") or ""), str(event.get("chat_id") or "")):
-            return
+            return False
         from covey.feishu.message_read import apply_message_metadata, message_item, fetch_message_detail
 
         message_id = str(event.get("message_id") or "")
@@ -467,8 +468,11 @@ class BridgeApp:
                 # A launch form's 开始任务 has no kind: its button's name carries the form.
                 if not (handler and handler(ctx, event)) and not submit_launch_form(self, ctx, event):
                     self.unclaimed_card_action(event, ctx)
+                    return False
+                return True
         except Exception as exc:  # noqa: BLE001 - report callback failures without stopping the consumer
             self.card_action_failed(ctx, event, raw, label, exc)
+            return False
 
     def card_handler(self, kind):
         """The component method ACTIONS names for a click's ``kind`` (app/card_actions.py), or None."""

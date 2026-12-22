@@ -121,6 +121,58 @@ class SameStopTest(UnifiedCase):
         self.assertTrue(self.job.cancelled_before_start)
         self.assertEqual(self.left(), self.TASK_ALONE)
 
+    def test_target_job_id_redo_clears_waiting_and_recognizes_as_shown_cancelled(self):
+        from covey.core.jobs import upsert_job_record
+
+        # (a) Job already cancelled by old Bridge/runner, but waiting items remain: redo must still run topic_stop.clear().
+        self.busy()
+        self.app.runtime.jobs.unregister(self.job)
+        upsert_job_record(self.state, self.job.message_id, job_id=self.job.job_id, topic_id=self.topic, chat_id=CHAT,
+                          status="cancelled", cancel_requested_by="web", backend="claude")
+        res_a = web_ops.Ops(self.app.butler_env, self.app.web_message).run(
+            {"kind": "stop", "op_id": "op-redo-a", "topic_key": self.topic, "payload": {"target_job_id": str(self.job.job_id)}}
+        )
+        self.assertEqual(res_a, ("done", f"#{self.job.job_id} 已经停下"))
+        self.assertEqual(self.left(), {**self.STOPPED, "asked to stop": False})
+
+        # (b) Pre-backend stop mid-state (status=cancel_requested, execution_status=cancelled) recognized via as_shown.
+        revisits.change(self.state, self.topic, lambda record: revisits.armed(
+            self.topic, CHAT, {"minutes": 30, "look": "再看看"}, by="k2", round_=2, now=time.time()))
+        upsert_job_record(self.state, "om_mid", job_id=905, topic_id=self.topic, chat_id=CHAT,
+                          status="cancel_requested", execution_status="cancelled", cancel_requested_by="web", backend="claude")
+        res_b = web_ops.Ops(self.app.butler_env, self.app.web_message).run(
+            {"kind": "stop", "op_id": "op-redo-b", "topic_key": self.topic, "payload": {"target_job_id": "905"}}
+        )
+        self.assertEqual(res_b, ("done", "#905 已经停下"))
+        self.assertFalse(bool(revisits.read(self.state, self.topic)))
+
+    def test_web_stop_empty_waiting_record_raises_instead_of_claiming_collab_stopped(self):
+        # A malformed waiting_user record without 'key' leaves nothing clearable: must fail instead of falsely saying collab stopped.
+        write_json(self.state / "jobs" / "nokey.json", {
+            "job_id": 999, "topic_id": self.topic, "chat_id": CHAT, "status": "waiting_user", "backend": "claude",
+        })
+        res = web_ops.Ops(self.app.butler_env, self.app.web_message).run(
+            {"kind": "stop", "op_id": "op-empty-stop", "topic_key": self.topic, "payload": {}}
+        )
+        self.assertEqual(res[0], "failed")
+        self.assertIn("没有在做、排队或等你的任务", res[1])
+
+    def test_card_stop_refused_or_errored_does_not_clear_topic_waiting(self):
+        # 1. Permission refusal inside handle_card_action_event must not clear waiting question/retry/revisit.
+        self.busy()
+        untouched = {**self.TASK_ALONE, "asked to stop": False}
+        with mock.patch.object(self.app.runtime.access, "allows", return_value=False):
+            self.click(job_stop_action_value(self.job))
+        self.assertFalse(self.job.cancel_event.is_set())
+        self.assertEqual(self.left(), untouched)
+
+        # 2. An exception raised inside cancel_reply_job_from_card must not clear waiting items either.
+        with mock.patch.object(self.harness_app.controls, "cancel_reply_job_from_card", side_effect=RuntimeError("boom")):
+            self.click(job_stop_action_value(self.job))
+        self.assertFalse(self.job.cancel_event.is_set())
+        self.assertEqual(self.left(), untouched)
+        self.app.runtime.jobs.unregister(self.job)
+
 
 if __name__ == "__main__":
     unittest.main()

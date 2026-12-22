@@ -90,7 +90,7 @@ from covey.app.worktrees import (KEPT, PRUNE_MAX, REMOVED, UNFINISHED, WORKTREE_
 from covey.app.turns import scheduler_failover as turn_failover
 from covey.app.turns import worker_failover
 from covey.core import scheduler_failover as core_failover
-from covey.core.jobs import running_job_records
+from covey.core.jobs import as_shown, running_job_records
 from covey.cards.launch_config import GONE as GONE_MODEL, gone_notice, gone_reason
 from covey.core.menu_choice import entry_of, gone_route
 from covey.core.state import Unreadable, read_object
@@ -512,6 +512,7 @@ def live_counts(state_dir, repos) -> dict:
         records = running_job_records(Path(state_dir))[:500]
     except Exception:  # noqa: BLE001 - a count the page can do without
         return {}
+    records = [record for record in records if as_shown(record).get("status") in RUNNING]
     pairs = {(str(record.get("workdir") or ""), str(record.get("topic_id") or record.get("key") or "")) for record in records}
     return {repo.name: len({topic for workdir, topic in pairs if workdir == repo.path.rstrip("/")
                             or workdir.startswith(repo.path.rstrip("/") + "/")}) for repo in repos}

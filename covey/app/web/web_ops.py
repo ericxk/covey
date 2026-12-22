@@ -138,7 +138,7 @@ from covey.app.target_resolver import FAMILY, resolve
 from covey.core.butler import (COORDINATORS, ROLE_BUTLER, ROLE_LEAD, ROLE_TOPIC, ROLE_TRACK, butler_topic_id,
                                is_butler_root, is_butler_root_or_track, kept_role, traits_at)
 from covey.core.history_storage import append_history, update_history_message
-from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
+from covey.core.jobs import JOB_STOP_ACTION_KIND, as_shown, find_job_record, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.scheduler import is_answer_continuation, topic_waiting_for_question
 from covey.core.spoken import said as said_by
@@ -1974,10 +1974,21 @@ class Ops(GroupOps):
         if target_job_id is not None:
             target = next((each for each in topic_jobs if int(each.job_id) == target_job_id), None)
             if target is None or getattr(target, "cancelled_before_start", False) or job_stage(target) == "ended":
-                record = next((each for member in _butler_family(topic, chat)
-                               for each in topic_job_records(state, member, chat_id=chat, job_id=target_job_id)), None)
-                if record is not None and record.get("status") == "cancelled" and failure.is_owner_cancel(record):
-                    return f"#{target_job_id} 已经停下"  # Asked twice, or done again after a restart cut its first try off.
+                member, record = next(
+                    ((member, each) for member in _butler_family(topic, chat)
+                     for each in topic_job_records(state, member, chat_id=chat, job_id=target_job_id)),
+                    (topic, None),
+                )
+                shown = as_shown(record) if record is not None else None
+                if shown is not None and shown.get("status") == "cancelled" and failure.is_owner_cancel(shown):
+                    # Redo after a restart cut the first stop off: still clear anything left waiting on that track.
+                    if member != topic:
+                        app, ctx = self.butler_line(state, chat, member)
+                    private = chat == self.runtime.access.owner_space()
+                    topic_stop.clear(self.env, app, ctx, chat, by="web",
+                                     reason="web_stop" if private else "web_stop_group",
+                                     note=stop_note(state, chat, private))
+                    return f"#{target_job_id} 已经停下"
                 other = supplement_target_of(topic_jobs, job_stage)
                 if other is not None:
                     raise ValueError(f"那一轮（#{target_job_id}）已经结束，未停止当前任务 #{other.job_id}")
@@ -1990,7 +2001,8 @@ class Ops(GroupOps):
 
         def waits(member) -> bool:
             return self.asking(state, chat, member) or any(
-                record.get("status") == "waiting_user" for record in topic_job_records(state, member, chat_id=chat))
+                record.get("status") == "waiting_user" and record.get("key")
+                for record in topic_job_records(state, member, chat_id=chat))
 
         # The track the task is on, or with none at work the first track that waits for the owner: the runner and the card take a
         # stop only for the topic its task is of (app/runner_ipc.py, app/clicks/task_controls.py), so it is sent from there.
@@ -1998,22 +2010,16 @@ class Ops(GroupOps):
         waiting = waits(actual)
         if job is None and not waiting:
             actual = next((member for member in _butler_family(topic, chat)[1:] if waits(member)), topic)
-            waiting = actual != topic
         if actual != topic:
             app, ctx = self.butler_line(state, chat, actual)
             topic = actual
         private = chat == self.runtime.access.owner_space()  # A group's cards say who stopped it (data contract v61).
-        # With only an automatic retry, 到点回来看 or a collaboration to hand back left, there is something to stop once it was found.
-        open_now = job is not None or waiting or bool(board_read.launch_card(state, topic, chat))
-        if open_now:
-            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
         stopped, cleared = topic_stop.stop(self.env, app, ctx, chat, by="web", reason="web_stop" if private else "web_stop_group",
                                            note=stop_note(state, chat, private), event_id=f"web-stop-{row.get('op_id')}",
                                            jobs=[job] if job is not None else [])
-        if not open_now:
-            if cleared == topic_stop.Cleared():
-                raise ValueError("这个话题现在没有在做、排队或等你的任务")
-            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
+        if not stopped and cleared == topic_stop.Cleared():
+            raise ValueError("这个话题现在没有在做、排队或等你的任务")
+        self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
         said = []
         if stopped:
             said.append(f"已请 #{job.job_id} 停下")
@@ -2028,7 +2034,7 @@ class Ops(GroupOps):
             said.append("没开工的启动卡已收掉")
         if cleared.wakeups:
             said.append("排着的自动重试和到点回来看已撤掉")
-        if not said:
+        if cleared.asks:
             said.append("已停止该话题的协助交回")
         from covey.app.panels import bg_commands
         from covey.core import topic_repos

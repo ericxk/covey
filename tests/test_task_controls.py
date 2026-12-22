@@ -90,6 +90,52 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
                 self.assertEqual((record["status"], record.get("execution_status")), ("cancel_requested", status))
                 self.assertEqual("execution_finished" in record["timings"], status == "cancelled")  # A turn that ran, not a queued one.
 
+    def test_cancel_metadata_is_set_before_cancel_event_under_execution_lock(self):
+        """A worker waking in runs.py as soon as cancel_event is set must already see cancel_requested_by/at/why."""
+        from covey.app.turns.worker import _turn_from_exception
+        from covey.app.web import web_ends
+        from covey.core.failure import is_owner_cancel
+        from covey.core.harness import JobCancelled
+        from covey.core.statuses import merge_job_record
+
+        self.receive("om_race", "one")
+        job = self.app.runtime.jobs.queue.get_nowait()
+        job.execution_started, job.runtime.backend_begun, job.detached_run_dir = True, False, ""
+        ctx = self.topic("om_race")
+        observed = {}
+        worker_read = threading.Event()
+
+        def worker():
+            self.assertTrue(job.cancel_event.wait(timeout=5))
+            with job.execution_lock:
+                observed["by"] = job.cancel_requested_by
+                observed["at"] = job.cancel_requested_at
+                observed["why"] = job.cancel_why
+                turn = _turn_from_exception(JobCancelled("cancelled"), job, False)
+                rec = merge_job_record(
+                    {"job_id": job.job_id, "topic_id": ctx.topic_id, "chat_id": "oc_chat", "status": "running"},
+                    {"status": "cancelled", "status_message": turn["status_message"],
+                     "cancel_requested_by": job.cancel_requested_by,
+                     "cancel_requested_at": job.cancel_requested_at,
+                     "cancel_why": job.cancel_why},
+                )
+                observed["rec"] = rec
+            worker_read.set()
+
+        t = threading.Thread(target=worker)
+        t.start()
+        # Hold right after execution_lock is released so any metadata written outside the lock is deterministically caught.
+        with FakeCardKit(), mock.patch("covey.app.clicks.task_controls.hard_stop_later",
+                                       side_effect=lambda *_a, **_k: worker_read.wait(timeout=5)):
+            self.app.controls.cancel_reply_job_from_card(
+                ctx, {"job_id": str(job.job_id), "by": "web", "why": "停止测试"}, "oc_chat", "stop-race",
+            )
+        t.join(timeout=5)
+        self.assertEqual((observed["by"], observed["why"]), ("web", "停止测试"))
+        self.assertTrue(observed["at"])
+        self.assertTrue(is_owner_cancel(observed["rec"]))
+        self.assertEqual(web_ends.end_of(observed["rec"])["status"], "stopped")
+
     def stop_click(self, ctx, job, operator, kind="task"):
         """停止 on ``job``'s task card (or its 派发卡, ``kind`` "dispatch") clicked by ``operator``; the job's record after."""
         from covey.cards.dispatch_card import STOP_KIND

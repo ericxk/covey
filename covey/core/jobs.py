@@ -1016,8 +1016,13 @@ def recover_stale_jobs(state_dir: Path, backend: str, keep=frozenset()) -> list[
         key = str(record.get("key") or "")
         if not key:
             continue
-        updated = upsert_job_record(state_dir, key, **interrupted_fields(
-            record, "bridge restarted before this job reached a terminal state", "restart"))
+        if record.get("status") == "cancel_requested" and record.get("execution_status") == "cancelled":
+            shown = as_shown(record)
+            updated = upsert_job_record(state_dir, key, status="cancelled",
+                                        status_message=shown.get("status_message") or "任务已停止")
+        else:
+            updated = upsert_job_record(state_dir, key, **interrupted_fields(
+                record, "bridge restarted before this job reached a terminal state", "restart"))
         recovered.append(updated)
     return recovered
 

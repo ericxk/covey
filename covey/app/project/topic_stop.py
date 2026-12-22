@@ -87,3 +87,11 @@ def stops_topic(runtime, topic, chat, job_id) -> bool:
     (that takes a message back) nor ended."""
     return any(str(job.job_id) == str(job_id or "") and job_stage(job) != "queued"
                for job in runtime.jobs.open_in_topic(topic, chat))
+
+
+def still_unstopped(runtime, topic, chat, job_id) -> bool:
+    """Whether task ``job_id`` is still open in ``topic`` with no stop requested on it yet."""
+    for job in runtime.jobs.open_in_topic(topic, chat):
+        if str(job.job_id) == str(job_id or ""):
+            return not job.cancel_event.is_set() and not getattr(job, "cancelled_before_start", False)
+    return False

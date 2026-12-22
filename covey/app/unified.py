@@ -112,17 +112,19 @@ def know_records(state_dir):
     threading.Thread(target=know, daemon=True, name=background.RECORDS).start()
 
 
-def warm_records(state_dir, then=None):
+def warm_records(state_dir, then=None, stop=None):
     """Every job and question record read on a background thread, once the running tasks are watched again: before that,
     reading 18,700 of them from NAS (24 s) stood between a new Bridge and the tasks it has to take over. ``then()`` after it,
     whatever came of it: the 本机实时通道's stores start following the disk (app/turns/live.py Hub.follow)."""
     def warm():
         try:
             for folder in (state_dir / "questions", state_dir / "jobs"):
-                directory_store(folder).warm()
+                if stop is not None and stop.is_set():
+                    break
+                directory_store(folder).warm(stop=stop)
         except Exception:  # noqa: BLE001 - only a head start: a query reads what it names
             pass
-        if then is not None:
+        if then is not None and (stop is None or not stop.is_set()):
             then()
     threading.Thread(target=warm, daemon=True, name=background.RECORDS).start()
 
@@ -633,7 +635,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             except Exception as exc:  # noqa: BLE001 - the start does not depend on it; the next click settles it
                 self.runtime.log(f"batch switch not settled at start: {type(exc).__name__}")
             self.notify_stale_jobs(ctx)
-            warm_records(ctx.state_dir, then=hub.follow if hub is not None else None)
+            warm_records(ctx.state_dir, then=hub.follow if hub is not None else None, stop=self.runtime.shutdown)
 
             for name, target in self.worker_targets():
                 workers[name] = supervised(self.runtime, name, target, ctx)

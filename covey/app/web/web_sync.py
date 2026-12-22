@@ -470,6 +470,7 @@ class WebSync:
         self.inflight, self.inflight_lock = {}, threading.Lock()  # op_id -> monotonic time it was handed to its lane, until it is acknowledged.
         self.inflight_seq = {}  # op_id -> its seq while it is in ``inflight``: named in the next /sync/inbox's ``skip`` (K6).
         self.stops = set()  # The op_ids of the stops in ``inflight``: a Bridge that goes waits for them (app/web/web_ends.py).
+        self.leaving_skipped_seq = None  # Lowest inbox seq skipped after shutdown so later stops never advance Ledger.after() past it.
         # history_search op_id -> seq, taken and not yet seen acknowledged (the inbox's thread alone): one whose ack did not
         # arrive is let go once the page no longer hands it out (inbox_once).
         self.searches = {}
@@ -1323,6 +1324,16 @@ class WebSync:
         self.collector.touch(tid)
         self.wake.set()
         self.touch_soon([tid])
+
+    def touch_topics(self, topics) -> None:
+        """Mark ``topics`` dirty for the quick look (even before ``load_sent``) and ask the touch thread to build them now."""
+        tids = [str(topic) for topic in topics if topic]
+        if not tids:
+            return
+        for tid in tids:
+            self.collector.touch(tid)
+        self.wake.set()
+        self.touch_soon(tids)
 
     def touch_soon(self, topics) -> None:
         """The page acted on ``topics``: the touch thread builds and pushes them at once (touch_once)."""
@@ -2966,6 +2977,19 @@ class WebSync:
         late, late_data_ops, handed, fresh, busy = [], [], [], 0, False
         leaving = self.runtime.shutdown.is_set()
         items = data.get("items") or ()
+        # Lowest seq skipped while leaving: any later stop taken here is saved with seq=None so Ledger.after() never jumps past it.
+        skipped_seq = self.leaving_skipped_seq
+        if leaving:
+            with self.inflight_lock:
+                for row in items:
+                    op_id, seq = str(row.get("op_id") or ""), row.get("seq")
+                    if not op_id or not isinstance(seq, int) or isinstance(seq, bool):
+                        continue
+                    if op_id in self.inflight or self.is_readonly_plugin_op(row):
+                        continue
+                    if ledger.get(op_id) is None and not stops_by_number(row):
+                        skipped_seq = seq if skipped_seq is None else min(skipped_seq, seq)
+                self.leaving_skipped_seq = skipped_seq
         for row in items:
             op_id, seq = str(row.get("op_id") or ""), row.get("seq")
             if not op_id or not isinstance(seq, int) or isinstance(seq, bool):
@@ -2988,7 +3012,8 @@ class WebSync:
                     if known is not None and known.get("state") == "received" and stops_by_number(row):
                         known = None
                     if known is None:
-                        ledger.take(op_id, seq, persist=not mem_only_op)
+                        stored_seq = None if (skipped_seq is not None and seq > skipped_seq) else seq
+                        ledger.take(op_id, stored_seq, persist=not mem_only_op)
                         self.inflight[op_id] = time.monotonic()
                         self.inflight_seq[op_id] = seq
                         if row.get("kind") == "stop":
@@ -3444,6 +3469,9 @@ class WebSync:
             candidate_questions: list[str] = []
             with self.backlog_lock:
                 self.topic_items.pop(discarded_topic, None)
+                ends = getattr(self, "ends", None)
+                if ends is not None:
+                    ends.gone({discarded_topic})
                 self.sent.pop(topic_name, None)
                 whose_ver = getattr(self, "whose_ver", None)
                 whose_ver_at = getattr(self, "whose_ver_at", None)

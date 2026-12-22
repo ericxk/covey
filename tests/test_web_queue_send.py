@@ -596,8 +596,34 @@ class WebQueueSendOpsTest(QueueOpsCase):
         with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=False):
             self.sync.inbox_once()
         self.assertEqual([ack["op_id"] for ack in self.web.acks], ["op-now"])
-        self.assertIsNone(web_sync.Ledger(self.state, self.web.server.base_url).get("op-later"))
+        persisted = web_sync.Ledger(self.state, self.web.server.base_url)
+        self.assertIsNone(persisted.get("op-later"))
+        self.assertEqual(persisted.after(), 0)
         self.assertEqual(self.app.steered, [])
+
+        # A restarted Bridge reads persisted inbox.json and genuinely runs the skipped seq=1 say operation.
+        self.runtime.shutdown.clear()
+        self.sync.leaving_skipped_seq = None
+        self.sync.ledger = web_sync.Ledger(self.state, self.web.server.base_url)
+        self.jobs[TOPIC] = [make_live_job(4, "web-q4", started=True)]
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.app.steered, [(4, "web-op-later", "接着做")])
+        self.assertEqual(self.web.acks[-1]["op_id"], "op-later")
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertEqual(web_sync.Ledger(self.state, self.web.server.base_url).after(), 1)
+
+    def test_leaving_bridge_remembers_skipped_seq_across_inbox_polls(self):
+        self.topic(status="running")
+        self.jobs[TOPIC] = [make_live_job(4, "web-q4", started=True)]
+        self.runtime.shutdown.set()
+        self.web.op("say", 3, "op-skip-first", TOPIC, text="别丢我", target_job_id="4")
+        self.sync.inbox_once()
+        self.assertEqual(self.sync.leaving_skipped_seq, 3)
+        self.web.outbox.clear()
+        self.web.op("stop", 5, "op-stop-later", TOPIC, target_job_id="4")
+        with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=False):
+            self.sync.inbox_once()
+        self.assertEqual(web_sync.Ledger(self.state, self.web.server.base_url).after(), 0)
 
     def test_a_stop_that_fails_as_the_bridge_goes_is_left_to_the_next(self):
         """``cannot schedule new futures after interpreter shutdown`` went to the page as 没办成 while the task went on."""

@@ -104,6 +104,113 @@ class ToldTest(EndsCase):
         self.web.upserts.clear()
         self.assertEqual((self.sync.ends.turns, self.sync.ends.step()), ({}, 0))
 
+    def test_tell_marks_collector_dirty_even_when_sent_not_loaded(self):
+        self.shown_running()
+        self.stopped()
+        self.sync.sent_loaded = False
+        self.sync.collector.dirty.clear()
+        self.sync.ends.step()
+        self.assertIn(TOPIC, self.sync.touch_due)
+        self.assertIn(TOPIC, self.sync.collector.dirty)
+        self.sync.touch_once()
+        # Even though touch_once returns early before load_sent, collector.dirty keeps the topic for the next push_hot.
+        self.assertIn(TOPIC, self.sync.collector.dirty)
+
+    def test_done_answer_cleans_links_flags_undelivered_and_defers_rich_blocks(self):
+        # 1. Plain-text answer strips local file links via owner_turn and sets a real reader.now.
+        self.shown_running()
+        seen_now = []
+        orig_agent_entry = web_ends.Collector.agent_entry
+
+        def spy_entry(reader, *args, **kwargs):
+            seen_now.append(reader.now)
+            return orig_agent_entry(reader, *args, **kwargs)
+
+        self.write(status="done", final_text="看[日志](/tmp/demo/run.log)就行")
+        with mock.patch.object(web_ends.Collector, "agent_entry", spy_entry):
+            self.sync.ends.step()
+        self.assertTrue(seen_now and seen_now[0] > 0)
+        [turn] = self.turns()
+        self.assertEqual(turn["status"], "done")
+        self.assertNotIn("/tmp/demo/run.log", turn["body"])
+        self.assertIn("日志", turn["body"])
+
+        # 2. Delivery failure on status="done" (delivery_ok=False) is pushed as failed with failure details.
+        self.web.upserts.clear()
+        write_job(self.state, "k-undeliv", topic_id=TOPIC, chat_id=CHAT, job_id=8, status="running", user_text="再查",
+                  message_id="m8", model="opus")
+        self.sync.push_once(T0 + 60)
+        self.web.upserts.clear()
+        write_job(self.state, "k-undeliv", topic_id=TOPIC, chat_id=CHAT, job_id=8, status="done", user_text="再查",
+                  message_id="m8", model="opus", final_text="发不出去的结果", delivery_ok=False,
+                  result_retry_policy="saved_delivery_only", verified_reply_authorized=True,
+                  verified_reply_state="authorized")
+        self.sync.ends.step()
+        [failed_turn] = self.turns()
+        self.assertEqual(failed_turn["status"], "failed")
+        self.assertTrue(failed_turn.get("failure"))
+
+        # 3. Answers containing ```figure or ```ui blocks are deferred to the whole build (no downgrade, no disk hash).
+        for idx, (label, body) in enumerate((
+            ("figure", "结论如下\n\n```figure\n结构图\n概览 | /tmp/demo.png | 默认\n```\n"),
+            ("ui", "进度如下\n\n```ui\n{\"title\":\"面板\",\"root\":{\"type\":\"stack\",\"children\":[{\"type\":\"text\",\"text\":\"好\"}]}}\n```\n"),
+        ), 9):
+            with self.subTest(kind=label):
+                key = f"k-rich-{idx}"
+                self.web.upserts.clear()
+                write_job(self.state, key, topic_id=TOPIC, chat_id=CHAT, job_id=idx, status="running", user_text="画图",
+                          message_id=f"m{idx}", model="opus")
+                self.sync.push_once(T0 + 60 * idx)
+                self.web.upserts.clear()
+                self.sync.collector.dirty.clear()
+                write_job(self.state, key, topic_id=TOPIC, chat_id=CHAT, job_id=idx, status="done", user_text="画图",
+                          message_id=f"m{idx}", model="opus", final_text=body, delivery_ok=True)
+                self.assertEqual(self.sync.ends.step(), 0)
+                self.assertEqual(self.turns(), [])
+                self.assertEqual(self.sync.ends.turns, {})
+                self.assertIn(TOPIC, self.sync.collector.dirty)
+
+    def test_discarded_topic_and_butler_end_and_non_running_stops_sent_are_cleaned(self):
+        # 1. _purge_discarded_topic calls ends.gone() so discarded topics are never pushed again by web-ends.
+        self.shown_running()
+        self.sync._purge_discarded_topic(TOPIC)
+        self.assertEqual(self.sync.ends.turns, {})
+        self.stopped()
+        self.assertEqual(self.sync.ends.step(), 0)
+
+        # 2. A butler/lead turn that finishes is dropped from ends.turns and marked dirty for whole build.
+        write_job(self.state, "k-butler", topic_id=TOPIC, chat_id=CHAT, job_id=20, status="running", user_text="醒来",
+                  message_id="m20", model="opus")
+        self.sync.push_once(T0 + 60)
+        with self.sync.backlog_lock:
+            self.sync.topic_items[TOPIC] = {
+                **self.sync.topic_items[TOPIC],
+                "data": {**self.sync.topic_items[TOPIC]["data"], "kind": "butler"},
+            }
+        self.sync.collector.dirty.clear()
+        write_job(self.state, "k-butler", topic_id=TOPIC, chat_id=CHAT, job_id=20, status="done", user_text="醒来",
+                  message_id="m20", model="opus", final_text="管家收尾")
+        self.assertEqual(self.sync.ends.step(), 0)
+        self.assertEqual(self.sync.ends.turns, {})
+        self.assertIn(TOPIC, self.sync.collector.dirty)
+
+        # 3. stops_sent for non-running states (interrupted / waiting_user / quiet_skip) does not make stopping() hang.
+        for idx, fields in enumerate((
+            {"status": "interrupted"},
+            {"status": "waiting_user"},
+            {"status": "running", "quiet_skip": True},
+        ), 21):
+            with self.subTest(fields=fields):
+                key = f"k-st-{idx}"
+                write_job(self.state, key, topic_id=TOPIC, chat_id=CHAT, job_id=idx, status="running", user_text="做着",
+                          message_id=f"m{idx}", model="opus", quiet_skip=False)
+                self.sync.push_once(T0 + 60 * idx)
+                self.runtime.stops_sent.add(str(idx))
+                write_job(self.state, key, topic_id=TOPIC, chat_id=CHAT, job_id=idx, user_text="做着",
+                          message_id=f"m{idx}", model="opus", **fields)
+                self.assertFalse(self.sync.ends.stopping())
+                self.assertNotIn(str(idx), self.runtime.stops_sent)
+
 
 class ThreadTest(EndsCase):
     def restarted(self):
@@ -162,6 +269,7 @@ class ThreadTest(EndsCase):
             try:
                 with mock.patch("covey.app.runner_ipc._forward_to_live", return_value=True):
                     self.assertTrue(forward_card_action(self.runtime, None, {}, {"kind": JOB_STOP_ACTION_KIND, "job_id": "7"}))
+                self.assertIn("7", self.runtime.stops_sent)
                 self.sync.stops.discard("op-now")
             except BaseException as exc:
                 errors.append(exc)
@@ -173,7 +281,7 @@ class ThreadTest(EndsCase):
         self.sync.ends.close()
         self.assertEqual(errors, [])
         self.assertEqual(self.sync.stops, set())
-        self.assertIn("7", self.runtime.stops_sent)
+        self.assertNotIn("7", self.runtime.stops_sent)
         self.assertEqual((self.turns()[-1]["status"], self.web.items("topic")[-1]["data"]["tone"]), ("stopped", "cancelled"))
 
     def test_the_bridge_that_goes_waits_for_no_other_turn_and_not_long(self):
@@ -217,6 +325,38 @@ class ThreadTest(EndsCase):
         self.assertEqual(after.ends.turns, {})
         after.ends.take_up()
         self.assertEqual([item["data"]["job_id"] for item in after.ends.turns.values()], ["7"])
+
+    def test_close_never_runs_attempt_concurrently_and_persists_sent(self):
+        self.shown_running()
+        entered = threading.Event()
+        release = threading.Event()
+        active = {"now": 0, "max": 0}
+        orig_step = self.sync.ends.step
+
+        def slow_step():
+            active["now"] += 1
+            active["max"] = max(active["max"], active["now"])
+            entered.set()
+            try:
+                release.wait(timeout=2.0)
+                return orig_step()
+            finally:
+                active["now"] -= 1
+
+        with mock.patch.object(self.sync.ends, "step", side_effect=slow_step):
+            self.sync.ends.start()
+            self.assertTrue(entered.wait(timeout=2.0))
+            self.sync.ends.close(timeout=0.1)
+            release.set()
+        self.assertEqual(active["max"], 1)
+
+        # Normal close persists sent.json when the final push updated sent items.
+        after = self.restarted()
+        after.ends.start()
+        self.stopped()
+        with mock.patch.object(after, "save_sent", wraps=after.save_sent) as spy_save:
+            after.ends.close(timeout=2.0)
+        self.assertGreaterEqual(spy_save.call_count, 1)
 
 
 if __name__ == "__main__":

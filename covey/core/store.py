@@ -567,14 +567,14 @@ class JsonDirectoryStore:
             }
 
     def fields_of(self, names) -> dict:
-        """{name: its INDEXED fields} of those of the record files ``names`` that are there, after a catch-up: no record is read
-        (app/questions/questions.py recover_question_delivery asks it of every question's follow-up task at a start)."""
+        """{name: its INDEXED and CARRIED fields} of those of the record files ``names`` that are there, after a catch-up: no
+        record is read (app/questions/questions.py recover_question_delivery asks it of every question's follow-up task at a start)."""
         wanted = frozenset(names)
         if not wanted:
             return {}
-        routed_items = state_router.list_routed_directory(self.directory, columns="full")
+        routed_items = state_router.fields_of_routed_directory(self.directory, wanted)
         if routed_items is not None:
-            return {path.name: {key: doc.get(key) for key in INDEXED} for path, doc in routed_items if path.name in wanted}
+            return {name: _fields_of(doc) for name, doc in routed_items}
         self._look(time.monotonic())
         self._hydrate_unindexed(INDEXED)
         with self._held():
@@ -740,25 +740,31 @@ class JsonDirectoryStore:
         """Know the directory as it is now, reading no record that has not changed since .index: a new
         process's head start (app/turns/runner.py warm_records). A query meanwhile waits for it when it has nothing else
         to answer from or needs a record it reads."""
+        if state_router.route_directory(self.directory) is not None:
+            return
         with self._leading(wait=True):
             self._check(time.monotonic())
 
-    def warm(self):
+    def warm(self, stop=None):
         """``catch_up`` and read every record known only by its fields: what a process about to look at many of them does on a
         thread of its own (the Bridge once it has its runners again, app/unified.py warm_records). WARM_STEP records at a time,
         another reader let in between two steps: a query that needs a record meanwhile waits for one step at most, not for
-        the 24 s that 18,700 records took on the network disk; a count, or a query over records already read, answers from
-        the fields it caught up."""
+        the 24 s that 18,700 records took on the network disk; stops early when ``stop`` is set; a count, or a query over
+        records already read, answers from the fields it caught up."""
+        if state_router.route_directory(self.directory) is not None:
+            return
         self.catch_up()
         with self._held():
             names = [path.name for path in self._missing(self.fields)]
         for start in range(0, len(names), WARM_STEP):
+            if stop is not None and stop.is_set():
+                return
             if start:
                 time.sleep(WARM_PAUSE)
             with self._leading(wait=True):
                 with self._held():
                     missing = self._missing(names[start:start + WARM_STEP])
-                self._fetch(missing)
+                self._fetch(missing, again=True)
 
     def _check(self, now):
         """Catch up when the directory changed or the last look is over FRESH_SECONDS old: from the

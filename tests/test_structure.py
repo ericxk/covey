@@ -2790,6 +2790,8 @@ class TopicStopTest(unittest.TestCase):
         "retire_open_questions": {
             "app/binding.py", "app/launch/rewind.py", "app/project/project_end.py",  # A switch, a frozen topic; 回退; a project's end.
             "app/project/project_tools.py"},  # One question its lead takes back.
+        "stop_topic": {
+            "app/butler/butler_tools.py", "app/project/project_tools.py"},  # Thin wrappers around topic_stop.stop.
     }
 
     def test_only_the_one_stop_puts_away_what_waits_in_a_topic(self):

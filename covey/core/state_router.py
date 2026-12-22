@@ -1357,6 +1357,42 @@ def topic_turn_rows(state_dir: Path | str, topic_id: str, filters: dict | None =
     return found
 
 
+def fields_of_routed_directory(
+    directory: Path | str,
+    names: frozenset[str] | set[str],
+) -> list[tuple[str, dict]] | None:
+    """Point-lookup ``(filename, record_dict)`` for ``names`` in a DB-mode folder, or ``None`` if not DB-routed."""
+    routed = route_directory(directory)
+    if routed is None:
+        return None
+    if not names:
+        return []
+    state_dir, route = routed
+    keys = sorted(name[:-5] for name in names if name.endswith(".json"))
+    if not keys:
+        return []
+    if route.route_kind == "turns":
+        out: list[tuple[str, dict]] = []
+        for start in range(0, len(keys), 200):
+            rows = adapter.list_all(
+                state_dir, "turns",
+                where={"job_key": {"in": keys[start : start + 200]}, "archived_month": route.prefix},
+                columns="full",
+            )
+            for row in rows:
+                out.append((f"{row['job_key']}.json", codecs.decode_turn_row(state_dir, row)))
+        return out
+    if route.route_kind == "questions":
+        out = []
+        for start in range(0, len(keys), 200):
+            rows = adapter.list_all(state_dir, "questions", where={"token": {"in": keys[start : start + 200]}}, columns="full")
+            for row in rows:
+                out.append((f"{row['token']}.json", codecs.decode_question_row(row)))
+        return out
+    items = list_routed_directory(directory, columns="full")
+    return [(path.name, doc) for path, doc in (items or ()) if path.name in names]
+
+
 def list_routed_directory(
     directory: Path | str,
     filters: dict | None = None,

@@ -845,11 +845,13 @@ class CardRouting:
             clears = owner and topic_stop.stops_topic(self.runtime, target.topic_id, event['chat_id'], raw.get('job_id'))
         if runner_ipc.forward_card_action(self.runtime, target, event, raw):
             timing.mark('forward')
-            outcome = 'forwarded'  # The job's task runner owns its card.
+            outcome, stop_ok = 'forwarded', True  # The job's task runner owns its card.
         else:
-            app.handle_card_action_event(event, target, item=item)
+            handled = app.handle_card_action_event(event, target, item=item)
             outcome = 'handled'
-        if clears:  # The rest of the topic's stop, as the page's (app/project/topic_stop.py): here, whichever process has the task.
+            stop_ok = (clears and handled is not False
+                       and not topic_stop.still_unstopped(self.runtime, target.topic_id, event['chat_id'], raw.get('job_id')))
+        if clears and stop_ok:  # The rest of the topic's stop, as the page's (app/project/topic_stop.py): here, whichever process has the task.
             after_ack(lambda: topic_stop.clear(self.butler_env, app, target, event['chat_id'], by='card',
                                                **topic_stop.words(self.butler_env, event['chat_id'])))
         return outcome
