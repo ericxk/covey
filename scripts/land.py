@@ -1423,6 +1423,7 @@ def gate(cwd=None) -> dict | None:
     if (not any((root / "tests" / f"{name}.py").is_file() for name in GATE)
             and not (root / "scripts" / "code_taste_check.py").is_file()
             and not (word_list(root) and (root / "scripts" / "privacy_check.py").is_file())
+            and not extensions_key(root, cwd)["packages"]
             and not ((web_changed or bridge_guard_changed) and (root / "web" / "scripts").is_dir())):
         return None
 
@@ -1452,9 +1453,22 @@ def committed(cwd=None) -> str:
 
 
 def words_digest(root: Path) -> str:
-    """What the internal-word list says now, '' for none: a check that passed another list is run again."""
+    """What the internal-word list says now, '' for none (a configured path whose file is missing gets a non-empty
+    sentinel so it never matches an unconfigured check): a check that passed another list is run again."""
     path = word_list(root)
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest() if path and Path(path).is_file() else ""
+    if not path:
+        return ""
+    file = Path(path)
+    return hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else f"missing:{path}"
+
+
+def extensions_key(root: Path, cwd=None) -> dict[str, list[str]]:
+    """Companion extensions active for ``root`` now: a check run with a different set (e.g. COVEY_EXTENSIONS='') is not
+    reused."""
+    if not (root / "covey" / "core" / "extensions.py").is_file():
+        return {"dirs": [], "packages": []}
+    dirs, packages = discover_extensions(root, cwd)
+    return {"dirs": [str(folder) for folder in dirs], "packages": list(packages)}
 
 
 @contextlib.contextmanager
@@ -1545,10 +1559,15 @@ def check_web(root: Path, fork: str, state: Path, cwd=None) -> dict:
             "web_checks": {**web_record(root), "passed": [name for name in ran if name not in red]} if ran else None}
 
 
-def passed_check(state: Path, root: Path, commit: str) -> dict | None:
-    """What ``check`` kept of ``commit`` when it passed with the internal-word list as it is now, else None."""
+def passed_check(state: Path, root: Path, commit: str, cwd=None) -> dict | None:
+    """What ``check`` kept of ``commit`` when it passed on the same fork, internal-word list and companion extensions as
+    now, else None."""
     kept = read(state / CHECKS / f"{commit}.json")
-    return kept if kept and kept["state"] == PASSED and kept["words"] == words_digest(root) else None
+    if not kept or kept.get("state") != PASSED:
+        return None
+    fork = git("merge-base", f"{REMOTE}/{MAIN}", commit, cwd=root).strip()
+    want = (fork, words_digest(root), extensions_key(root, cwd or root))
+    return kept if (kept.get("fork"), kept.get("words"), kept.get("extensions")) == want else None
 
 
 def check(cwd=None) -> int:
@@ -1561,9 +1580,9 @@ def check(cwd=None) -> int:
     fork = git("merge-base", f"{REMOTE}/{MAIN}", commit, cwd=cwd).strip()
     if fork == commit:
         raise LandError(f"nothing to check: {REMOTE}/{MAIN} has every commit of this branch")
-    path, words = state / CHECKS / f"{commit}.json", words_digest(root)
+    path, words, exts = state / CHECKS / f"{commit}.json", words_digest(root), extensions_key(root, cwd)
     kept = read(path) or {}
-    same = (kept.get("fork"), kept.get("words")) == (fork, words)
+    same = (kept.get("fork"), kept.get("words"), kept.get("extensions")) == (fork, words, exts)
     parts = {name: part for name, part in kept["parts"].items() if not part["failed"]} if same else {}
     for name, run in (("quick", check_quick), ("tests", check_tests), ("web", check_web)):
         if name in parts:
@@ -1576,7 +1595,7 @@ def check(cwd=None) -> int:
             print(f"{name}: {found} ({parts[name]['seconds']} s)", flush=True)
         failed = {key: why for part in parts.values() for key, why in part["failed"].items()}
         done = PASSED if len(parts) == 3 else UNFINISHED
-        write(path, {"commit": commit, "fork": fork, "words": words, "at": now(),
+        write(path, {"commit": commit, "fork": fork, "words": words, "extensions": exts, "at": now(),
                      "state": NOT_PASSED if failed else done, "failed": list(failed), "parts": parts})
     for name, words_of in (("mains_own", "fails where the branch left main too, not held against it"),
                            ("flaky", "failed once and passed when run again")):
@@ -1600,7 +1619,7 @@ def submit(why: str, wait_seconds: int, cwd=None, spawn=True) -> int:
         raise LandError("the branch has merge commits: rebase it on origin/main instead")
     if not own_commits(entry, f"{REMOTE}/{MAIN}", cwd):
         raise LandError(f"nothing to land: {name} has no commit that {REMOTE}/{MAIN} lacks")
-    checked = passed_check(state, Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip()), commit)
+    checked = passed_check(state, Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip()), commit, cwd)
     if checked:
         print(f"checked before review at {checked['at']}: the hand-in checks do not run again on {commit[:8]}", flush=True)
     web_checks = checked["parts"]["web"].get("web_checks") if checked else gate(cwd)

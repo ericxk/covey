@@ -162,6 +162,7 @@ class CheckTest(CheckCase):
 
     def test_another_internal_word_list_or_another_main_under_the_branch_is_checked_anew(self):
         where = self.topic("a", **{"x.txt": "x\n"})
+        self.commit(where, "second", **{"y.txt": "y\n"})
         self.assertEqual(self.check(where)[0], 0)
         words = self.root / "words.txt"
         words.write_text("acmecorp\n")
@@ -169,7 +170,89 @@ class CheckTest(CheckCase):
             self.assertIsNone(land.passed_check(land.home(self.clone), where, self.head(where)))
             self.assertEqual(self.check(where)[0], 0)
             self.assertIsNotNone(land.passed_check(land.home(self.clone), where, self.head(where)))
-        self.assertEqual(len(self.map_calls()), 2)
+            # Moving origin/main forward to absorb the branch's parent commit changes merge-base (fork), while words
+            # stays identical: passed_check must not reuse the check from the older fork.
+            parent = run("rev-parse", "HEAD~1", cwd=where).strip()
+            run("push", "-q", "origin", f"{parent}:refs/heads/main", cwd=where)
+            run("fetch", "-q", "origin", "main", cwd=where)
+            self.assertIsNone(land.passed_check(land.home(self.clone), where, self.head(where)))
+            self.assertEqual(self.check(where)[0], 0)
+            self.assertEqual(self.record(where)["fork"], parent)
+            self.assertIsNotNone(land.passed_check(land.home(self.clone), where, self.head(where)))
+        self.assertEqual(len(self.map_calls()), 3)
+
+    def test_a_missing_internal_word_list_does_not_reuse_an_unconfigured_check(self):
+        where = self.topic("a", **{"x.txt": "x\n"})
+        with mock.patch.dict(land.os.environ, {land.PRIVACY_ENV: ""}):
+            self.assertEqual(land.words_digest(where), "")
+            self.assertEqual(self.check(where)[0], 0)
+            self.assertIsNotNone(land.passed_check(land.home(self.clone), where, self.head(where)))
+        missing = str(self.root / "no-such-words.txt")
+        with mock.patch.dict(land.os.environ, {land.PRIVACY_ENV: missing}):
+            self.assertNotEqual(land.words_digest(where), "")
+            self.assertIsNone(land.passed_check(land.home(self.clone), where, self.head(where)))
+
+    def test_a_check_without_companion_extensions_is_not_reused_when_extensions_are_enabled(self):
+        self.main_with(
+            "core extensions",
+            **{
+                "covey____init__.py": "",
+                "covey__core____init__.py": "",
+                "covey__core__contract.py": "KEEP = 'ok'\n",
+                "covey__core__roster.py": "NAMES = ('demo',)\n",
+                "covey__core__providers.py": "PROVIDERS = ()\n",
+                "covey__app____init__.py": "",
+                "covey__app__unified.py": "class UnifiedBridgeApp:\n    pass\n",
+                "covey__core__extensions.py": (
+                    "import importlib, os, sys\n"
+                    "from dataclasses import dataclass, field\n"
+                    "@dataclass\n"
+                    "class Extension:\n"
+                    "    package: str\n"
+                    "    harnesses: dict = field(default_factory=dict)\n"
+                    "    hooks: dict = field(default_factory=dict)\n"
+                    "def load():\n"
+                    "    for p in os.environ.get('COVEY_EXTENSION_PATH', '').split(os.pathsep):\n"
+                    "        if p and p not in sys.path: sys.path.insert(0, p)\n"
+                    "    out = []\n"
+                    "    for pkg in [x.strip() for x in os.environ.get('COVEY_EXTENSIONS', '').split(',') if x.strip()]:\n"
+                    "        m = importlib.import_module(pkg + '.manifest')\n"
+                    "        out.append(Extension(pkg, getattr(m, 'HARNESSES', {}), getattr(m, 'HOOKS', {})))\n"
+                    "    return out\n"
+                    "def import_problems(ext):\n"
+                    "    bad = []\n"
+                    "    for name, mod in ext.hooks.items():\n"
+                    "        try: importlib.import_module(mod)\n"
+                    "        except Exception as exc: bad.append(f'{name}: {type(exc).__name__}: {exc}')\n"
+                    "    return bad\n"
+                ),
+            },
+        )
+        ext_dir = self.root / "ext-sidecar"
+        (ext_dir / "demo_ext").mkdir(parents=True)
+        (ext_dir / "enabled").write_text("demo_ext\n", encoding="utf-8")
+        (ext_dir / "demo_ext" / "__init__.py").write_text("", encoding="utf-8")
+        (ext_dir / "demo_ext" / "manifest.py").write_text("HOOKS = {'deploy_check': 'demo_ext.hook'}\n", encoding="utf-8")
+        (ext_dir / "demo_ext" / "hook.py").write_text(
+            "from covey.core.contract import KEEP\nassert KEEP == 'ok'\n", encoding="utf-8")
+
+        bad = self.topic("ext-bad", **{"covey__core__contract.py": "RENAMED = 'oops'\n"})
+        with mock.patch.dict(land.os.environ, {"COVEY_EXTENSION_PATH": "", "COVEY_EXTENSIONS": ""}):
+            self.assertEqual(self.check(bad)[0], 0)
+            self.assertIsNotNone(land.passed_check(land.home(self.clone), bad, self.head(bad)))
+        with mock.patch.dict(land.os.environ, {"COVEY_EXTENSION_PATH": str(ext_dir), "COVEY_EXTENSIONS": "demo_ext"}):
+            self.assertIsNone(land.passed_check(land.home(self.clone), bad, self.head(bad)))
+            with self.assertRaisesRegex(land.LandError, "extension_smoke.*cannot import name 'KEEP'"):
+                land.submit("why", 0, cwd=bad, spawn=False)
+
+        good = self.topic("ext-good", **{"x.txt": "clean\n"})
+        with mock.patch.dict(land.os.environ, {"COVEY_EXTENSION_PATH": str(ext_dir), "COVEY_EXTENSIONS": "demo_ext"}):
+            self.assertEqual(self.check(good)[0], 0)
+            self.assertIn("extension_smoke(demo_ext)", self.record(good)["parts"]["quick"]["ran"])
+            self.assertEqual(self.record(good)["parts"]["quick"]["mains_own"], [])
+            self.assertIsNotNone(land.passed_check(land.home(self.clone), good, self.head(good)))
+        with mock.patch.dict(land.os.environ, {"COVEY_EXTENSION_PATH": "", "COVEY_EXTENSIONS": ""}):
+            self.assertIsNone(land.passed_check(land.home(self.clone), good, self.head(good)))
 
 
 class UncheckedTest(CheckCase):
