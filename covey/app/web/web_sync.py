@@ -261,7 +261,7 @@ PLUGIN_LANE_CONCURRENCY = {
 def stops_by_number(row) -> bool:
     """Whether the operation ``row`` stops or withdraws one task it names: asked twice it stops nothing more, so it may be done again."""
     payload = row.get("payload")
-    return row.get("kind") == "stop" and isinstance(payload, dict) and bool(payload.get("target_job_id") or payload.get("job_id"))
+    return row.get("kind") == "stop" and isinstance(payload, dict) and any(payload.get(field) for field in ("target_job_id", "job_id"))
 
 
 class OpLanes:
