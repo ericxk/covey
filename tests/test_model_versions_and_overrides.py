@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import make_context
+from support import local_dirs, make_context
 
 from covey.app import launch_models
 from covey.backends.acp.bridge import AcpBackend
@@ -407,7 +407,8 @@ class ModelOverrideDetectionDoctorAndWebTest(unittest.TestCase):
         # of the shell's own model pins, which tests/support keeps for the real-model smoke.
         kept = {name: value for name, value in os.environ.items()
                 if not model_overrides.is_model_override_env(name) and not name.startswith("XDG_")}
-        env = mock.patch.dict(os.environ, {**kept, "HOME": str(self.root), "CLAUDE_CONFIG_DIR": str(self.claude_dir)}, clear=True)
+        env = mock.patch.dict(os.environ, {**kept, **local_dirs.own, "HOME": str(self.root),
+                                           "CLAUDE_CONFIG_DIR": str(self.claude_dir)}, clear=True)
         env.start()
         self.addCleanup(env.stop)
 
