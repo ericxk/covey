@@ -66,11 +66,7 @@ export interface HubWsClientOptions {
   resyncBaseMs?: number;
   stableWindowMs?: number;
   onStateChange?: (state: WsConnState, meta: { graceUntil: number; attempts: number; error?: string }) => void;
-  onHelloOk?: (
-    frame: Extract<WsServerFrame, { t: 'hello_ok' }>,
-    meta?: { reconnected: boolean },
-  ) => void;
-  onReconnect?: (frame: Extract<WsServerFrame, { t: 'hello_ok' }>) => void;
+  onHelloOk?: (frame: Extract<WsServerFrame, { t: 'hello_ok' }>) => void;
   onBridge?: (frame: Extract<WsServerFrame, { t: 'bridge' }>) => void;
   onDelta?: (frame: Extract<WsServerFrame, { t: 'delta' }>) => void;
   onTurnLive?: (frame: Extract<WsServerFrame, { t: 'turn_live' }>) => void;
@@ -79,6 +75,50 @@ export interface HubWsClientOptions {
   onHalted?: (info: WsHaltedInfo) => void;
   onAuthExpired?: () => void;
   onReplaced?: () => void;
+}
+
+export interface NormalReconnectTracker {
+  hasSeenLive: boolean;
+  pending: boolean;
+}
+
+export function createNormalReconnectTracker(
+  initialState: WsConnState = 'idle',
+): NormalReconnectTracker {
+  return {
+    hasSeenLive: initialState === 'live',
+    pending: false,
+  };
+}
+
+/**
+ * 统一的 WS 普通重连判定器（HubWsClient 与 WorkspaceEngine 共用，避免重复判断）：
+ * - 已进入过 live 后经 reconnecting / grace 再次进入 live -> 返回 true（普通重连）；
+ * - 经 resyncing 清零待处理重连标记；经 idle 退出后重置会话状态。
+ */
+export function advanceNormalReconnectTracker(
+  tracker: NormalReconnectTracker,
+  nextState: WsConnState,
+): boolean {
+  if (nextState === 'live') {
+    const reconnected = tracker.hasSeenLive && tracker.pending;
+    tracker.pending = false;
+    tracker.hasSeenLive = true;
+    return reconnected;
+  }
+  if (nextState === 'reconnecting' || nextState === 'grace') {
+    if (tracker.hasSeenLive) {
+      tracker.pending = true;
+    }
+    return false;
+  }
+  if (nextState === 'resyncing') {
+    tracker.pending = false;
+  } else if (nextState === 'idle') {
+    tracker.hasSeenLive = false;
+    tracker.pending = false;
+  }
+  return false;
 }
 
 function defaultWsUrl(): string {
@@ -113,8 +153,7 @@ export class HubWsClient {
   private lastResyncReason: WsResyncReason = 'cursor_expired';
   private lastError: string | undefined;
   private opEpoch = 0;
-  private hasConnectedOnce = false;
-  private pendingNormalReconnect = false;
+  private readonly reconnectTracker: NormalReconnectTracker = createNormalReconnectTracker('idle');
 
   private readonly subs = new Map<string, SubRecord>();
   private readonly helloSentSubs = new Set<string>();
@@ -190,8 +229,7 @@ export class HubWsClient {
     this.resyncAttempts = 0;
     this.graceUntil = 0;
     this.reconnectAttempts = 0;
-    this.hasConnectedOnce = false;
-    this.pendingNormalReconnect = false;
+    advanceNormalReconnectTracker(this.reconnectTracker, 'idle');
     this.helloSentSubs.clear();
     this.jobStepSeqs.clear();
     this.setState('idle');
@@ -206,7 +244,7 @@ export class HubWsClient {
     this.helloSentSubs.clear();
     this.resyncInFlight = true;
     this.pendingResyncReason = null;
-    this.pendingNormalReconnect = false;
+    advanceNormalReconnectTracker(this.reconnectTracker, 'resyncing');
     this.resyncAttempts = 0;
     this.reconnectAttempts = 0;
     this.graceUntil = 0;
@@ -287,6 +325,9 @@ export class HubWsClient {
   private setState(next: WsConnState): void {
     if (this.state === next) return;
     this.state = next;
+    if (next !== 'live') {
+      advanceNormalReconnectTracker(this.reconnectTracker, next);
+    }
     this.opts.onStateChange?.(next, {
       graceUntil: this.graceUntil,
       attempts: this.resyncAttempts,
@@ -487,9 +528,7 @@ export class HubWsClient {
 
     switch (frame.t) {
       case 'hello_ok': {
-        const reconnected = this.hasConnectedOnce && this.pendingNormalReconnect;
-        this.hasConnectedOnce = true;
-        this.pendingNormalReconnect = false;
+        const reconnected = advanceNormalReconnectTracker(this.reconnectTracker, 'live');
         this.generation = frame.generation;
         this.headSeq = frame.head_seq;
         this.reconnectAttempts = 0;
@@ -523,10 +562,7 @@ export class HubWsClient {
         this.helloSentSubs.clear();
 
         this.setState('live');
-        this.opts.onHelloOk?.(frame, { reconnected });
-        if (reconnected) {
-          this.opts.onReconnect?.(frame);
-        }
+        this.opts.onHelloOk?.(frame);
         this.armStableReset();
         break;
       }
@@ -626,9 +662,6 @@ export class HubWsClient {
       this.triggerResync('slow_consumer');
       return;
     }
-    if (this.hasConnectedOnce) {
-      this.pendingNormalReconnect = true;
-    }
     if (code === WS_CLOSE_GOING_AWAY && this.graceUntil > Date.now()) {
       this.setState('grace');
       this.scheduleReconnect();
@@ -681,7 +714,7 @@ export class HubWsClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.pendingNormalReconnect = false;
+    advanceNormalReconnectTracker(this.reconnectTracker, 'resyncing');
     this.reconnectAttempts = 0;
     this.disarmStableReset();
     this.closeCurrentSocket();

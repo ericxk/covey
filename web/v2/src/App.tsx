@@ -23,6 +23,33 @@ import { Button } from '@v2/ui';
 import { sanitizeReturnTo } from './routeTable';
 import { V2Routes } from './routes';
 
+const WORKSPACE_BOT_STORAGE_KEY = 'covey.v2.workspace_bot_id';
+
+function readStoredBotId(): string {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage.getItem(WORKSPACE_BOT_STORAGE_KEY)?.trim() ?? '';
+    }
+  } catch {
+    /* 隐私模式或受限环境跳过 */
+  }
+  return '';
+}
+
+function writeStoredBotId(botId: string | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    const clean = botId?.trim() ?? '';
+    if (clean) {
+      window.sessionStorage.setItem(WORKSPACE_BOT_STORAGE_KEY, clean);
+    } else {
+      window.sessionStorage.removeItem(WORKSPACE_BOT_STORAGE_KEY);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 function readInitialTheme(): ThemeMode {
   if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') {
     return 'dark';
@@ -155,7 +182,9 @@ function RuntimeApp(): React.ReactElement {
     navigateRef.current(loginUrl, { replace: true });
   }, [abortBootstrap, abortResync, clearBotSubscription, store]);
 
-  const initialBotIdRef = React.useRef<string>(extractBotIdFromSearch(searchRef.current) ?? '');
+  const initialBotIdRef = React.useRef<string>(
+    extractBotIdFromSearch(searchRef.current) ?? readStoredBotId(),
+  );
   const hubClient = React.useMemo(
     () =>
       createHubClient({
@@ -185,10 +214,11 @@ function RuntimeApp(): React.ReactElement {
         nextFlight.promise = (async (): Promise<void> => {
           try {
             if (!hubClient.getBotId()) {
-              const urlBotId = extractBotIdFromSearch(searchRef.current);
-              if (urlBotId) {
-                initialBotIdRef.current = urlBotId;
-                hubClient.setBotId(urlBotId);
+              const lockedOrUrlBotId =
+                extractBotIdFromSearch(searchRef.current) ?? readStoredBotId();
+              if (lockedOrUrlBotId) {
+                initialBotIdRef.current = lockedOrUrlBotId;
+                hubClient.setBotId(lockedOrUrlBotId);
               }
             }
             const payload = await hubClient.getBootstrap(ctrl.signal);
@@ -196,8 +226,11 @@ function RuntimeApp(): React.ReactElement {
               throw createAbortError();
             }
             const workspaceBotId = hubClient.getBotId() || payload.bot_id?.trim() || '';
-            if (workspaceBotId && hubClient.getBotId() !== workspaceBotId) {
-              hubClient.setBotId(workspaceBotId);
+            if (workspaceBotId) {
+              if (hubClient.getBotId() !== workspaceBotId) {
+                hubClient.setBotId(workspaceBotId);
+              }
+              writeStoredBotId(workspaceBotId);
             }
             store.applyBootstrap(
               workspaceBotId && !payload.bot_id ? { ...payload, bot_id: workspaceBotId } : payload,
@@ -243,8 +276,11 @@ function RuntimeApp(): React.ReactElement {
                       );
                     }
                     const effectiveBotId = lockedBotId || freshBotId;
-                    if (effectiveBotId && !hubClient.getBotId()) {
-                      hubClient.setBotId(effectiveBotId);
+                    if (effectiveBotId) {
+                      if (!hubClient.getBotId()) {
+                        hubClient.setBotId(effectiveBotId);
+                      }
+                      writeStoredBotId(effectiveBotId);
                     }
                     store.applyBootstrap(
                       effectiveBotId && !fresh.bot_id
@@ -461,6 +497,7 @@ function RuntimeApp(): React.ReactElement {
     wsRef.current?.stop();
     initialBotIdRef.current = '';
     hubClient.setBotId(null);
+    writeStoredBotId(null);
     store.clearOps();
     setAuthMe(null);
     navigateRef.current('/login', { replace: true });

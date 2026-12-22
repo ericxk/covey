@@ -279,21 +279,39 @@ export function ProcessCard({
     lastRefreshedEpochRef.current = stepsEpochVer;
   }
 
+  const loadTokenRef = React.useRef(0);
+  React.useEffect(() => {
+    setLoadingSteps(false);
+    return () => {
+      loadTokenRef.current += 1;
+    };
+  }, [turn.job_key]);
+
+  // 手动展开与重连刷新共用加载入口，仅最后一次发起的加载负责收起提示（不跟随重连 effect 清理）。
+  const runLoadSteps = React.useCallback(
+    async (load: (jobKey: string) => Promise<number>): Promise<void> => {
+      const token = ++loadTokenRef.current;
+      setLoadingSteps(true);
+      try {
+        await load(turn.job_key);
+      } finally {
+        if (loadTokenRef.current === token) {
+          setLoadingSteps(false);
+        }
+      }
+    },
+    [turn.job_key],
+  );
+
   // WS 普通重连使步骤缓存失效后，仅对当前已展开的历史任务或在跑任务按需从 after_seq=0 重拉。
   React.useEffect(() => {
     if (stepsEpochVer === lastRefreshedEpochRef.current) return undefined;
     lastRefreshedEpochRef.current = stepsEpochVer;
     if (!onLoadSteps || effectiveStepsLoaded) return undefined;
     if (!isRunning && !historyOpen) return undefined;
-    let cancelled = false;
-    setLoadingSteps(true);
-    void onLoadSteps(turn.job_key).finally(() => {
-      if (!cancelled) setLoadingSteps(false);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [effectiveStepsLoaded, historyOpen, isRunning, onLoadSteps, stepsEpochVer, turn.job_key]);
+    void runLoadSteps(onLoadSteps);
+    return undefined;
+  }, [effectiveStepsLoaded, historyOpen, isRunning, onLoadSteps, runLoadSteps, stepsEpochVer]);
 
   if (isRunning) {
     return (
@@ -349,12 +367,7 @@ export function ProcessCard({
       onLoadSteps &&
       !loadingSteps
     ) {
-      setLoadingSteps(true);
-      try {
-        await onLoadSteps(turn.job_key);
-      } finally {
-        setLoadingSteps(false);
-      }
+      await runLoadSteps(onLoadSteps);
     }
   };
 

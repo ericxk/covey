@@ -19,8 +19,16 @@ import {
   type HubOpResponse,
   type PageOpEntity,
   type TopicEntity,
+  type TurnStepEntity,
 } from '@v2/shared';
-import { generateOpId, HubRequestError, type HubClient } from '@v2/net';
+import {
+  advanceNormalReconnectTracker,
+  createNormalReconnectTracker,
+  generateOpId,
+  HubRequestError,
+  type HubClient,
+  type NormalReconnectTracker,
+} from '@v2/net';
 import { type EntityStore, type InflightOpRecord } from '@v2/store';
 
 const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
@@ -162,8 +170,7 @@ export class WorkspaceEngine {
   private unsubCursor: (() => void) | null = null;
   private unsubConn: (() => void) | null = null;
   private lastBootstrapEpoch = 0;
-  private hasSeenLiveConn = false;
-  private pendingNormalReconnect = false;
+  private readonly reconnectTracker: NormalReconnectTracker;
   private cacheEpoch = 0;
   private stepsEpoch = 0;
   private version = 0;
@@ -177,7 +184,7 @@ export class WorkspaceEngine {
     this.hubClient = hubClient;
     this.nowSec = options?.nowSec ?? (() => Math.floor(Date.now() / 1000));
     this.lastBootstrapEpoch = this.store.getCursorMeta().bootstrapEpoch;
-    this.hasSeenLiveConn = this.store.getConnMeta().connState === 'live';
+    this.reconnectTracker = createNormalReconnectTracker(this.store.getConnMeta().connState);
     this.attachStoreSubscription();
   }
 
@@ -188,26 +195,15 @@ export class WorkspaceEngine {
         const nextEpoch = this.store.getCursorMeta().bootstrapEpoch;
         if (nextEpoch > this.lastBootstrapEpoch) {
           this.lastBootstrapEpoch = nextEpoch;
-          this.pendingNormalReconnect = false;
+          this.reconnectTracker.pending = false;
           this.invalidateRemoteCaches();
         }
       });
     }
     if (!this.unsubConn) {
       this.unsubConn = this.store.subscribeKey('conn', () => {
-        const state = this.store.getConnMeta().connState;
-        if (state === 'live') {
-          if (this.hasSeenLiveConn && this.pendingNormalReconnect) {
-            this.pendingNormalReconnect = false;
-            this.invalidateStepsCache();
-          }
-          this.hasSeenLiveConn = true;
-        } else if (state === 'reconnecting' || state === 'grace') {
-          if (this.hasSeenLiveConn) {
-            this.pendingNormalReconnect = true;
-          }
-        } else if (state === 'resyncing' || state === 'idle') {
-          this.pendingNormalReconnect = false;
+        if (advanceNormalReconnectTracker(this.reconnectTracker, this.store.getConnMeta().connState)) {
+          this.invalidateStepsCache();
         }
       });
     }
@@ -434,17 +430,37 @@ export class WorkspaceEngine {
     }
     const epoch = this.cacheEpoch;
     const sEpoch = this.stepsEpoch;
+    const getTurnSteps = this.hubClient.getTurnSteps.bind(this.hubClient);
+    const limit = opts?.limit ?? 500;
+    const before = new Map(this.store.getTurnSteps(jobKey).map((s) => [s.step_seq, s]));
     let count = 0;
-    const p = this.hubClient
-      .getTurnSteps(jobKey, afterSeq, opts?.signal, opts?.limit ?? 500)
-      .then((res) => {
+    const p = (async (): Promise<void> => {
+      const bySeq = new Map<number, TurnStepEntity>();
+      let cursor = afterSeq;
+      for (let page = 0; page < 100; page += 1) {
+        const res = await getTurnSteps(jobKey, cursor, opts?.signal, limit);
         if (epoch !== this.cacheEpoch || sEpoch !== this.stepsEpoch) return;
         const items = Array.isArray(res?.items) ? res.items : [];
-        this.store.setTurnSteps(jobKey, items, afterSeq === 0 ? 'replace' : 'merge');
-        this.stepsLoadedKeys.add(jobKey);
-        count = items.length;
-        this.notifyScopes([`steps:${jobKey}`]);
-      })
+        let maxSeq = cursor;
+        for (const item of items) {
+          bySeq.set(item.step_seq, item);
+          if (item.step_seq > maxSeq) maxSeq = item.step_seq;
+        }
+        if (!res?.has_more || maxSeq <= cursor) break;
+        cursor = maxSeq;
+      }
+      // 请求在途期间由 WS 推来更新或新增的步骤比 REST 快照更新，必须保留推送结果。
+      for (const cur of this.store.getTurnSteps(jobKey)) {
+        if (before.get(cur.step_seq) !== cur) {
+          bySeq.set(cur.step_seq, cur);
+        }
+      }
+      const merged = Array.from(bySeq.values());
+      this.store.setTurnSteps(jobKey, merged, afterSeq === 0 ? 'replace' : 'merge');
+      this.stepsLoadedKeys.add(jobKey);
+      count = merged.length;
+      this.notifyScopes([`steps:${jobKey}`]);
+    })()
       .finally(() => {
         if (this.inflightLoads.get(loadKey) === p) {
           this.inflightLoads.delete(loadKey);
@@ -515,6 +531,15 @@ export class WorkspaceEngine {
         this.store.upsertPageOp(returnedOp);
       }
       this.store.acknowledgeOp(opId, response);
+      // 同一题卡提交成功后，无论本次是否沿用原号，一并清掉该题残留的其他失败记录。
+      if (req.kind === 'answer' && typeof req.payload.token === 'string' && req.payload.token.trim()) {
+        const cleanToken = req.payload.token.trim();
+        for (const op of this.store.getInflightOps()) {
+          if (op.kind === 'answer' && op.status === 'failed' && op.payload?.token === cleanToken) {
+            this.store.dismissOp(op.opId);
+          }
+        }
+      }
       // 仅在服务端明确确认收下（202/200 ok:true）后按动作类型更新本端已答标记：
       // normal/skip/delegate 置位，restore/override_auto 重开时清位，aside/hold_auto/stop_auto 与失败请求绝不置位。
       const selfTransition = answerSelfMarkTransition(req);
@@ -654,16 +679,7 @@ export class WorkspaceEngine {
       answerActionMode(req.payload),
       req,
     );
-    const res = await this.sendStep1Op(req, pendingFailed ? { opId: pendingFailed.opId } : undefined);
-    if (!pendingFailed) {
-      const cleanToken = params.token.trim();
-      for (const op of this.store.getInflightOps()) {
-        if (op.kind === 'answer' && op.status === 'failed' && op.payload?.token === cleanToken) {
-          this.store.dismissOp(op.opId);
-        }
-      }
-    }
-    return res;
+    return this.sendStep1Op(req, pendingFailed ? { opId: pendingFailed.opId } : undefined);
   }
 
   now(): number {

@@ -16,6 +16,8 @@ export type {
 } from './hubClient';
 
 export {
+  advanceNormalReconnectTracker,
+  createNormalReconnectTracker,
   DEFAULT_IDLE_TIMEOUT_MS,
   DEFAULT_PING_MS,
   DEFAULT_STABLE_WINDOW_MS,
@@ -24,6 +26,7 @@ export {
 } from './wsClient';
 export type {
   HubWsClientOptions,
+  NormalReconnectTracker,
   WsConnState,
   WsCursor,
   WsHaltedInfo,
