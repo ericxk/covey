@@ -2148,6 +2148,25 @@ class SilentTest(DeliverCase):
         self.send_text.assert_not_called()
         self.assertFalse(project_loop.report_out(delivery))
 
+    def test_a_project_ended_in_a_silent_turn_tells_him_what_was_done_under_every_style(self):
+        """收尾 on the pause card or the page wakes the lead, which ends the project with project_finish alone: its summary is
+        the one word the owner gets of it."""
+        from covey.app.project import project_tools
+
+        for style in project_lead.STYLE_CHOICES[project_lead.REPORT]:
+            with self.subTest(style):
+                projects.update(self.state, PID, lambda record: record.update(
+                    state=projects.ACTIVE, notes=[], style={"report": style, "detail": "简"}))
+                job = self.lead(f"lead-{PID}-{style}")
+                key = job_key(job.message_id, job.job_id)
+                with mock.patch.object(project_tools, "lead", side_effect=lambda env, request: (PID, projects.read_record(self.state, PID))):
+                    ended = project_tools.project_finish(SimpleNamespace(state_dir=self.state), SimpleNamespace(
+                        args={"summary": "旧账单迁完，对账一致；第二批没做"}, job_key=key))
+                self.assertTrue(ended["ok"], ended)
+                self.assertTrue(self.deliver(job, reply="收尾了。").silent)
+                self.send_text.assert_called_once()
+                self.assertEqual(self.send_text.call_args.args[2:], ("专项「迁移账单」负责人：旧账单迁完，对账一致；第二批没做", f"lead-report-{key}"))
+
     def test_a_note_that_is_not_a_report_or_is_another_turns_changes_nothing(self):
         job = self.lead()
         self.note(job_key(job.message_id, job.job_id), report=False)

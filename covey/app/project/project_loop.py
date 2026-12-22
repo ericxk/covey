@@ -158,8 +158,8 @@ END_SUMMARY_CHARS = 600  # Characters of a member's summary kept in a ``thread_e
 SAID_MIN = 80  # ... which its artifacts' paths leave at least (end_receipt).
 RETOLD = ("thread",)  # Only single-topic completion recaps are suppressed when the relay already told the owner.
 ALWAYS_WAKE = ("start", "owner_choice", "question", "handback", "member_ask", "cross_project_reply")  # The receipts that wake the lead without COVEY_PROJECT_AUTOWAKE=1.
-# How the lead ends a project the owner chose to: its summary is the report (kind finish), so no project_note of its own, which
-# no kind passes under the style ask_only.
+# How the lead ends a project the owner chose to: its summary is the report (kind finish, sent under every style:
+# project_lead.REPORT_KINDS), so no project_note of its own, which the style ask_only keeps back.
 FINISH_HOW = ("直接调 project_finish：做完了什么、还有什么没做完都写进 summary，它就是发给用户的收尾汇报，不另用 project_note 报"
               "（还有话题在做时它会拒绝，等它们结束再收尾）。")
 CHOICE_RECEIPT = {

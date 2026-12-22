@@ -132,8 +132,9 @@ REPORT_WORDS = {"ask_only": "只在需要用户定的时候说", "milestones": "
 # Which of a lead's report notes reach the owner under each ``report`` (app/project/project_loop.py report_out sends their words; the
 # filter is here). What the owner is to decide is a question card of project_ask (WAVE12 C4), under every style: no note kind.
 # ``ask`` was W0-2's note kind for it; app/project/project_tools.py project_note asks it with project_ask one release more.
+# ``finish`` (project_finish's summary) goes under every style: a project never ends without the owner being told.
 ASK = "ask"
-REPORT_KINDS = {"ask_only": (), "milestones": ("milestone", "finish"), "each_thread": ("milestone", "finish", "thread"),
+REPORT_KINDS = {"ask_only": ("finish",), "milestones": ("milestone", "finish"), "each_thread": ("milestone", "finish", "thread"),
                 "verbose": ("milestone", "finish", "thread", "note")}
 
 

@@ -174,7 +174,7 @@ class RulesTest(Case):
                          {"report": "verbose", "detail": "简"})  # An older record's spawn is no error and not read.
         self.assertEqual(project_lead.style_of({}), project_lead.STYLE_DEFAULT)
         # What the owner is to decide is a project_ask card under every style (WAVE12 C4): no note kind ``ask`` goes out.
-        table = {"ask_only": (), "milestones": ("milestone", "finish"), "each_thread": ("milestone", "finish", "thread"),
+        table = {"ask_only": ("finish",), "milestones": ("milestone", "finish"), "each_thread": ("milestone", "finish", "thread"),
                  "verbose": ("milestone", "finish", "thread", "note")}
         for report, kinds in table.items():
             for kind in ("ask", "milestone", "finish", "thread", "note"):
@@ -1478,7 +1478,7 @@ class RecordToolsTest(ToolsCase):
 
     def test_what_tells_the_lead_to_report_says_the_kind_it_needs(self):
         """A report with no kind is refused under every style but one, so a text that says "标 report" alone costs a call; under
-        ask_only none passes, so a finish is told to be reported by project_finish itself."""
+        ask_only no project_note passes, so a finish is told to be reported by project_finish itself."""
         from covey.app import prompts
         from covey.app.project import project_loop, project_peers
         from covey.app.web import web_ops
