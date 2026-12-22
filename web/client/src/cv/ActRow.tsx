@@ -186,7 +186,14 @@ export const ActRow = React.memo(function ActRow({
         <div className="cross-turn" data-seq={t.seq} data-topic-key={t.topic_key || undefined} data-testid="cross-project-fold">
           <button type="button" className="cross-turn-toggle" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="cross-project-toggle">
             {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-            <span className="cross-turn-summary">{label.summary}</span>
+            <span className="cross-turn-summary">
+              {label.status ? (
+                <>
+                  <span className="cross-turn-lead">{label.lead}</span>
+                  <span className="cross-turn-status short">→ {label.status}</span>
+                </>
+              ) : label.summary}
+            </span>
           </button>
           {open ? <div className="cross-turn-expanded"><Md body={t.body} dim={false} /><TurnAttachments turn={t} topicKey={t.topic_key || topicKey} /></div> : null}
         </div>

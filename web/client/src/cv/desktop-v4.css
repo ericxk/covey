@@ -865,6 +865,32 @@
     color: var(--ui-ink-3);
     flex: none;
   }
+
+  /* 公共待办与运行徽标（主侧栏、桌面设置左栏与手机设置首页共用唯一视觉定义） */
+  .cv .a-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: var(--ui-r-pill);
+    font-style: normal;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cv .a-badge.wait {
+    color: var(--ui-warn-ink);
+    background: var(--ui-warn-tint);
+  }
+
+  .cv .a-badge.run {
+    color: var(--ui-brand-ink);
+    background: var(--ui-brand-tint);
+  }
 }
 
 @layer desktop {
@@ -2050,6 +2076,7 @@
   .cv .side-scope-cnt {
     font-family: var(--mono);
     font-size: 11px;
+    font-style: normal;
     color: var(--ui-ink-3);
   }
 
@@ -2533,26 +2560,6 @@
   }
 
   .cv:not(.m) .a-side .a-cnt.unread {
-    color: var(--ui-brand-ink);
-    background: var(--ui-brand-tint);
-  }
-
-  .cv:not(.m) .a-side .a-badge {
-    font-style: normal;
-    font-size: 11px;
-    font-weight: 500;
-    padding: 0 6px;
-    height: 18px;
-    line-height: 18px;
-    border-radius: var(--ui-r-pill);
-  }
-
-  .cv:not(.m) .a-side .a-badge.wait {
-    color: var(--ui-warn-ink);
-    background: var(--ui-warn-tint);
-  }
-
-  .cv:not(.m) .a-side .a-badge.run {
     color: var(--ui-brand-ink);
     background: var(--ui-brand-tint);
   }

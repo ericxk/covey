@@ -174,6 +174,10 @@ export function saidLabel(t: TurnView, answer: boolean): string {
   // v61：群里同事说的（名字不知道写“群成员”）
   const member: string = (t.by_name || '').trim() || '群成员';
   if (by === 'member') return answer ? `${member}的回答` : `${member}说`;
+  if (!answer && t.cross_project) {
+    const source: string = (t.cross_project.source_project_name || '').trim() || '来源专项';
+    return `跨专项来信 · ${source}`;
+  }
   if (answer) return by === 'lead' ? '负责人替你答' : by === 'butler' ? '管家替你答' : '你的回答';
   if (by === 'lead') return '负责人说';
   if (by === 'butler') return '管家说';

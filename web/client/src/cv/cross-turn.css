@@ -19,7 +19,25 @@
     text-align: left;
   }
   .cv .cross-turn-toggle svg { flex: 0 0 auto; }
-  .cv .cross-turn-summary { min-width: 0; overflow-wrap: anywhere; }
+  .cv .cross-turn-summary {
+    flex: 1 1 auto;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--sp-1, 4px) var(--sp-2, 8px);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .cv .cross-turn-lead {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .cv .cross-turn-status {
+    flex: 0 0 auto;
+    color: var(--ui-ink-3);
+    font-size: 12px;
+  }
   .cv .cross-turn-expanded { margin-top: var(--sp-2, 8px); }
   .cv .cross-turn-source {
     margin: var(--sp-2, 8px) 0;
@@ -29,5 +47,5 @@
   }
 }
 @layer phone {
-  .cv.m .cross-turn-toggle { min-height: var(--hit); }
+  .cv.m .cross-turn-toggle { min-height: var(--hit); padding: var(--sp-2, 8px) var(--sp-3, 12px); }
 }

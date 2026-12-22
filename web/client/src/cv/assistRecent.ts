@@ -3,6 +3,7 @@
  * 切换前的设置留下的行（current 为 false）淡化排在后面、不算进胶囊，现在的通道出错或熔断才点亮红条。
  * 全正常或主动关闭（none / not_enabled）时折成行内 1 行胶囊，出现超时、出错或需处理未调用异常时自动展开明细。纯函数（npm run test:assist） */
 import type { SettingsAssistRecent } from '@shared/api.interface';
+import { formatModelSentence } from './modelName';
 import { ago } from './topicText';
 
 /** 没调模型的原因（core/assist.py NOT_ASKED）：设置里选了不用、选的用不了、刚失败过、被冷却 */
@@ -69,10 +70,12 @@ function pauseOf(r: SettingsAssistRecent, now: number): string {
 export function recentLine(r: SettingsAssistRecent, now: number): RecentLine {
   const notAsked: boolean = !r.ok && NOT_ASKED.has(r.code);
   const tone: RecentTone = r.ok ? 'ok' : notAsked ? 'off' : PASSING[r.code] ? 'warn' : 'bad';
+  const rawWho: string = r.via || (r.name ? `${r.name}${r.model ? ` · ${r.model}` : ''}` : '');
+  const who: string = rawWho ? (formatModelSentence(rawWho) || rawWho) : '—';
   return {
     key: r.feature,
     feature: r.label,
-    who: r.via || (r.name ? `${r.name}${r.model ? ` · ${r.model}` : ''}` : '—'),
+    who,
     stale: isStale(r),
     pause: pauseOf(r, now),
     result: resultOf(r, tone),

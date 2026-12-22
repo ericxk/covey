@@ -39,26 +39,39 @@ import { ExtensionCard } from './ExtensionCard';
 import { BackupActiveBanner } from '../SchedulerBackupBar';
 import { WorkerFailoverCard, WorkerFailoverInfoPopover } from './WorkerFailoverCard';
 
-/** 辅助模型最近一次：每个后台项一行，结果下面一行写当时跑在哪（切换前的设置留下的标“切换前”、淡化排后），耗时、时间 */
+/** 辅助模型最近一次：桌面 4 列（功能、结果与通道、耗时、时间），窄屏改两行流式（功能 + 状态 + 时间 / 通道与熔断整行） */
 const RecentRuns: React.FC<{ lines: RecentLine[] }> = ({ lines }) =>
   lines.length ? (
     <div className="st-runs" role="table" aria-label="辅助模型最近一次">
-      {lines.map((x: RecentLine) => (
-        <div key={x.key} className={`st-run ${x.tone}${x.stale ? ' stale' : ''}`} role="row" data-testid={x.stale ? 'assist-run-stale' : 'assist-run'}>
-          <span className="st-run-f" role="cell">{x.feature}</span>
-          <span className="st-run-r" role="cell">
-            <span className={`st-run-o ${x.tone}`}>{x.result}</span>
-            {x.stale || x.who !== '—' || x.pause ? (
-              <span className="st-run-v">
-                {x.stale ? <b className="st-run-tag">切换前</b> : null}
-                {[x.who !== '—' ? x.who : '', x.pause].filter(Boolean).join(' · ')}
-              </span>
-            ) : null}
-          </span>
-          <span className="st-run-t" role="cell">{x.took}</span>
-          <span className="st-run-a" role="cell">{x.when}</span>
-        </div>
-      ))}
+      {lines.map((x: RecentLine) => {
+        const whoParts: string[] = x.who !== '—' ? x.who.split(' · ').filter(Boolean) : [];
+        return (
+          <div key={x.key} className={`st-run ${x.tone}${x.stale ? ' stale' : ''}`} role="row" data-testid={x.stale ? 'assist-run-stale' : 'assist-run'}>
+            <span className="st-run-f" role="cell">{x.feature}</span>
+            <span className="st-run-r" role="cell">
+              <span className={`st-run-o ${x.tone}`}>{x.result}</span>
+              {x.stale || whoParts.length > 0 || x.pause ? (
+                <span className="st-run-v">
+                  {x.stale ? <b className="st-run-tag">切换前</b> : null}
+                  {whoParts.length > 0 ? (
+                    <span className="st-run-who">
+                      {whoParts.map((part: string, idx: number) => (
+                        <span key={`${idx}-${part}`} className="st-run-seg">
+                          {idx > 0 ? <span className="st-run-sep" aria-hidden="true">·</span> : null}
+                          <span>{part}</span>
+                        </span>
+                      ))}
+                    </span>
+                  ) : null}
+                  {x.pause ? <span className="st-run-pause">{x.pause}</span> : null}
+                </span>
+              ) : null}
+            </span>
+            <span className="st-run-t" role="cell">{x.took}</span>
+            <span className="st-run-a" role="cell">{x.when}</span>
+          </div>
+        );
+      })}
     </div>
   ) : <div className="st-runs"><span className="st-faint">还没调过模型</span></div>;
 

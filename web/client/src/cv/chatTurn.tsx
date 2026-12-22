@@ -86,7 +86,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
   const [quoteOpen, setQuoteOpen] = useState<boolean>(false);
   const answer: boolean = isAnswer(o);
   const qa: TurnAnswer[] | null = answer ? (o.answers?.length ? o.answers : answers ?? null) : null;
-  const label: string | null = answer || (o.by && o.by !== 'owner') || o.via || o.edited ? saidLabel(o, answer) : null;
+  const label: string | null = answer || (o.by && o.by !== 'owner') || o.via || o.edited || o.cross_project ? saidLabel(o, answer) : null;
   const isAutoTurn: boolean = o.by === 'auto';
   const autoLabel: string = isAutoTurn ? saidLabel(o, true) : '';
   const isBusyAuto: boolean = isAutoTurn && autoLabel.includes('忙碌托管');
@@ -182,7 +182,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
 });
 
 /** 回答的那一轮：统一四块（头行 + 正文/运行中过程卡 + 附带条 + 尾行与展开态过程流） */
-export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, wakeTrigger, liveTopic, replyRef, homeRead = false, replyAction, handoverCard, readOnly, topicHref, topicLinkLabel, questionContextAttr, collapsed = false }: {
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, wakeTrigger, liveTopic, replyRef, homeRead = false, replyAction, handoverCard, readOnly, topicHref, topicLinkLabel, questionContextAttr, collapsed = false, hideCrossSource = false }: {
   turn: TurnView;
   hl: boolean;
   who: string;
@@ -224,6 +224,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   questionContextAttr?: string;
   /** 跨专项内部征询：按对象折叠整轮，展开才画普通回答 */
   collapsed?: boolean;
+  /** 展开自折叠条时不再在气泡首行重复渲染同一句来源摘要 */
+  hideCrossSource?: boolean;
 }) {
   const ops = useWebOps();
   const desktop: boolean = useIsDesktop();
@@ -477,9 +479,16 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       <div className="cross-turn" data-seq={turn.seq} data-topic-key={turn.topic_key || topicKey || undefined} data-testid="cross-project-fold">
         <button type="button" className="cross-turn-toggle" aria-expanded={crossOpen} onClick={() => setCrossOpen(!crossOpen)} data-testid="cross-project-toggle">
           {crossOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-          <span className="cross-turn-summary">{cross.summary}</span>
+          <span className="cross-turn-summary">
+            {cross.status ? (
+              <>
+                <span className="cross-turn-lead">{cross.lead}</span>
+                <span className="cross-turn-status short">→ {cross.status}</span>
+              </>
+            ) : cross.summary}
+          </span>
         </button>
-        {crossOpen ? <div className="cross-turn-expanded"><AgentTurn {...{ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, wakeTrigger, liveTopic, replyRef, homeRead, replyAction, handoverCard, readOnly, topicHref, topicLinkLabel, questionContextAttr }} collapsed={false} /></div> : null}
+        {crossOpen ? <div className="cross-turn-expanded"><AgentTurn {...{ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, wakeTrigger, liveTopic, replyRef, homeRead, replyAction, handoverCard, readOnly, topicHref, topicLinkLabel, questionContextAttr }} collapsed={false} hideCrossSource /></div> : null}
       </div>
     );
   }
@@ -510,7 +519,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           </button>
         ) : null}
       </div>
-      {cross ? <div className="cross-turn-source" data-testid="cross-project-source">{cross.summary}</div> : null}
+      {cross && !hideCrossSource ? <div className="cross-turn-source" data-testid="cross-project-source">{cross.summary}</div> : null}
       {replyRef?.kind === 'reply' ? (
         <div className="msg-ref" data-testid="reply-ref">
           <CornerUpLeft aria-hidden="true" />

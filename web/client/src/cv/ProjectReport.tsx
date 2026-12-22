@@ -65,14 +65,21 @@ const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onT
     <div className="rtl-row">
       <Link className="rtl-nm" to={`/topics/${encodeURIComponent(l.key)}`} title={`${name}（点开话题）`}>
         <span className="n">{l.label}</span>
-        {desktop ? <span>{l.title}</span> : null}
+        {l.title ? <span className="rtl-ttl">{l.title}</span> : null}
       </Link>
       <div className="rtl-tr" {...trackProps(l, w, now, desktop ? undefined : onTip, `${name}：${l.rounds.length} 轮，点一下看这一处的时间`)}>
         {segs.map((g: Seg, i: number) => {
           const a: number = pct(g.s);
           const b: number = pct(g.e);
+          const rawW: number = Math.max(b - a, 0.5);
+          const barLeft = `min(${a}%, calc(100% - 6px))`;
           return (
-            <i key={i} className={`rtl-bar${g.live ? ' live' : g.failed ? ' fail' : ''}`} style={{ left: `${a}%`, width: `${Math.max(b - a, 0.5)}%` }} title={desktop ? `${g.k} 轮 · ${when(g.s, now)}–${g.live ? '现在' : until(g.s, g.e, now)}${g.failed ? ' · 停住了' : ''}` : undefined}>
+            <i
+              key={i}
+              className={`rtl-bar${g.live ? ' live' : g.failed ? ' fail' : ''}`}
+              style={{ left: barLeft, width: `max(${rawW}%, 6px)`, maxWidth: `calc(100% - ${barLeft})` }}
+              title={desktop ? `${g.k} 轮 · ${when(g.s, now)}–${g.live ? '现在' : until(g.s, g.e, now)}${g.failed ? ' · 停住了' : ''}` : undefined}
+            >
               {desktop && g.k >= 3 && b - a > 2.5 ? <span className="k">{g.k} 轮</span> : null}
             </i>
           );
@@ -274,10 +281,16 @@ const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: numb
       </div>
       <div className="rtl-body" ref={body}>
         <div className="rtl-ax">
-          {axis.map((v: number, i: number) => (
-            <span key={v} style={{ left: `${pct(v)}%`, transform: pct(v) > 85 ? 'translateX(-100%)' : undefined }}>{axisText[i]}</span>
-          ))}
-          {nowIn ? <span className="nowt" style={{ left: `${pct(now)}%`, transform: pct(now) > 85 ? 'translateX(-100%)' : undefined }}>现在 {hhmm(now)}</span> : null}
+          {axis.map((v: number, i: number) => {
+            const p: number = pct(v);
+            const transform: string | undefined = p > 85 ? 'translateX(-100%)' : p < 10 ? 'translateX(0)' : undefined;
+            return <span key={v} style={{ left: `${p}%`, transform }}>{axisText[i]}</span>;
+          })}
+          {nowIn ? (() => {
+            const p: number = pct(now);
+            const transform: string | undefined = p > 85 ? 'translateX(-100%)' : p < 10 ? 'translateX(0)' : undefined;
+            return <span className="nowt" style={{ left: `${p}%`, transform }}>现在 {hhmm(now)}</span>;
+          })() : null}
         </div>
         {hasMainTracks ? (
           <div className="rtl-tracks" data-testid="timeline-tracks">

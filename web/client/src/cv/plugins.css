@@ -2940,13 +2940,33 @@
   }
 
   .cv.m .plg-item-ctrl {
-    flex-direction: row;
-    align-items: center;
-    gap: var(--sp-2) var(--sp-3);
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: var(--sp-2);
   }
 
   .cv.m .plg-item-ctrl > .st-item-t {
-    flex-basis: 140px;
+    flex: none;
+    width: 100%;
+  }
+
+  .cv.m .plg-item-ctrl > .plg-ctrl-slot {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .cv.m .plg-item-ctrl > .plg-ctrl-slot > .plg-input {
+    flex: 1 1 0%;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .cv.m .plg-item-ctrl > .plg-ctrl-slot > .plg-select,
+  .cv.m .plg-item-ctrl > .plg-ctrl-slot > .plg-num-wrap,
+  .cv.m .plg-item-ctrl > .plg-ctrl-slot > .st-seg,
+  .cv.m .plg-item-ctrl > .plg-ctrl-slot > .st-pickw {
+    width: 100%;
   }
 
   .cv.m .plg-item-stack {
@@ -2957,14 +2977,30 @@
   .cv.m .plg-input,
   .cv.m .plg-select,
   .cv.m .plg-textarea {
-    min-height: 36px;
+    min-height: 40px;
     font-size: var(--fs-input);
-    max-width: 200px;
+    max-width: none;
   }
 
+  .cv.m .plg-input,
+  .cv.m .plg-input.num,
+  .cv.m .plg-select,
   .cv.m .plg-textarea {
-    max-width: none;
     width: 100%;
+  }
+
+  .cv.m .plg-num-wrap {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: var(--sp-1);
+    width: 100%;
+  }
+
+  .cv.m .plg-tags-add .plg-input {
+    flex: 1 1 0%;
+    min-width: 0;
+    width: auto;
   }
 
   .cv.m .plg-ml-grid {

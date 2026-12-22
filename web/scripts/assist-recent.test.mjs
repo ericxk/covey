@@ -7,11 +7,12 @@ const NOW = 1_800_000_000;
 const R = (extra = {}) => ({ feature: 'tidy', label: '整理专项', harness: 'codex', name: 'Codex', model: 'gpt-6-astra', ok: true,
   code: '', words: '', ms: 8400, at: NOW - 180, manual: false, ...extra });
 
-test('成了：用了谁带模型，耗时到 0.1 秒，几分钟前', () => {
-  assert.deepEqual(A.recentLine(R(), NOW), { key: 'tidy', feature: '整理专项', who: 'Codex · gpt-6-astra', stale: false, pause: '',
+test('成了：用了谁带可读模型名，耗时到 0.1 秒，几分钟前', () => {
+  assert.deepEqual(A.recentLine(R(), NOW), { key: 'tidy', feature: '整理专项', who: 'Codex · GPT-6 Astra', stale: false, pause: '',
     result: '正常', tone: 'ok', why: '', took: '8.4 秒', when: '3 分钟前' });
-  // 新版 Covey 发来 via（Harness · 网关 · 去前缀的模型）时照它写
-  assert.equal(A.recentLine(R({ via: 'Codex · Flux · gpt-6-astra', model: 'flux/gpt-6-astra' }), NOW).who, 'Codex · Flux · gpt-6-astra');
+  // 新版 Covey 发来 via（Harness · 网关 · 模型代号）时统一转为可读名，与顶部状态句同口径
+  assert.equal(A.recentLine(R({ via: 'Codex · Flux · gpt-6-astra', model: 'flux/gpt-6-astra' }), NOW).who, 'Codex · Flux · GPT-6 Astra');
+  assert.equal(A.recentLine(R({ name: 'Antigravity', model: 'gemini-4-neon', via: 'Antigravity · gemini-4-neon' }), NOW).who, 'Antigravity · Gemini 4 Neon');
 });
 
 test('调了没成：红字，结果带原因；没调模型（不用模型、刚失败过）灰字、没有耗时', () => {
@@ -216,8 +217,8 @@ test('切换前的设置留下的行：淡化标“切换前”、排在后面�
   assert.deepEqual(lines.map((l) => [l.key, l.stale]),
     [['reply_polish', false], ['track', true], ['tidy', true], ['learn', true]]);
   assert.deepEqual([lines[0].result, lines[0].who, lines[0].pause],
-    ['出错：所选模型在账号里用不了', 'Claude Code · SuperRelay · kimi-k3.1-pro', '后台暂停调用，约 6 分钟后再试']);
-  assert.deepEqual([lines[2].who, lines[2].pause], ['Antigravity · Flux · gemini-4-neon-261118', '']);
+    ['出错：所选模型在账号里用不了', 'Claude Code · SuperRelay · Kimi K3.1 Pro', '后台暂停调用，约 6 分钟后再试']);
+  assert.deepEqual([lines[2].who, lines[2].pause], ['Antigravity · Flux · Gemini 4 Neon', '']);
   const sum = A.assistHealthSummary([...SWITCHED, POLISH], NOW);
   assert.equal(sum.tone, 'bad');
   assert.equal(sum.label, '白话精修出错：所选模型在账号里用不了 · 9 分钟前');
@@ -250,7 +251,7 @@ test('同一 Harness 换模型前没调成模型的旧行不点亮红条；新�
     via: 'Claude Code · RelayGW · kimi', ok: false, code: 'unusable', words: '现在用不了', ms: 0, at: NOW - 60, current: true, until: 0 });
   const sum = A.assistHealthSummary([now], NOW);
   assert.deepEqual([sum.abnormal, sum.tone, sum.label], [true, 'bad', '分流未调用：现在用不了 · 1 分钟前']);
-  assert.equal(A.recentLine(now, NOW).who, 'Claude Code · RelayGW · kimi');
+  assert.equal(A.recentLine(now, NOW).who, 'Claude Code · RelayGW · Kimi');
 });
 
 test('其他后台项只在跑在现在的通道上时列出；旧版 Covey 没有 current 字段当作现在的通道', () => {

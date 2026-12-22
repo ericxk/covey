@@ -768,3 +768,42 @@ test('手机高频交互与触控精修守卫：输入栏不藏模型且提走�
     assert.doesNotMatch(src, /<span[^>]*>(?:新话题|开新话题)<\/span>/u, `${file} 新建话题按钮文案须统一为「新建话题」`);
   }
 });
+
+test('12-22 真机巡检 5 处排版与插件窄屏表单回归守卫：公共徽标、辅助模型流式明细与可读名、主线置顶胶囊、手机时间轴标题防撞与跨专项去重', () => {
+  const readCv = (rel) => fs.readFileSync(path.join(CV, rel), 'utf8');
+
+  // 1. 设置待办徽标提升至 @layer ui 的 .cv .a-badge，不再锁死在 .a-side 下
+  const desktopCss = readCv('desktop-v4.css');
+  assert.doesNotMatch(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-badge/u, '不得再将 .a-badge 样式锁死在主侧栏 .a-side 下');
+  assert.match(desktopCss, /\.cv\s+\.a-badge\s*\{[^}]*font-style:\s*normal/u, '.cv .a-badge 须设置 font-style: normal');
+  assert.match(desktopCss, /\.cv\s+\.a-badge\.wait\s*\{[^}]*background:\s*var\(--ui-warn-tint\)/u, '.cv .a-badge.wait 须带琥珀底色');
+  assert.match(desktopCss, /\.cv\s+\.a-badge\.run\s*\{[^}]*background:\s*var\(--ui-brand-tint\)/u, '.cv .a-badge.run 须带品牌蓝底色');
+
+  // 2. 辅助模型窄屏两行流式布局与可读模型名
+  const settingsCss = readCv('settings.css');
+  assert.match(settingsCss, /@container\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\.cv\s+\.st-runs\s*\{[^}]*flex-direction:\s*column/u, '辅助模型明细在 <=640px 窄容器须切换两行流式布局');
+  assert.match(settingsCss, /\.cv\s+\.st-run-pause\s*\{[^}]*flex:\s*1 0 100%/u, '窄屏熔断提示须整行展示，防单字断词');
+  assert.doesNotMatch(settingsCss, /\.cv\s+\.st-run-r>span\{white-space:normal;overflow-wrap:anywhere\}/u, '辅助模型明细不得再用 overflow-wrap:anywhere 劈词');
+  assert.match(readCv('assistRecent.ts'), /formatModelSentence/u, 'assistRecent 须复用 modelName.ts 将原始模型 ID 转为可读名');
+
+  // 3. 专项简报核心主线手机胶囊独立首行 + 紧凑遗留话题胶囊
+  const briefCss = readCv('briefone.css');
+  assert.match(briefCss, /\.cv\.m\s+\.bl-ml-head\s*\{[^}]*flex-direction:\s*column[^}]*align-items:\s*flex-start/u, '手机核心主线须将状态胶囊置顶独立首行并左对齐');
+  assert.match(briefCss, /\.cv\.m\s+\.bl-ml-title\s*\{[^}]*width:\s*100%[^}]*min-height:\s*var\(--hit\)/u, '手机核心主线标题须全宽展开且保 44px 热区');
+  assert.match(briefCss, /\.cv\.m\s+\.bl-ml-left\s*\{[^}]*border-radius:\s*var\(--ui-r-pill\)[^}]*background-clip:\s*padding-box/u, '手机核心主线遗留话题标签须为紧凑单行胶囊');
+
+  // 4. 手机时间轴补全单行截断标题、最小 6px 任务条宽与「现在」刻度分层防撞
+  const reportTsx = readCv('ProjectReport.tsx');
+  assert.match(reportTsx, /className="rtl-ttl"/u, '手机时间轴泳道须保留话题标题');
+  assert.doesNotMatch(reportTsx, /\{desktop\s*\?\s*<span>\{l\.title\}<\/span>\s*:\s*null\}/u, '手机时间轴不得隐藏话题标题');
+  assert.match(reportTsx, /width:\s*`max\(\$\{rawW\}%,\s*6px\)`/u, '时间轴短时任务须设最小 6px 可辨识条宽');
+  assert.match(briefCss, /\.cv\.m\s+\.rtl-body\s*\{[^}]*--nmw:\s*132px/u, '手机时间轴名称列须留足编号与截断标题宽度');
+  assert.match(briefCss, /\.cv\.m\s+\.rtl-ax\s+\.nowt\s*\{[^}]*top:\s*0/u, '手机时间轴「现在」标签须上移独立顶层');
+
+  // 5. 跨专项征询展开去重、弹性防孤立换行、明确来信角色与插件窄屏表单对齐
+  assert.match(readCv('chatTurn.tsx'), /hideCrossSource/u, '跨专项折叠条展开后须隐藏气泡内重复来源首行');
+  assert.match(readCv('topicText.ts'), /跨专项来信 · /u, '跨专项来信气泡标题须标明「跨专项来信 · 来源专项名」');
+  const pluginsCss = readCv('plugins.css');
+  assert.match(pluginsCss, /\.cv\.m\s+\.plg-item-ctrl\s*\{[^}]*flex-direction:\s*column[^}]*align-items:\s*stretch/u, '插件详情窄屏表单须纵向全宽对齐');
+  assert.doesNotMatch(pluginsCss, /\.cv\.m\s+\.plg-input,\s*\.cv\.m\s+\.plg-select,\s*\.cv\.m\s+\.plg-textarea\s*\{[^}]*max-width:\s*200px/u, '插件详情窄屏输入框不得再被锁死在 200px');
+});

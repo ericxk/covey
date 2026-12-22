@@ -1061,7 +1061,11 @@
     box-shadow: none;
   }
   .cv .bo-tl-more { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
-  .cv .bo-tl .rtl-bar { box-shadow: none; }
+  .cv .bo-tl .rtl-bar { box-shadow: none; min-width: 6px; }
+  .cv .bo-tl .rtl-ax { height: 36px; }
+  .cv .bo-tl .rtl-ax span { top: 20px; line-height: 14px; }
+  .cv .bo-tl .rtl-ax .nowt { top: 0; line-height: 16px; font-weight: 500; }
+  .cv .bo-tl .rtl-nm .rtl-ttl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cv:not(.m) .bo-tl .rtl-body { --nmw: 210px; --smw: 170px; }
   .cv .bo-tl .rtl-tracks { position: relative; }
   .cv .bo-tl .rtl-tracks > .rtl-nowbox {
@@ -1226,9 +1230,26 @@
   .cv.m .bl-empty-card .btn { min-height: var(--hit); height: var(--hit); padding: 0 var(--sp-4); font-size: 14px; }
 
   .cv.m .bl-ml-row { flex-wrap: wrap; align-items: stretch; padding: var(--sp-3); gap: var(--sp-2); }
-  .cv.m .bl-ml-head { min-height: var(--hit); }
-  .cv.m .bl-ml-title { flex: 1 1 0; min-height: var(--hit); font-size: 15px; }
-  .cv.m .bl-ml-left { min-height: var(--hit); padding: 0 var(--sp-3); }
+  .cv.m .bl-ml-head { flex-direction: column; align-items: flex-start; gap: var(--sp-1); min-height: 0; }
+  .cv.m .bl-ml-title { display: flex; align-items: center; flex: none; width: 100%; min-height: var(--hit); padding: 10px 0; margin: -6px 0; font-size: 15px; text-align: left; }
+  .cv.m .bl-ml-meta { row-gap: var(--sp-2); padding: 2px 0; }
+  .cv.m .bl-ml-left {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    min-height: var(--hit);
+    padding: 2px var(--sp-2);
+    margin: -10px 0;
+    border: 10px solid transparent;
+    border-left-width: 0;
+    border-right-width: 0;
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-field);
+    background-clip: padding-box;
+    line-height: 18px;
+    overflow: hidden;
+  }
+  .cv.m .bl-ml-left > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cv.m .bl-wmain { flex-wrap: wrap; padding: var(--sp-3); gap: var(--sp-2); }
   .cv.m .bl-whead { flex: 1 1 100%; }
   .cv.m .bl-drow-btn { min-height: var(--hit); align-items: flex-start; }
@@ -1299,11 +1320,14 @@
   }
   .cv.m .rtl-dayrow small { font-size: 12px; color: var(--t3); }
   .cv.m .rtl-dayrow.on { background: var(--accent-bg); color: var(--accent-t); }
-  /* 手机端时间轴右缘保留 12px 缓冲，避免右侧「现在」竖线与完成圆点贴边裁切 */
-  .cv.m .rtl-body { position: relative; --nmw: 64px; --smw: var(--sp-3); }
+  /* 手机端时间轴左列留足 T 号与单行截断标题宽，右缘保留 12px 缓冲，刻度与「现在」分层防撞 */
+  .cv.m .rtl-body { position: relative; --nmw: 132px; --smw: var(--sp-3); }
+  .cv.m .rtl-ax { height: 38px; margin-bottom: 2px; }
+  .cv.m .rtl-ax span { top: 21px; line-height: 15px; }
+  .cv.m .rtl-ax .nowt { top: 0; line-height: 16px; font-weight: 500; padding-right: 2px; }
   .cv.m .rtl-row,
   .cv.m .rtl-row.lead { height: var(--hit); }
-  .cv.m .rtl-nm { align-self: stretch; align-items: center; min-height: var(--hit); }
+  .cv.m .rtl-nm { align-self: stretch; align-items: center; gap: var(--sp-1); min-height: var(--hit); padding-right: var(--sp-2); }
   .cv.m .rtl-tr[role="button"] { align-self: stretch; cursor: pointer; }
   .cv.m .rtl-tr .rtl-bar,
   .cv.m .rtl-tr .rtl-wait,
