@@ -299,7 +299,7 @@ def read(state, chat, now, keep=frozenset(), include_quiet=False) -> Read:
     took 0.3 s of the interpreter lock a time, and no reader changes them (``Read``)."""
     keep = frozenset(keep)
     desk_entries = desk_state.read_all(state)
-    cells = projects.cells(state, chat)
+    cells = projects.cells(state, chat, read=True)
     # A project's cell is its lead's id (``groups``): the board record keeps results by cell, the older jobs wanted are its delegated members'.
     wanted = keep | frozenset(topic for topic, lead in cells.items() if lead in keep) if cells else keep
     questions = pending_questions(state, chat, include_quiet=include_quiet)
@@ -316,7 +316,7 @@ def read(state, chat, now, keep=frozenset(), include_quiet=False) -> Read:
     lead_attentions = {}
     if projects.enabled():
         seen_map = read_seen(state)
-        for proj in projects.managed_records(state, chat, states=(projects.ACTIVE, projects.PAUSED, projects.DONE)):
+        for proj in projects.managed_records(state, chat, states=(projects.ACTIVE, projects.PAUSED, projects.DONE), read=True):
             if not projects.is_managed(proj):
                 continue
             lead_id = str(proj.get("lead_topic_id") or "")
@@ -1009,7 +1009,7 @@ def lead_handled(cells, state=None, chat=None) -> frozenset:
         return frozenset(cells)
     active_leads = frozenset(
         str(rec.get("lead_topic_id") or "")
-        for rec in projects.managed_records(state, chat, states=(projects.ACTIVE,))
+        for rec in projects.managed_records(state, chat, states=(projects.ACTIVE,), read=True)
         if rec.get("lead_topic_id")
     )
     return frozenset(topic for topic, lead in cells.items() if lead in active_leads)
@@ -1028,7 +1028,7 @@ def halted_projects(state, chat) -> dict:
     record is looked at as cached and only the paused ones (seldom any) are copied: 手上的事 and the web page ask every second."""
     if not projects.enabled():
         return {}
-    return {str(record.get("id")): copy.deepcopy(record) for record in projects.records(state, chat, readonly=True) if projects.halted(record)}
+    return {str(record.get("id")): copy.deepcopy(record) for record in projects.records(state, chat, readonly=True, read=True) if projects.halted(record)}
 
 
 PROPOSALS_AGE = 60.0  # Seconds ``waiting_proposals`` keeps what it read while the proposals' folder is unchanged.

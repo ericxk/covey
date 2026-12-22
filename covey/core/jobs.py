@@ -881,7 +881,7 @@ def topic_turns(state_dir: Path, topic_id: str, oldest_first: bool = False, **fi
     from covey.core import job_archive
     if not topic_id:
         return
-    if state_adapter.is_db_mode(state_dir):
+    if state_adapter.recent_mode_of(state_dir) == "db":
         rows = [record for _, record in state_router.topic_turn_rows(state_dir, topic_id, filters)]
         rows.sort(key=job_archive.job_number, reverse=not oldest_first)
         yield from rows
@@ -902,7 +902,7 @@ def topic_window(state_dir: Path, topic_id: str, **filters) -> list[dict[str, An
     where they are (core/job_archive.py). A topic back after a month has its earlier turns there: the page draws them with their
     records, none moved back for it. ``filters`` as for ``topic_turns``."""
     from covey.core import job_archive
-    if state_adapter.is_db_mode(state_dir):
+    if state_adapter.recent_mode_of(state_dir) == "db":
         rows = state_router.topic_turn_rows(state_dir, topic_id, filters)
         hot = [record for month, record in rows if not month]
         archived = sorted((record for month, record in rows if month), key=job_archive.job_number,

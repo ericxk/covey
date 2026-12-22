@@ -702,6 +702,21 @@ class WebSync:
         fresh = Collector(self.env, None, self.runtime.log, self.images, shared=self.shared)
         fresh.hot, fresh.left, fresh.projects_due = set(old.hot), set(old.left), old.projects_due
         fresh.projects_left = set(old.projects_left)  # The projects still to be built again since a pass started.
+        # Carry the last index marks: without them the fresh collector compares this round's marks against an empty
+        # frozenset and reads the whole board again at once, so every left-behind step spawns a thread that re-runs the
+        # same slow board scan while the old one is still stuck on it (the self-amplifying pile on a slow network disk).
+        # The shared board cache and board_at still bound how stale the carried marks can be; a real change in the
+        # indexes makes this round's marks differ and the board is read as usual.
+        fresh.marks = old.marks
+        # Same for the board's due flag: a board read the old collector finished (board_due cleared) is shared in
+        # ``shared.board`` and must not be re-read wholesale by the replacement on its first step.
+        fresh.board_due = old.board_due
+        # The common stuck point is inside read_board itself: board_due is still True there, but the shared board from
+        # the last successful read is already present. Do not force another whole board scan at once; the BOARD_SECONDS
+        # cadence and any index-mark change decide when it is read again. A first read that never finished has no board
+        # yet (old.board is None), so the replacement does read it; the pile backoff bounds that cold case.
+        if fresh.board_due and old.board is not None:
+            fresh.board_due = False
         self.collector = fresh
 
     def start_over_pass(self) -> None:
@@ -1633,7 +1648,7 @@ class WebSync:
             # pass that never ended) stayed on the page for good, and the 看板 counted more topics than there are. Deleting a key
             # the page does not have changes nothing there.
             self.swept_at = now
-            folders = {("topic", path.parent.name) for path in topic_files(self.env.state_dir)}
+            folders = {("topic", path.parent.name) for path in topic_files(self.env.state_dir, read=True)}
             with self.shared.lock:
                 self.shared.pushed_topics |= folders
             self.catalog_pushed |= {topic for _, topic in folders}  # So do the 话题索引's rows (push_catalog).

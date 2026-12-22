@@ -80,7 +80,7 @@ def read_facts(state, owner_chat: str, known=None) -> dict:
     read is left out: it has no number to account for."""
     known = known or {}
     facts = {}
-    for path in topic_files(state):
+    for path in topic_files(state, read=True):
         topic = Path(path).parent.name
         fact = known.get(topic)
         if fact is None:

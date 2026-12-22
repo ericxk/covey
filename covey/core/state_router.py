@@ -1254,9 +1254,13 @@ def delete_routed_path(path: Path | str) -> bool:
     return True
 
 
-def routed_path_exists(path: Path | str) -> bool | None:
-    """Return ``True``/``False`` when ``path`` is an allowlisted DB-mode file, else ``None``."""
-    routed = route_path(path)
+def routed_path_exists(path: Path | str, read: bool = False) -> bool | None:
+    """Return ``True``/``False`` when ``path`` is an allowlisted DB-mode file, else ``None``.
+
+    ``read``: this is a read on a hot path inside ``file_cache.reading()``, so the storage mode may be taken from the
+    short-lived read cache instead of statting ``mode.json`` every call. A write or a write based on a read passes
+    ``read=False`` (or runs under ``file_cache.bypass()``), which always asks the disk."""
+    routed = route_path(path, read=read)
     if routed is None:
         return None
     state_dir, target = routed
@@ -1397,9 +1401,14 @@ def list_routed_directory(
     directory: Path | str,
     filters: dict | None = None,
     columns: str = "full",
+    read: bool = False,
 ) -> list[tuple[Path, dict]] | None:
-    """List ``(virtual_path, record_dict)`` for an allowlisted DB-mode folder, or ``None`` if not DB-routed."""
-    routed = route_directory(directory, read=True)
+    """List ``(virtual_path, record_dict)`` for an allowlisted DB-mode folder, or ``None`` if not DB-routed.
+
+    ``read=True`` is only for a verified read-only hot path inside ``file_cache.reading()``: the storage mode may come
+    from the short-lived read cache. Default ``False`` asks the disk, so write guards and write-driven listings never
+    act on a mode up to a second stale after a switch."""
+    routed = route_directory(directory, read=read)
     if routed is None:
         return None
     state_dir, route = routed
@@ -1509,29 +1518,32 @@ def list_routed_directory(
 # bare calls on allowlisted state paths out of the business modules.
 
 
-def is_routed(path: Path | str) -> bool:
-    """Whether ``path`` is a database row of a DB-mode state directory (no file on disk stands for it)."""
-    return route_path(path) is not None
+def is_routed(path: Path | str, read: bool = False) -> bool:
+    """Whether ``path`` is a database row of a DB-mode state directory (no file on disk stands for it).
+
+    Defaults to asking the disk, so write guards stay correct across a mode switch. A verified read-only hot path inside
+    ``file_cache.reading()`` passes ``read=True`` to reuse the mode read a moment ago."""
+    return route_path(path, read=read) is not None
 
 
-def exists(path: Path | str) -> bool:
+def exists(path: Path | str, read: bool = False) -> bool:
     """Path existence check transparently routed to SQLite for allowlisted DB-mode files."""
     target = Path(path)
-    routed = routed_path_exists(target)
+    routed = routed_path_exists(target, read=read)
     return target.exists() if routed is None else routed
 
 
-def is_file(path: Path | str) -> bool:
+def is_file(path: Path | str, read: bool = False) -> bool:
     """``Path.is_file``, a database row of a DB-mode state directory counting as a file."""
     target = Path(path)
-    routed = routed_path_exists(target)
+    routed = routed_path_exists(target, read=read)
     return target.is_file() if routed is None else routed
 
 
-def is_dir(path: Path | str) -> bool:
+def is_dir(path: Path | str, read: bool = False) -> bool:
     """``Path.is_dir``, an allowlisted folder of a DB-mode state directory counting as one (its rows are its files)."""
     target = Path(path)
-    return route_directory(target) is not None or target.is_dir()
+    return route_directory(target, read=read) is not None or target.is_dir()
 
 
 def unlink(path: Path | str) -> None:
@@ -1551,7 +1563,7 @@ def read_text(path: Path | str) -> str:
 def secure_file(path: Path | str) -> None:
     """Make a state file owner-only (0600); a database row has no mode to set."""
     target = Path(path)
-    if not is_routed(target):
+    if not is_routed(target, read=False):
         os.chmod(target, 0o600)
 
 
@@ -1614,18 +1626,18 @@ def json_paths(folder: Path | str, prefix: str = "") -> list[Path]:
     return sorted(target.glob(f"{prefix}*.json"))
 
 
-def has_json(folder: Path | str) -> bool:
+def has_json(folder: Path | str, read: bool = False) -> bool:
     """Whether ``folder`` holds any ``*.json`` (any row of its slice in DB mode; jobs/ counted by the service, no row
     sent)."""
     target = Path(folder)
-    routed = route_directory(target)
+    routed = route_directory(target, read=read)
     if routed is None:
         return target.is_dir() and any(target.glob("*.json"))
     state_dir, route = routed
     if route.route_kind == "turns":
         found = adapter.call(state_dir, "table.count", {"table": "turns", "where": {"archived_month": route.prefix}})
         return int(found.get("count", 0)) > 0
-    return bool(list_routed_directory(target))
+    return bool(list_routed_directory(target, read=read))
 
 
 # Route kinds whose record is one row keyed by (kind column, key column) = (the target's sub_kind, its key).
@@ -1666,20 +1678,20 @@ def _row_key(target: RouteTarget) -> tuple[str, dict] | None:
     return None
 
 
-def written_since(directory: Path | str, since: float) -> list[str] | None:
+def written_since(directory: Path | str, since: float, read: bool = False) -> list[str] | None:
     """The names of an allowlisted DB-mode folder's records whose ``mtime`` is ``since`` or later; None when the folder
     is not DB-routed. One listing of the rows and one of the change log since ``since``, whatever their number
     (``mtime`` of each reads its row and its log): a row was written since when a write of it is logged since, or (a
     row the import wrote, with no log) its ``updated_at`` says so; a writer's ``updated_at`` is never later than the
     service logs it. A folder of records kept with others, whose own time fields say, is read one by one as ``mtime``
     does."""
-    listed = list_routed_directory(directory, columns="summary")
+    listed = list_routed_directory(directory, columns="summary", read=read)
     if listed is None:
         return None
-    routed = [route_path(path) for path, _row in listed]
+    routed = [route_path(path, read=read) for path, _row in listed]
     keys = [_row_key(found[1]) if found is not None else None for found in routed]
     if None in keys:
-        return [path.name for path, _row in listed if mtime(path) >= since]
+        return [path.name for path, _row in listed if mtime(path, read=read) >= since]
     logged = {(change["entity_type"], change["entity_id"])
               for table in {table for table, _key in keys}
               for change in adapter.list_all(routed[0][0], "changes", columns="summary",
@@ -1716,11 +1728,11 @@ def _row_written_at(state_dir: Path, target: RouteTarget) -> float | None:
     return codecs.as_float((row or {}).get("updated_at"), 0.0)
 
 
-def mtime(path: Path | str) -> float:
+def mtime(path: Path | str, read: bool = False) -> float:
     """Modification epoch seconds of ``path``; for an allowlisted DB-mode file the time its row was last written
     (``_row_written_at``), and for a record sharing a row its own time field. 0.0 when it is not there."""
     target = Path(path)
-    routed = route_path(target)
+    routed = route_path(target, read=read)
     if routed is not None:
         state_dir, desc = routed
         val = _read_target(state_dir, desc)

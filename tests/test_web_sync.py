@@ -307,6 +307,24 @@ class ConfigTest(WebCase):
         self.assertLessEqual(len(body.encode()), web_sync.BODY_BYTES)
         self.assertIn("截断", body)
 
+    def test_nul_bytes_are_stripped_from_items_before_they_are_hashed_or_sent(self):
+        """A literal NUL in a turn's text makes PostgreSQL jsonb reject the whole batch (22P05 → HTTP 500) and the batch
+        could never go out again. The item is cleaned at the one construction point, and its rev matches the cleaned data."""
+        item = web_sync.item("turn", "k\x001", {"body": "a\x00b", "nested": ["x\x00y", 1]})
+        wire = json.dumps(item, ensure_ascii=False)
+        self.assertNotIn("\x00", wire)
+        self.assertNotIn("\\u0000", wire)
+        self.assertEqual(item["key"], "k1")
+        self.assertEqual(item["data"], {"body": "ab", "nested": ["xy", 1]})
+        self.assertEqual(item["rev"], web_sync.rev(item["data"]))
+
+    def test_nul_stripping_keeps_unchanged_objects_identity(self):
+        data = {"body": "plain", "n": [1, 2]}
+        self.assertIs(web_sync.strip_nul(data), data)
+        rows = ["a", "b"]
+        self.assertIs(web_sync.strip_nul(rows), rows)
+        self.assertIs(web_sync.strip_nul("plain"), "plain")
+
 
 class ContractTest(WebCase):
     """The data contract handshake (docs/compat.md 弃用预告): this Covey's version goes up in the ``settings`` item
@@ -955,6 +973,40 @@ class PushTest(WebCase):
 
 class StuckTest(WebCase):
     """A step stuck in the file system (an NFS open that never returns holds its thread) is left behind; the next runs in a new thread."""
+
+    def test_starting_a_new_collector_keeps_the_board_marks_so_it_does_not_rescan_at_once(self):
+        """A left-behind quick look is replaced by a fresh collector. If the index marks and the board-due flag reset, the first
+        step re-reads the whole board while the old thread is still stuck on the same slow scan: the pile self-amplifies. The
+        replacement carries the last marks and board-due state; the shared board cache still bounds staleness."""
+        old = self.sync.collector
+        old.marks = frozenset({"running"})
+        old.board_due = False
+        old.hot = {"t1"}
+        self.sync.start_over_hot()
+        fresh = self.sync.collector
+        self.assertIsNot(fresh, old)
+        self.assertEqual(fresh.marks, frozenset({"running"}))
+        self.assertFalse(fresh.board_due)
+        self.assertEqual(fresh.hot, {"t1"})
+
+    def test_a_collector_stuck_inside_the_board_keeps_the_last_board_and_does_not_rescan_at_once(self):
+        """The observed pile is a step stuck at ``at: board`` with board_due still True and a previous board in shared. The
+        replacement must not force the same full board scan immediately; it reuses the shared board until cadence/marks."""
+        old = self.sync.collector
+        old.marks = frozenset({"running"})
+        old.board_due = True  # The old step was still inside read_board when left behind.
+        old.board = {"t1": "running"}
+        self.sync.start_over_hot()
+        fresh = self.sync.collector
+        self.assertEqual(fresh.marks, frozenset({"running"}))
+        self.assertFalse(fresh.board_due)
+        self.assertIs(fresh.board, old.board)
+        # A first board read that never finished has no board yet: the replacement still has to read it.
+        old2 = self.sync.collector
+        old2.board_due = True
+        old2.board = None
+        self.sync.start_over_hot()
+        self.assertTrue(self.sync.collector.board_due)
 
     def test_a_stuck_step_is_left_behind_and_the_next_runs_in_a_new_thread(self):
         release, threads, resets = threading.Event(), [], []

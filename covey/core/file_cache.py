@@ -771,7 +771,7 @@ def dir_entries(folder, suffix: str = ".json", dots: bool = False) -> list[tuple
     ``(ino, mtime_ns, size)`` with a settle window and short periodic recheck so cross-process writes
     are visible immediately while unchanged hot directories avoid repeated full ``scandir`` calls."""
     if suffix == ".json":
-        routed = state_router.list_routed_directory(folder)
+        routed = state_router.list_routed_directory(folder, read=True)
         if routed is not None:
             return [
                 (item_path.name, idx, False, False)
@@ -937,7 +937,7 @@ def names(folder, suffix=".json", dots=True) -> list:
 def paths(folder, pattern="*.json") -> list:
     """``sorted(Path(folder).glob(pattern))`` for a ``*<suffix>`` pattern: from the folder's listing inside ``reading()``."""
     if pattern == "*.json":
-        routed = state_router.list_routed_directory(folder)
+        routed = state_router.list_routed_directory(folder, read=True)
         if routed is not None:
             return [item_path for item_path, _ in routed]
     if active() is None:
@@ -951,7 +951,7 @@ def stamps(folder, suffix=".json", dots=False) -> dict:
     """{name: (inode, 0, 0)} of the folder's files ending in ``suffix`` (none starting with a dot unless ``dots``),
     {} without the folder, backed by the multi-process safe directory listing cache."""
     if suffix == ".json":
-        routed = state_router.list_routed_directory(folder)
+        routed = state_router.list_routed_directory(folder, read=True)
         if routed is not None:
             return {
                 item_path.name: (1, int(doc.get("revision") or 1), len(json.dumps(doc, ensure_ascii=False)))

@@ -1956,7 +1956,7 @@ class Collector:
             projects.enabled(), proposals_on, revisits_on, schedules_on, owner_send_on,
             turn_source.enabled(), pins.laid(), self.images is not None, self._menu_rev_val,
             self.shared.page_figures, self.shared.page_ui, self.shared.page_canvas, self.shared.page_canvas_native,
-            state_adapter.mode_of(state),  # Whose the records are (state/mode.json): a flip builds every topic again.
+            state_adapter.recent_mode_of(state),  # Whose the records are (state/mode.json): a flip builds every topic again; read-cached inside the look scope.
         )
         if look_key != self._look_rev_key:
             self._look_rev_key = look_key
@@ -3532,7 +3532,7 @@ class Collector:
             intervals_sig = None
         else:
             all_projects = list(self.projects.values()) if self.projects else (
-                projects.containers(ctx.state, ctx.chat, readonly=True) if projects.enabled() else []
+                projects.containers(ctx.state, ctx.chat, readonly=True, read=True) if projects.enabled() else []
             )
             intervals_sig = tuple(_topic_project_intervals(ctx.topic, all_projects))
         if ctx.project is None:

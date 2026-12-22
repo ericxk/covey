@@ -2439,6 +2439,47 @@ class RoutedFileTest(unittest.TestCase):
             "named stat ^/questions/x.json",
             "asked is_dir ^/jobs"])  # Naming state_router does not excuse a bare call that no routing answer guards.
 
+    def test_recent_mode_of_is_a_string_answer_and_only_explicit_mode_comparisons_guard(self):
+        # ``recent_mode_of`` returns "db"/"file", always truthy: a bare ``if not ...`` is a dead branch and must not
+        # be accepted as a file-mode guard. Explicit == "db"/!= "file" comparisons are the real routing answers.
+        bad = textwrap.dedent('''
+            from pathlib import Path
+            from covey.core import state_adapter
+            def bare_truthiness(state):
+                path = state / "jobs" / "k.json"
+                if not state_adapter.recent_mode_of(state):
+                    return path.read_text()
+                return None
+            def bare_if(state):
+                path = state / "jobs" / "k.json"
+                if state_adapter.mode_of(state):
+                    return path.read_text()
+                return None
+        ''')
+        self.assertEqual([line.split(" ", 1)[1] for line in routed_file_calls({"core/x.py": bad})], [
+            "bare_truthiness read_text ^/jobs/k.json",
+            "bare_if read_text ^/jobs/k.json"])
+        good = textwrap.dedent('''
+            from pathlib import Path
+            from covey.core import state_adapter
+            def eq_db(state):
+                path = state / "jobs" / "k.json"
+                if state_adapter.recent_mode_of(state) == "db":
+                    return None
+                return path.read_text()
+            def ne_db(state):
+                path = state / "jobs" / "k.json"
+                if state_adapter.recent_mode_of(state) != "db":
+                    return path.read_text()
+                return None
+            def eq_file(state):
+                path = state / "jobs" / "k.json"
+                if state_adapter.mode_of(state) == "file":
+                    return path.read_text()
+                return None
+        ''')
+        self.assertEqual(routed_file_calls({"core/x.py": good}), [])
+
     def test_a_guard_counts_only_on_its_file_side_for_its_path_and_a_wrapper_doing_a_bare_call_is_followed(self):
         caught = textwrap.dedent('''
             import os

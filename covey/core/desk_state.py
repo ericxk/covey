@@ -464,7 +464,8 @@ def _mutate(state_dir, edit, now: float | None = None):
     file = path(state_dir)
     changed_topics: tuple[str, ...] = ()
     with shared_file_lock(file):
-        exists = state_router.exists(file)
+        # A write's existence check must use the current storage mode, not a read-scoped cached mode.
+        exists = state_router.exists(file, read=False)
         raw = cstate.read_for_write(file)
         entries = _parse_map(raw, strict=True, file_exists=exists)
         result, touched = edit(entries, stamp)

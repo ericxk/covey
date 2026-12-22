@@ -88,7 +88,7 @@ def _next_topic_number(state_dir: Path) -> int:
 def latest_number(state_dir) -> int:
     """The last number given (counter.json says the next), read without the lock: a number given meanwhile is the next
     reader's. 0 before any."""
-    if state_adapter.is_db_mode(state_dir):
+    if state_adapter.recent_mode_of(state_dir) == "db":
         raw = state_adapter.meta_get(state_dir, ["next_topic_number"]).get("next_topic_number")
         return max(0, int(raw) - 1) if raw and raw.isdigit() else 0
     try:
@@ -115,7 +115,7 @@ def topic_exists(state_dir: Path | str, topic_id: str) -> bool:
 def topic_number_map(state_dir: Path | str) -> dict[int, str]:
     """Mapping ``topic_number -> topic_id`` across all numbered topics (uses SQLite index in DB mode)."""
     root = Path(state_dir)
-    if state_adapter.is_db_mode(root):
+    if state_adapter.recent_mode_of(root) == "db":
         return state_adapter.topic_number_map(root)
     mapping: dict[int, str] = {}
     for path in topic_files(root):
@@ -126,14 +126,18 @@ def topic_number_map(state_dir: Path | str) -> dict[int, str]:
     return mapping
 
 
-def topic_files(state_dir) -> list[Path]:
+def topic_files(state_dir, read: bool = False) -> list[Path]:
     """The topic.json path of each topic folder under <state>/topics, in name order, from one listing of topics/ (a folder
     with none yet gives a path that is not there: its readers take that as an empty record). Not a listing of aliases/,
     which holds a record for every message and card of every topic (26,395 on a live deployment, 2026-12-01), nor of each
-    topic's folder: ``Path.glob("*/topic.json")`` lists every one of them on Python 3.12 (T1138)."""
+    topic's folder: ``Path.glob("*/topic.json")`` lists every one of them on Python 3.12 (T1138).
+
+    ``read=True`` is only the read-only web hot path inside file_cache.reading(); write/worktree callers keep the default
+    disk answer so a mode switch is seen at once."""
     root = Path(state_dir)
     folder = root / "topics"
-    if state_adapter.is_db_mode(root):
+    mode_is_db = state_adapter.recent_mode_of(root) == "db" if read else state_adapter.is_db_mode(root)
+    if mode_is_db:
         rows = state_adapter.list_topics(root, columns="summary")
         names = sorted(str(row["topic_id"]) for row in rows if row.get("topic_id"))
         return [folder / name / "topic.json" for name in names]
@@ -556,7 +560,7 @@ def topic_number_index(state_dir: Path | str) -> TopicNumberIndex:
     """Incremental directory-mtime-validated index of ``<state>/topics/*/topic.json`` -> T number, supporting O(1)
     positive lookups and O(1) negative misses without repeated full directory scans on network storage."""
     global _TOPIC_INDEX_GEN
-    if state_adapter.is_db_mode(state_dir):
+    if state_adapter.recent_mode_of(state_dir) == "db":
         return _db_topic_number_index(Path(state_dir))
     base = Path(state_dir) / "topics"
     try:

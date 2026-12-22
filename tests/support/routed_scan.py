@@ -34,9 +34,13 @@ ROUTED_OS_CALLS = frozenset({"open", "stat", "lstat", "scandir", "listdir", "unl
 # ``(handled, value)`` pair unpacked into a name (PAIRS); a bare call is the file half only on that side of the answer.
 TRUTHY = frozenset({"is_db_mode", "is_routed", "route_path", "route_directory", "find_db_state_root",
                     "write_routed_json", "write_routed_text", "delete_routed_path", "append_routed_jsonl"})
+# Mode answers return the non-empty string "db"/"file", which is always truthy: a bare ``if not mode_of(p):`` is a dead
+# branch and must NOT be accepted as a routing guard. Only an explicit comparison with "db"/"file" says which backend.
+MODE_STRINGS = frozenset({"recent_mode_of", "mode_of"})
+MODE_VALUES = frozenset({"db", "file"})
 NONE_ONLY = frozenset({"routed_path_exists", "list_routed_directory", "fields_of_routed_directory"})
 PAIRS = frozenset({"read_routed_json", "read_routed_text", "claim_routed_once"})
-ROUTING_TESTS = TRUTHY | NONE_ONLY | PAIRS
+ROUTING_TESTS = TRUTHY | MODE_STRINGS | NONE_ONLY | PAIRS
 ROUTING_MODULES = frozenset({"covey.core.state_router", "covey.core.state_adapter"})
 
 # Module functions whose arguments are files: dotted name -> the positions of those arguments (both ends of a move).
@@ -252,7 +256,14 @@ class Shapes:
         if name is None or name in PAIRS:
             return None
         key = _key(node.args[0]) if node.args else None
-        return (key, "truthy" if name in TRUTHY else "none") if key else None
+        if not key:
+            return None
+        if name in TRUTHY:
+            return (key, "truthy")
+        if name in MODE_STRINGS:
+            # A "db"/"file" string answer is only a guard through an explicit comparison (file_when's Compare branch).
+            return (key, "mode_str")
+        return (key, "none")
 
     def file_when(self, test, truth: bool, module: Module, flags: dict) -> set:
         """The paths ``test`` coming out ``truth`` tells are files, not database rows."""
@@ -265,6 +276,19 @@ class Shapes:
                 and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value is None):
             found = self.answer(test.left, module, flags)
             return {found[0]} if found and truth == isinstance(test.ops[0], ast.Is) else set()
+        if (isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1
+                and isinstance(test.ops[0], (ast.Eq, ast.NotEq))
+                and isinstance(test.comparators[0], ast.Constant)
+                and test.comparators[0].value in MODE_VALUES):
+            # ``recent_mode_of(p) == "db"`` / ``!= "db"``: the mode answer is a "db"/"file" string, not a bool.
+            found = self.answer(test.left, module, flags)
+            if not found or found[1] == "none":
+                return set()
+            op, value = test.ops[0], test.comparators[0].value
+            test_true_is_db = ((isinstance(op, ast.Eq) and value == "db")
+                               or (isinstance(op, ast.NotEq) and value == "file"))
+            branch_is_file = not test_true_is_db  # The branch this ``truth`` selects is the file-mode half.
+            return {found[0]} if truth == branch_is_file else set()
         found = self.answer(test, module, flags)
         return {found[0]} if found and found[1] == "truthy" and not truth else set()
 

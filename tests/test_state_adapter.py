@@ -121,6 +121,31 @@ class All24TablesContractTest(DualModeCase):
             switch(db_mode)
             self.assertTrue(routed(read=True))
 
+    def test_explicit_read_false_listings_see_a_mode_switch_inside_a_read_scope(self):
+        """T3276: written_since/has_json default to read=False so write guards stay correct. Their internal directory
+        listing must forward that flag; inside file_cache.reading() a file->db switch is seen at once instead of the
+        cached file answer (which made written_since return None). Uses the DB home's live state service."""
+        state = self.make_env("db")
+        mode_file = place.folder(state) / place.MODE
+
+        def switch(text):
+            staged = mode_file.with_suffix(".tmp")
+            staged.write_text(text, encoding="utf-8")
+            os.replace(staged, mode_file)
+
+        jobs = state / "jobs"
+        switch(json.dumps({"mode": "file"}))
+        state_adapter.reset_mode_cache()
+        with mock.patch.object(state_adapter, "MODE_KEPT", 3600.0), file_cache.reading():
+            # Warm the one-second read cache with the file answer.
+            self.assertEqual(state_adapter.recent_mode_of(state), "file")
+            switch(json.dumps({"mode": "db"}))
+            # read=True keeps the stale file answer: jobs/ is not DB-routed, so written_since is None.
+            self.assertIsNone(state_router.written_since(jobs, 0.0, read=True))
+            # Explicit read=False asks the disk and reaches the live DB: an empty listing is []/False, never None.
+            self.assertEqual(state_router.written_since(jobs, 0.0, read=False), [])
+            self.assertFalse(state_router.has_json(jobs, read=False))
+
     def test_meta_next_seq_client_ops_and_card_sequences_quiet_invariants(self):
         state = self.make_env("db")
         before_count = int(state_adapter.call(state, "table.count", {"table": "changes"})["count"])

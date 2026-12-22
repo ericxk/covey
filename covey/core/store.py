@@ -434,7 +434,7 @@ class JsonDirectoryStore:
         whole), so a record so read stays as it was read while other threads write."""
         if active is not None and active not in self.active:
             raise ValueError(f"unknown active index: {active}")
-        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full")
+        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full", read=True)
         if routed_items is not None:
             pred = self.active_predicates.get(active) if active is not None else None
             out = []
@@ -528,7 +528,7 @@ class JsonDirectoryStore:
 
     def count(self, **filters):
         """How many records the indexed ``filters`` (as query's) select, from the fields alone: none is read or copied."""
-        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full")
+        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full", read=True)
         if routed_items is not None:
             return len(routed_items)
         self._look(time.monotonic())
@@ -542,7 +542,7 @@ class JsonDirectoryStore:
         draw the same thing again from the same records (app/project/project_cards.py, every second) skips while it stays.
         A record that enters the selection has changed (its fields did), so it brings a newer change; one that leaves it
         lowers the count unless one enters."""
-        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full")
+        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full", read=True)
         if routed_items is not None:
             rev_sum = sum(int(doc.get("revision") or 1) for _, doc in routed_items)
             latest_ts = max((float(doc.get("updated_at") or 0.0) for _, doc in routed_items), default=0.0)
@@ -555,7 +555,7 @@ class JsonDirectoryStore:
 
     def field_values(self, field, **filters) -> set:
         """Distinct values of indexed/carried ``field`` among records matching ``filters``, without copying records."""
-        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full")
+        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full", read=True)
         if routed_items is not None:
             return {val for _, doc in routed_items if (val := doc.get(field)) is not None}
         self._look(time.monotonic())

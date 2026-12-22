@@ -97,7 +97,10 @@ def _months(state, strict=False) -> list[str]:
     """The archive's month folders, oldest first; [] when there is no archive. Unless ``strict``, [] too when it cannot be
     listed now (a network disk's passing error); ``strict``, that OSError, or Unreadable when the listing says there is no
     archive while a stat finds it."""
-    if state_adapter.is_db_mode(state):  # The months the archived rows name: there is no month folder.
+    # strict callers (a listing revalidating after a stamp move, or locate's explicit strict) must see a mode
+    # switch at once; the ordinary read-only hot path may reuse the mode read a moment ago inside reading().
+    db = state_adapter.is_db_mode(state) if strict else state_adapter.recent_mode_of(state) == "db"
+    if db:  # The months the archived rows name: there is no month folder.
         return sorted({month for month, _fields in _index(state).values()})
 
     def scan():
@@ -159,7 +162,7 @@ def _listing(state) -> tuple[dict, bool]:
     the archive cannot be looked at or listed now, or a manifest read (a network disk's passing error, or a listing or a read
     that says not there what a stat just found): what was read of them before stands meanwhile, and no stamp is kept of them,
     so they are read again after CACHE_SECONDS rather than taken for empty until they change."""
-    if state_adapter.is_db_mode(state):
+    if state_adapter.recent_mode_of(state) == "db":
         return _db_listing(state)
     key, now = str(Path(state)), time.monotonic()
     with _guard:
@@ -227,7 +230,8 @@ def locate(state, name, strict=False) -> Path | None:
     cannot be listed now, unless ``strict``: then OSError, as a stat that fails but for no such file is, and Unreadable when
     the listing says there is no archive while a stat finds it (``_months``). core/turn_index.py asks so: it keeps the record's
     row and looks again, rather than take a record just archived for one deleted."""
-    if state_adapter.is_db_mode(state):  # The record's own row says: nothing a listing read a while ago may miss.
+    db = state_adapter.is_db_mode(state) if strict else state_adapter.recent_mode_of(state) == "db"
+    if db:  # The record's own row says: nothing a listing read a while ago may miss.
         row = state_adapter.call(state, "table.get", {"table": "turns", "key": {"job_key": name.removesuffix(".json")},
                                                       "columns": "summary"}).get("row")
         month = str((row or {}).get("archived_month") or "")

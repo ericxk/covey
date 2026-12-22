@@ -626,7 +626,8 @@ class Overview:
         # The chat's own records, left from when it had a board of its own (it is the default one now).
         for stem in ("pinned-overview", "pinned-topics", "digest"):
             old = Path(state) / f"{stem}.{chat}.json"
-            if state_router.exists(old) and old != record_path(state, chat, f"{stem}.json"):
+            # This guard precedes a release/archive write: ask the disk for the mode even inside a read scope.
+            if state_router.exists(old, read=False) and old != record_path(state, chat, f"{stem}.json"):
                 self.release(ctx, old, chat)
         # The default records of another chat (it has a board of its own now, or the notify space moved).
         for name in (RECORD, "pinned-topics.json"):

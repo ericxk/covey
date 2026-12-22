@@ -203,9 +203,14 @@ def read_record(state_dir, project_id, readonly=False) -> dict:
     return file_cache.read_object_cached(record_path(state_dir, project_id), copy_result=not readonly)
 
 
-def _records_iter(state_dir, chat_id=None, copy_result: bool = True) -> list:
-    """Every valid project record (of ``chat_id`` alone, when given), oldest first, backed by stat-validated caches."""
-    if state_adapter.is_db_mode(state_dir):
+def _records_iter(state_dir, chat_id=None, copy_result: bool = True, read: bool = False) -> list:
+    """Every valid project record (of ``chat_id`` alone, when given), oldest first, backed by stat-validated caches.
+
+    ``read=True`` is only for a verified read-only hot path (board/web) inside ``file_cache.reading()``: the storage
+    mode may come from the one-second read cache. Default ``False`` always asks the disk, so project loops and card
+    ticks that drive writes never act on a backend list from the mode-switch window."""
+    mode_is_db = state_adapter.recent_mode_of(state_dir) == "db" if read else state_adapter.is_db_mode(state_dir)
+    if mode_is_db:
         where = {"legacy_chat_id": chat_id} if chat_id is not None else None  # The row's column for the record's chat_id.
         found = [
             (copy.deepcopy(record) if copy_result else record)
@@ -225,20 +230,20 @@ def _records_iter(state_dir, chat_id=None, copy_result: bool = True) -> list:
     return sorted(found, key=lambda record: (record.get("created_at") or 0, record["id"]))
 
 
-def records(state_dir, chat_id=None, states=None, readonly=False, *, include_groups=False) -> list:
+def records(state_dir, chat_id=None, states=None, readonly=False, include_groups=False, read: bool = False) -> list:
     """Every record of a project with a lead (``is_managed``; with ``include_groups`` the groups too: ``containers``) of
     ``chat_id`` alone, when given, the oldest first. One that cannot be read is left out. ``states``: only those whose
     ``state`` is one of them (as written: one that names none is left out), and only they are copied, so a look every few
     seconds at the few that are on does not copy the dozens done (12-09: 24 done, 1.4 MB, every 10 s). ``readonly``: the
     cached records themselves, none copied, for a caller that changes nothing in them (``read_record``)."""
-    kept = [record for record in _records_iter(state_dir, chat_id, copy_result=False)
+    kept = [record for record in _records_iter(state_dir, chat_id, copy_result=False, read=read)
             if (states is None or record.get("state") in states) and (include_groups or is_managed(record))]
     return kept if readonly else [copy.deepcopy(record) for record in kept]
 
 
-def containers(state_dir, chat_id=None, states=None, readonly=False) -> list:
+def containers(state_dir, chat_id=None, states=None, readonly=False, read: bool = False) -> list:
     """``records`` with the groups: what the web page lists and the owner moves topics between."""
-    return records(state_dir, chat_id, states, readonly, include_groups=True)
+    return records(state_dir, chat_id, states, readonly, include_groups=True, read=read)
 
 
 def topic_container(state_dir, topic_id) -> dict:
@@ -574,25 +579,27 @@ def infer_custody(entry, topic_data) -> str:
     return CUSTODY_OWNER
 
 
-def managed_records(state_dir, chat_id, states=(ACTIVE, PAUSED, DONE)) -> list:
-    """零拷贝读取 ``chat_id`` 下指定状态的带负责人专项记录（不重复走 ``records()`` 拷贝）。"""
+def managed_records(state_dir, chat_id, states=(ACTIVE, PAUSED, DONE), read: bool = False) -> list:
+    """零拷贝读取 ``chat_id`` 下指定状态的带负责人专项记录（不重复走 ``records()`` 拷贝）。
+
+    ``read=True`` only for read-only board/web hot paths; write loops keep the default disk answer."""
     if not enabled() or not state_dir:
         return []
     wanted = frozenset(states)
-    return [record for record in _records_iter(state_dir, chat_id, copy_result=False)
+    return [record for record in _records_iter(state_dir, chat_id, copy_result=False, read=read)
             if is_managed(record) and record.get("state") in wanted]
 
 
-def cells(state_dir, chat_id) -> dict:
+def cells(state_dir, chat_id, read: bool = False) -> dict:
     """member topic id -> its project's lead topic id, for ``chat_id``'s non-cancelled managed projects whose member
     is in ``delegated`` custody (``owner_driven`` members and plain groups stay independent cells of their own).
-    {} without COVEY_PROJECTS, reading nothing."""
+    {} without COVEY_PROJECTS, reading nothing. ``read=True`` is the board/web hot path's cached mode."""
     if not enabled() or not state_dir:
         return {}
     raw_desk = file_cache.read_object_cached(Path(state_dir) / DESK_STATE_FILE, copy_result=False)
     raw_topics = raw_desk.get("topics") if isinstance(raw_desk, dict) and isinstance(raw_desk.get("topics"), dict) else {}
     found = {}
-    for record in _records_iter(state_dir, chat_id, copy_result=False):
+    for record in _records_iter(state_dir, chat_id, copy_result=False, read=read):
         if record.get("state") == CANCELLED or not valid_id(record.get("id")) or not is_managed(record):
             continue
         lead = lead_topic_id(chat_id, record["id"])

@@ -291,7 +291,19 @@ class Client:
             config = self.settings()
         except ValueError as exc:
             raise WebError(f"config: {exc}") from None
-        data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+        if body is None:
+            data = None
+        else:
+            text = json.dumps(body, ensure_ascii=False)
+            # 外边界兜底：item() 已在构造时剥过 NUL，但 /sync/ack 的 message 等载荷不走 item()。
+            # json 把真实 NUL 编成 ``\u0000``，PostgreSQL jsonb 拒绝它（22P05 → HTTP 500），这里再剥一次。
+            # strip_nul 只在确实含真实 NUL 时重建对象；文本里本来就写着六个字符 ``\u0000`` 时原样保留，
+            # cleaned is body 为真，不再多做一次序列化。
+            if "\\u0000" in text:
+                cleaned = web_sync.strip_nul(body)
+                if cleaned is not body:
+                    text = json.dumps(cleaned, ensure_ascii=False)
+            data = text.encode()
         headers = {"Authorization": "Bearer " + config.key, **({"Content-Type": "application/json"} if data is not None else {})}
         url = config.base_url + path
         large = data is not None and len(data) >= RATE_MIN_BYTES

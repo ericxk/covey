@@ -449,7 +449,8 @@ def settle_receipt(state_dir, project_id, receipt_id, why) -> bool:
     lead turn that ended well read it, ``archive_settled``); one that cannot be read raises core/state.py Unreadable and is
     left as it is. W2-C."""
     path = inbox_dir(state_dir, project_id) / f"{receipt_id}.json"
-    if not receipt_id or not state_router.exists(path):
+    # A write guard (settling a receipt) must see a storage-mode switch at once, even when called inside a read scope.
+    if not receipt_id or not state_router.exists(path, read=False):
         return False
     with resource_lock("record", path):
         item = read_for_write(path)  # Unreadable (an OSError) leaves it as it is.

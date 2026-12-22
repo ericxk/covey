@@ -595,7 +595,9 @@ class Access:
         if self.runtime.state_dir is None:
             return {}
         path = self.runtime.state_dir / name
-        if state_adapter.is_db_mode(self.runtime.state_dir):
+        # A read on the web-push hot path: inside file_cache.reading() the mode is reused for a second, so thousands of
+        # owner-chat asks do not each stat mode.json; outside that scope recent_mode_of asks the disk exactly as before.
+        if state_adapter.recent_mode_of(self.runtime.state_dir) == "db":
             try:
                 value = read_json(path)
             except FileNotFoundError:
