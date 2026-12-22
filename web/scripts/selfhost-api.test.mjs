@@ -40,6 +40,14 @@ function takePort() {
   });
 }
 
+/** 测试进程发出的 HTTP 请求默认关闭长连接，避免主线程同步加载模块或长耗时等待期间，
+ *  独立服务端按默认 5 秒 keepAliveTimeout 断开空闲套接字后被 undici 连接池复用而报 UND_ERR_SOCKET */
+const rawFetch = (url, init = {}) =>
+  fetch(url, {
+    ...init,
+    headers: { connection: 'close', ...(init.headers ?? {}) },
+  });
+
 /** 起一份服务，等回环 /healthz 回的 pid 是它自己才算起来。别的工作树同时在跑这组测试时，查端口空闲和服务真正监听之间有空档，
  *  两边可能挑中同一个端口：后到的那份绑不上会退出，请求却落到对方的服务上，整组测试跟着错。认出来就换个端口重起，最多 5 次 */
 async function launch(pickPort, envOf, outs) {
@@ -52,7 +60,7 @@ async function launch(pickPort, envOf, outs) {
     const t0 = Date.now();
     while (c.exitCode === null && c.signalCode === null) {
       try {
-        if ((await (await fetch(`${url}/healthz`)).json()).pid === c.pid) return { child: c, port, url };
+        if ((await (await rawFetch(`${url}/healthz`)).json()).pid === c.pid) return { child: c, port, url };
       } catch {
         // 还没起来
       }
@@ -88,7 +96,7 @@ before(async () => {
   base = up.url;
   for (let i = 0; i < 300; i += 1) {
     try {
-      await fetch(`${base}/api/me`);  // 页面接口也通了（/healthz 挂在 Nest 路由前面）
+      await rawFetch(`${base}/api/me`);  // 页面接口也通了（/healthz 挂在 Nest 路由前面）
       break;
     } catch {
       await new Promise((r) => setTimeout(r, 200));
@@ -96,7 +104,7 @@ before(async () => {
   }
   rmSync(join(staticDir, 'index.html'));
   for (let i = 0; i < 100; i += 1) {
-    const h = await (await fetch(`${base}/healthz`)).json();
+    const h = await (await rawFetch(`${base}/healthz`)).json();
     if (h.public?.listening || h.public?.error) break;
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -117,14 +125,14 @@ const BUILT = 1796116736631;
 /** v92：/sync 应答带的这一版网页（测试的 index.html 没写构建提交） */
 const PAGE = { web_rev: '', web_build: BUILT, stale_tabs: 0 };
 const api = (path, { method = 'GET', cookie = '', body, headers = {}, signal } = {}) =>
-  fetch(`${base}${path}`, {
+  rawFetch(`${base}${path}`, {
     method,
     signal,
     headers: { 'user-agent': CHROME_MAC, ...(method !== 'GET' ? { 'x-covey-csrf': '1' } : {}), ...(cookie ? { cookie } : {}), ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined,
   });
 const open = (path, { method = 'GET', body, key = KEY, headers = {} } = {}) =>
-  fetch(`${base}/openapi/sync/${path}`, {
+  rawFetch(`${base}/openapi/sync/${path}`, {
     method,
     headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined,
@@ -144,7 +152,7 @@ test('开放接口：没有密钥、错密钥、格式不对都拒绝，对的�
   assert.equal((await open('inbox', { key: '' })).status, 401);
   assert.equal((await open('inbox', { key: 'wrong-key' })).status, 401);
   assert.equal((await open('inbox', { key: KEY.slice(0, -1) })).status, 401);
-  assert.equal((await fetch(`${base}/openapi/sync/inbox`, { headers: { authorization: KEY } })).status, 401);
+  assert.equal((await rawFetch(`${base}/openapi/sync/inbox`, { headers: { authorization: KEY } })).status, 401);
   const ok = await open('inbox');
   assert.equal(ok.status, 200);
   assert.deepEqual(await ok.json(), { items: [], max_seq: 0, contract: CONTRACT_VERSION, ...PAGE });
@@ -152,11 +160,11 @@ test('开放接口：没有密钥、错密钥、格式不对都拒绝，对的�
 
 test('大小写换个写法也绕不过：/OPENAPI 照样要密钥，/API 照样要会话', async () => {
   for (const p of ['/OPENAPI/sync/inbox', '/OpenApi/sync/inbox', '/openAPI/sync/inbox/']) {
-    assert.equal((await fetch(`${base}${p}`)).status, 401, p);
-    assert.equal((await fetch(`${base}${p}`, { headers: { authorization: 'Bearer wrong-key' } })).status, 401, p);
-    assert.equal((await fetch(`${base}${p}`, { headers: { authorization: `Bearer ${KEY}`, 'x-forwarded-for': '198.51.100.9' } })).status, 403, p);
+    assert.equal((await rawFetch(`${base}${p}`)).status, 401, p);
+    assert.equal((await rawFetch(`${base}${p}`, { headers: { authorization: 'Bearer wrong-key' } })).status, 401, p);
+    assert.equal((await rawFetch(`${base}${p}`, { headers: { authorization: `Bearer ${KEY}`, 'x-forwarded-for': '198.51.100.9' } })).status, 403, p);
   }
-  const forged = await fetch(`${base}/OPENAPI/sync/upsert`, {
+  const forged = await rawFetch(`${base}/OPENAPI/sync/upsert`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ items: [{ type: 'login', key: 'a'.repeat(32), rev: 'x', data: { decision: 'approved' } }] }),
@@ -207,7 +215,7 @@ test('页面接口：没登录 401；伪造平台身份头也是 401', async () 
 });
 
 test('页面接口：非 GET 没有 x-covey-csrf 被拒', async () => {
-  const res = await fetch(`${base}/api/auth/login-requests`, { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.200' } });
+  const res = await rawFetch(`${base}/api/auth/login-requests`, { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.200' } });
   assert.equal(res.status, 403);
 });
 
@@ -464,7 +472,7 @@ test('没刷新的旧页面：快照和发件带这一版的构建时刻；旧�
     assert.equal(ok.headers.get('x-covey-web-build'), String(BUILT));
   }
   // 页面发的东西不能走 /openapi
-  assert.equal((await fetch(`${base}/openapi/sync/inbox`, { headers: { cookie } })).status, 401);
+  assert.equal((await rawFetch(`${base}/openapi/sync/inbox`, { headers: { cookie } })).status, 401);
 });
 
 test('版本与更新（v39）：Covey 推 upgrade 条目、页面读到理好的形状；发件 upgrade 只收 check、run，不带话题', async () => {
@@ -799,72 +807,6 @@ test('插件面板槽（v110）：Covey 推面板事件和单包，页面读话�
   const reborn = await (await api(`${base1}/snapshot`, { cookie })).json();
   assert.deepEqual([reborn.last_seq, reborn.events.length], [0, 0]);
   await push({ deleted: [{ type: 'topic', key: 'pnl-t', ver: 40 }] });
-});
-
-test('插件面板槽（v110）：异步鉴权期提前断连不幽灵占槽，且 PanelStore 显式 @Inject 单例注入', async () => {
-  const { EventEmitter } = await import('node:events');
-  const { createRequire } = await import('node:module');
-  const reqCjs = createRequire(import.meta.url);
-  reqCjs('reflect-metadata');
-  const { WorkbenchController } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.controller.js');
-  const { WorkbenchQueryService } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.query.service.js');
-  const { WorkbenchSyncService } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.sync.service.js');
-  const { PanelStore } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.panels.js');
-  const { heldNow } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.wake.js');
-  const prevOwner = process.env.COVEY_OWNER_USER_ID;
-  process.env.COVEY_OWNER_USER_ID = 'u-owner';
-  try {
-    let pollCalls = 0;
-    const svc = {
-      panelPoll: async () => {
-        pollCalls += 1;
-        return { last_seq: 0, events: [], waited: true };
-      },
-    };
-    const ctrl = new WorkbenchController(svc, {}, {}, 'sse');
-    const makeRes = (closed) => Object.assign(new EventEmitter(), {
-      closed,
-      destroyed: closed,
-      writableEnded: false,
-      setHeader() {},
-      status() { return this; },
-      json() {},
-      flushHeaders() {},
-      write() { return false; },
-      end() { this.writableEnded = true; },
-    });
-    const reqClosed = { userContext: { userId: 'u-owner' }, headers: {}, destroyed: false };
-    const t0 = Date.now();
-    await ctrl.panelStreamEvents(reqClosed, makeRes(true), 'pnl-t', 'demo-panel', 'main', '0', '');
-    await ctrl.panelEvents(reqClosed, makeRes(true), 'pnl-t', 'demo-panel', 'main', '0', '', '15', '50');
-    assert.ok(Date.now() - t0 < 200);
-    assert.equal(pollCalls, 0);
-    assert.equal(heldNow('panel_event'), 0);
-    // 竞态：进入 panelMode 后、挂 close 监听前连接刚断开，槽位必须立即释放
-    const resMid = makeRes(false);
-    const reqMid = { userContext: { userId: 'u-owner' }, headers: {}, destroyed: false };
-    let flip = false;
-    const ctrlRace = new WorkbenchController(svc, {}, {}, 'sse');
-    ctrlRace.panelMode = () => {
-      if (!flip) {
-        flip = true;
-        resMid.closed = true;
-        resMid.destroyed = true;
-      }
-      return 'sse';
-    };
-    await ctrlRace.panelStreamEvents(reqMid, resMid, 'pnl-t', 'demo-panel', 'main', '0', '');
-    assert.equal(pollCalls, 0);
-    assert.equal(heldNow('panel_event'), 0);
-  } finally {
-    if (prevOwner === undefined) delete process.env.COVEY_OWNER_USER_ID;
-    else process.env.COVEY_OWNER_USER_ID = prevOwner;
-  }
-  // 显式 @Inject(PanelStore) 元数据核对
-  const qMeta = Reflect.getMetadata('self:paramtypes', WorkbenchQueryService) ?? [];
-  const sMeta = Reflect.getMetadata('self:paramtypes', WorkbenchSyncService) ?? [];
-  assert.ok(qMeta.some((entry) => entry.index === 1 && entry.param === PanelStore));
-  assert.ok(sMeta.some((entry) => entry.index === 1 && entry.param === PanelStore));
 });
 
 test('网页签（v94）：Covey 推 browser 条目、页面读到理好的形状；发件 browser_op 要话题、按动作核形状', async () => {
@@ -1607,7 +1549,7 @@ test('网页只读分享、飞书文档导出（share_doc）与历史图片复�
   assert.equal(created.url, `/share/${created.token}`);
 
   // 2. 免登录读取只读网页分享：200 HTML、严格 nonce CSP、禁止索引、XSS 已转义
-  const viewRes = await fetch(`${base}${created.url}`);
+  const viewRes = await rawFetch(`${base}${created.url}`);
   assert.equal(viewRes.status, 200);
   assert.match(viewRes.headers.get('content-type') || '', /text\/html/u);
   assert.equal(viewRes.headers.get('x-robots-tag'), 'noindex, nofollow');
@@ -1628,8 +1570,8 @@ test('网页只读分享、飞书文档导出（share_doc）与历史图片复�
   const del = await api(`/api/shares/${created.token}`, { method: 'DELETE', cookie });
   assert.equal(del.status, 200);
   assert.equal((await del.json()).ok, true);
-  assert.equal((await fetch(`${base}${created.url}`)).status, 404);
-  assert.equal((await fetch(`${base}/share/not-a-valid-token`)).status, 404);
+  assert.equal((await rawFetch(`${base}${created.url}`)).status, 404);
+  assert.equal((await rawFetch(`${base}/share/not-a-valid-token`)).status, 404);
 
   // 4. share_doc 发件与回执 data 回传
   const sdRes = await api('/api/outbox', {
@@ -2658,7 +2600,7 @@ test('登出：logout 只掉当前这个，logout-all 掉全部，会话立刻�
 });
 
 test('页面：没构建前端时 index 是 404 说明，/api 下没有的是 JSON 404', async () => {
-  const page = await fetch(`${base}/settings`);
+  const page = await rawFetch(`${base}/settings`);
   assert.equal(page.status, 404);
   const missing = await api('/api/nope', { cookie: '' });
   assert.equal(missing.status, 401);
@@ -2672,7 +2614,7 @@ function pub(path, { method = 'GET', headers = {}, body, cookie = '' } = {}) {
   const ca = readFileSync(join(dir, 'tls', 'cert.pem'));
   return new Promise((ok, fail) => {
     const req = https.request(
-      { host: '127.0.0.1', port: pubPort, path, method, ca, headers: { 'user-agent': CHROME_MAC, ...(method !== 'GET' ? { 'x-covey-csrf': '1' } : {}), ...(cookie ? { cookie } : {}), ...headers } },
+      { host: '127.0.0.1', port: pubPort, path, method, ca, agent: false, headers: { connection: 'close', 'user-agent': CHROME_MAC, ...(method !== 'GET' ? { 'x-covey-csrf': '1' } : {}), ...(cookie ? { cookie } : {}), ...headers } },
       (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
@@ -2684,7 +2626,7 @@ function pub(path, { method = 'GET', headers = {}, body, cookie = '' } = {}) {
   });
 }
 
-const backup = (url = base, key = KEY) => fetch(`${url}/openapi/selfhost/backup`, { headers: key ? { authorization: `Bearer ${key}` } : {} });
+const backup = (url = base, key = KEY) => rawFetch(`${url}/openapi/selfhost/backup`, { headers: key ? { authorization: `Bearer ${key}` } : {} });
 
 /** 起一个额外的服务（自己的数据目录、端口），等回环 /healthz 通 */
 async function startExtra(root, env = {}) {
@@ -2706,7 +2648,7 @@ async function startExtra(root, env = {}) {
 
 test('所有响应都带安全头（回环和公网）', async () => {
   const want = { 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'; frame-src 'self' https://*.feishu.cn https://*.larksuite.com https://*.larkoffice.com", 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin' };
-  for (const r of [await fetch(`${base}/healthz`), await fetch(`${base}/api/me`), await fetch(`${base}/settings`), await fetch(`${base}/openapi/sync/inbox`)]) {
+  for (const r of [await rawFetch(`${base}/healthz`), await rawFetch(`${base}/api/me`), await rawFetch(`${base}/settings`), await rawFetch(`${base}/openapi/sync/inbox`)]) {
     for (const [k, v] of Object.entries(want)) assert.equal(r.headers.get(k), v, `${r.url} ${k}`);
     assert.equal(r.headers.get('strict-transport-security'), null);
   }
@@ -2715,7 +2657,7 @@ test('所有响应都带安全头（回环和公网）', async () => {
 });
 
 test('回环 /healthz：不要会话；public 段有指纹、listening=true', async () => {
-  const res = await fetch(`${base}/healthz`);
+  const res = await rawFetch(`${base}/healthz`);
   assert.equal(res.status, 200);
   const h = await res.json();
   assert.equal(h.ok, true);
@@ -2728,17 +2670,17 @@ test('回环 /healthz：不要会话；public 段有指纹、listening=true', as
     not_after: new Date(cert.validTo).toISOString(), listening: true, error: '',
   });
   // 大小写换个写法和带斜杠一样
-  assert.equal((await fetch(`${base}/HEALTHZ/`)).status, 200);
+  assert.equal((await rawFetch(`${base}/HEALTHZ/`)).status, 200);
   const files = readdirSync(join(dir, 'tls')).sort();
   assert.deepEqual(files, ['cert.pem', 'key.pem']);
 });
 
 test('回环 /healthz 只给本机直连：经反代来的（带转发头）当没有', async () => {
   for (const h of [{ 'x-forwarded-for': '198.51.100.9' }, { forwarded: 'for=198.51.100.9' }, { 'x-real-ip': '198.51.100.9' }]) {
-    const r = await fetch(`${base}/healthz`, { headers: h });
+    const r = await rawFetch(`${base}/healthz`, { headers: h });
     assert.equal(r.status, 404, JSON.stringify(h));
   }
-  assert.equal((await fetch(`${base}/healthz`)).status, 200);
+  assert.equal((await rawFetch(`${base}/healthz`)).status, 200);
 });
 
 test('公网：只有 HTTPS，明文 HTTP 连公网端口失败', async () => {
@@ -2746,7 +2688,7 @@ test('公网：只有 HTTPS，明文 HTTP 连公网端口失败', async () => {
   assert.equal(ok.status, 401);
   await assert.rejects(
     new Promise((res, rej) => {
-      const r = http.get({ host: '127.0.0.1', port: pubPort, path: '/api/me', timeout: 3000 }, (x) => {
+      const r = http.get({ host: '127.0.0.1', port: pubPort, path: '/api/me', timeout: 3000, agent: false }, (x) => {
         x.resume();
         x.on('end', () => res(x.statusCode));
       });
@@ -2755,7 +2697,7 @@ test('公网：只有 HTTPS，明文 HTTP 连公网端口失败', async () => {
     }),
   );
   // 不信这张证书的客户端连不上（证书是自签的，没有系统信任）
-  await assert.rejects(new Promise((res, rej) => https.get({ host: '127.0.0.1', port: pubPort, path: '/' }, res).on('error', rej)), /self[- ]signed|UNABLE_TO|DEPTH_ZERO/iu);
+  await assert.rejects(new Promise((res, rej) => https.get({ host: '127.0.0.1', port: pubPort, path: '/', agent: false }, res).on('error', rej)), /self[- ]signed|UNABLE_TO|DEPTH_ZERO/iu);
 });
 
 test('公网：/openapi 一律 403（有密钥、不分大小写也一样），/healthz 404', async () => {
@@ -2795,8 +2737,8 @@ test('公网：登录 cookie 带 Secure；回环仍不带', async () => {
 test('备份：带密钥 200 且是 tar.gz；没密钥或错密钥 401；带转发头 403', { skip: Boolean(process.env.SELFHOST_TEST_DATABASE_URL) }, async () => {
   assert.equal((await backup(base, '')).status, 401);
   assert.equal((await backup(base, 'wrong-key')).status, 401);
-  assert.equal((await fetch(`${base}/openapi/selfhost/backup`, { headers: { authorization: `Bearer ${SECOND_KEY}`, 'x-forwarded-for': '198.51.100.7' } })).status, 403);
-  assert.equal((await fetch(`${base}/OPENAPI/selfhost/backup`)).status, 401);
+  assert.equal((await rawFetch(`${base}/openapi/selfhost/backup`, { headers: { authorization: `Bearer ${SECOND_KEY}`, 'x-forwarded-for': '198.51.100.7' } })).status, 403);
+  assert.equal((await rawFetch(`${base}/OPENAPI/selfhost/backup`)).status, 401);
   const ok = await backup(base, SECOND_KEY);
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get('content-type'), 'application/gzip');
@@ -2832,7 +2774,7 @@ test('恢复交换：备份解到 db.restore 写上标记，下次启动换上�
     const snap = Buffer.from(await (await backup(base, SECOND_KEY)).arrayBuffer());
     // 先起一次空库的服务，让 db/ 存在（里面没有 say-1）
     const first = await startExtra(root);
-    const inbox0 = await (await fetch(`${first.url}/openapi/sync/inbox`, { headers: { authorization: `Bearer ${SECOND_KEY}` } })).json();
+    const inbox0 = await (await rawFetch(`${first.url}/openapi/sync/inbox`, { headers: { authorization: `Bearer ${SECOND_KEY}` } })).json();
     assert.equal(inbox0.items.some((i) => i.op_id === 'say-1'), false);
     await first.stop();
     assert.ok(existsSync(join(root, 'db')));
@@ -2846,7 +2788,7 @@ test('恢复交换：备份解到 db.restore 写上标记，下次启动换上�
     const aside = readdirSync(root).filter((n) => /^db\.before-restore-\d{8}-\d{6}$/u.test(n));
     assert.equal(aside.length, 1, readdirSync(root).join(','));
     assert.equal(existsSync(join(root, 'db', '.covey-restore-complete')), false);
-    const inbox = await (await fetch(`${second.url}/openapi/sync/inbox`, { headers: { authorization: `Bearer ${SECOND_KEY}` } })).json();
+    const inbox = await (await rawFetch(`${second.url}/openapi/sync/inbox`, { headers: { authorization: `Bearer ${SECOND_KEY}` } })).json();
     assert.ok(inbox.items.some((i) => i.op_id === 'say-1'), '恢复后应有备份时的 say-1');
     await second.stop();
   } finally {
@@ -2859,12 +2801,12 @@ test('证书准备不了：不开公网，回环照常，/healthz 的 public.err
   try {
     const port = await takePort();
     const s = await startExtra(root, { COVEY_WEB_PUBLIC_NAMES: '127.0.0.1', COVEY_WEB_PUBLIC_PORT: String(port), COVEY_WEB_PUBLIC_HOST: '127.0.0.1', COVEY_WEB_TLS_CERT: join(root, 'nope-cert.pem'), COVEY_WEB_TLS_KEY: join(root, 'nope-key.pem') });
-    const h = await (await fetch(`${s.url}/healthz`)).json();
+    const h = await (await rawFetch(`${s.url}/healthz`)).json();
     assert.equal(h.ok, true);
     assert.equal(h.public.listening, false);
     assert.equal(h.public.tls, 'provided');
     assert.match(h.public.error, /读不了证书/u);
-    assert.equal((await fetch(`${s.url}/api/me`)).status, 401);
+    assert.equal((await rawFetch(`${s.url}/api/me`)).status, 401);
     assert.equal(await new Promise((ok) => {
       const probe = net.createServer();
       probe.once('error', () => ok(false));
@@ -2880,7 +2822,7 @@ test('证书准备不了：不开公网，回环照常，/healthz 的 public.err
 /** 用给定的 ca 连一次公网监听，返回对方证书的 SHA-256 指纹（大写、冒号分隔，和 /healthz 的写法一样） */
 function peerFingerprint(port, ca) {
   return new Promise((ok, fail) => {
-    const req = https.request({ host: '127.0.0.1', port, path: '/api/me', ca, agent: false }, (res) => {
+    const req = https.request({ host: '127.0.0.1', port, path: '/api/me', ca, agent: false, headers: { connection: 'close' } }, (res) => {
       const fp = res.socket.getPeerCertificate().fingerprint256;
       res.resume();
       res.on('end', () => ok(fp));
@@ -2911,7 +2853,7 @@ test('证书换了（自己的证书续期）：不重启，下次检查就地�
       writeFileSync(own.cert, readFileSync(made[1].cert));
       let h = null;
       for (let i = 0; i < 40; i += 1) {
-        h = await (await fetch(`${s.url}/healthz`)).json();
+        h = await (await rawFetch(`${s.url}/healthz`)).json();
         if (h.public.fingerprint === made[1].fingerprint) break;
         await new Promise((r) => setTimeout(r, 250));
       }
@@ -2928,232 +2870,7 @@ test('证书换了（自己的证书续期）：不重启，下次检查就地�
   }
 });
 
-test('500（T1161 D3）：生产环境（妙搭、自托管）不把调用栈和原因回给浏览器，只有 NODE_ENV=development 才带', () => {
-  const { GlobalExceptionFilter } = createRequire(import.meta.url)(join(WEB, 'dist-selfhost/server/common/filters/exception.filter.js'));
-  const answer = (env) => {
-    const saved = process.env.NODE_ENV;
-    process.env.NODE_ENV = env;
-    try {
-      const res = { headersSent: false, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
-      new GlobalExceptionFilter().catch(new Error('boom at /absolute/secret/path.ts', { cause: 'db down' }), { switchToHttp: () => ({ getResponse: () => res }) });
-      return res;
-    } finally {
-      if (saved === undefined) delete process.env.NODE_ENV;
-      else process.env.NODE_ENV = saved;
-    }
-  };
-  for (const env of ['production', 'test', '']) {
-    const r = answer(env);
-    assert.equal(r.code, 500, env);
-    assert.equal(r.body.error.message, '服务器内部错误');
-    assert.equal('stack' in r.body.error, false, `${env}：不带调用栈`);
-    assert.equal('cause' in r.body.error, false, `${env}：不带原因`);
-    assert.doesNotMatch(JSON.stringify(r.body), /absolute|boom|db down/u);
-  }
-  const dev = answer('development');
-  assert.match(dev.body.error.stack, /boom/u, '开发环境照旧带调用栈');
-  assert.equal(dev.body.error.cause, 'db down');
-});
-
-test('老库缺 ver 列与 sync_tombstones 表时：WorkbenchSyncService 写入、裁剪与删除平滑降级不报 500', async () => {
-  const req = createRequire(import.meta.url);
-  const { PGlite } = await import('@electric-sql/pglite');
-  const { PgDialect } = await import('drizzle-orm/pg-core');
-  const { WorkbenchSyncService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
-  const TS = 'timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP';
-  const pg = new PGlite();
-  await pg.waitReady;
-  try {
-    await pg.exec([
-      `CREATE TABLE projects (key varchar(128) PRIMARY KEY, title text NOT NULL DEFAULT '', status varchar(16) NOT NULL DEFAULT '在做', rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at double precision NOT NULL DEFAULT 0, _created_at ${TS}, _updated_at ${TS})`,
-      `CREATE TABLE topics (key varchar(128) PRIMARY KEY, project_key varchar(128), number integer, title text NOT NULL DEFAULT '', state varchar(16) NOT NULL DEFAULT '空闲', unseen boolean NOT NULL DEFAULT false, rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at double precision NOT NULL DEFAULT 0, _created_at ${TS}, _updated_at ${TS})`,
-      `CREATE TABLE turns (key varchar(160) PRIMARY KEY, topic_key varchar(128) NOT NULL, seq integer NOT NULL DEFAULT 0, role varchar(16) NOT NULL DEFAULT 'agent', status varchar(16) NOT NULL DEFAULT 'done', body text NOT NULL DEFAULT '', rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
-      `CREATE TABLE questions (key varchar(160) PRIMARY KEY, topic_key varchar(128) NOT NULL, turn_key varchar(160), state varchar(16) NOT NULL DEFAULT 'open', rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
-      `CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
-      `CREATE TABLE collabs (key varchar(128) PRIMARY KEY, integrator varchar(128) NOT NULL DEFAULT '', state varchar(24) NOT NULL DEFAULT 'open', rev text NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at double precision NOT NULL DEFAULT 0, _created_at ${TS}, _updated_at ${TS})`,
-    ].join(';\n') + ';');
-    const dialect = new PgDialect();
-    const db = {
-      execute(query) {
-        const { sql, params } = dialect.sqlToQuery(query);
-        return pg.query(sql, params);
-      },
-    };
-    const svc = new WorkbenchSyncService(db);
-    const nowS = Math.floor(Date.now() / 1000);
-    const first = await svc.upsert({
-      items: [
-        { type: 'project', key: 'p-leg', rev: 'pr1', ver: 1001, data: { title: '老库专项', status: '在做', updated_at: nowS } },
-        { type: 'topic', key: 't-leg', rev: 'tr1', ver: 1001, data: { project_key: 'p-leg', number: 1, title: '老库话题', state: '在做', updated_at: nowS } },
-        { type: 'turn', key: 't-leg:1', rev: 'u1', ver: 1001, data: { topic_key: 't-leg', seq: 1, role: 'agent', status: 'done', body: '第一轮' } },
-        { type: 'turn', key: 't-leg:2', rev: 'u2', ver: 1001, data: { topic_key: 't-leg', seq: 2, role: 'agent', status: 'done', body: '待裁剪' } },
-        { type: 'question', key: 'q-leg', rev: 'qr1', ver: 1001, data: { topic_key: 't-leg', turn_key: 't-leg:1', state: 'open', questions: [] } },
-        { type: 'collab', key: 'c-leg', rev: 'cr1', ver: 1001, data: { integrator: 't-leg', state: 'open', updated_at: nowS } },
-      ],
-    });
-    assert.equal(first.upserted, 6);
-    // 降级后仍保持整批写开启，同 rev 跳过
-    const dup = await svc.upsert({
-      items: [{ type: 'topic', key: 't-leg', rev: 'tr1', ver: 1002, data: { project_key: 'p-leg', number: 1, title: '老库话题', state: '在做', updated_at: nowS } }],
-    });
-    assert.equal(dup.upserted, 0);
-    // trimTurns 与改 rev 更新均平滑降级
-    const trim = await svc.upsert({
-      items: [{ type: 'topic', key: 't-leg', rev: 'tr2', ver: 1003, data: { project_key: 'p-leg', number: 1, title: '老库话题2', state: '空闲', last_seq: 1, updated_at: nowS + 1 } }],
-    });
-    assert.equal(trim.upserted, 1);
-    assert.equal((await pg.query("SELECT count(*)::int AS n FROM turns WHERE topic_key = 't-leg'")).rows[0].n, 1);
-    // 逐条写路径（模拟无 batch）同样平滑降级
-    const singleSvc = new WorkbenchSyncService(db);
-    singleSvc.noBatch = true;
-    const single = await singleSvc.upsert({
-      items: [{ type: 'topic', key: 't-leg', rev: 'tr3', ver: 1004, data: { project_key: 'p-leg', number: 1, title: '逐条更新', state: '空闲', updated_at: nowS + 2 } }],
-    });
-    assert.equal(single.upserted, 1);
-    // 删除话题联删 turns/questions，再删 project/collab 均不报 42703
-    const del = await svc.upsert({
-      deleted: [
-        { type: 'topic', key: 't-leg', ver: 1005 },
-        { type: 'project', key: 'p-leg', ver: 1005 },
-        { type: 'collab', key: 'c-leg', ver: 1005 },
-      ],
-    });
-    assert.equal(del.deleted, 3);
-    assert.equal((await pg.query("SELECT count(*)::int AS n FROM turns WHERE topic_key = 't-leg'")).rows[0].n, 0);
-    assert.equal((await pg.query("SELECT count(*)::int AS n FROM questions WHERE topic_key = 't-leg'")).rows[0].n, 0);
-  } finally {
-    await pg.close();
-  }
-});
-
-test('话题索引（v103）表还没建（妙搭库没迁）：catalog 条目和删除跳过、应答带 catalog_missing，同批别的照写；建好表后照常写', async () => {
-  const req = createRequire(import.meta.url);
-  const { PGlite } = await import('@electric-sql/pglite');
-  const { PgDialect } = await import('drizzle-orm/pg-core');
-  const { WorkbenchSyncService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
-  const { SCHEMA } = req(join(WEB, 'dist-selfhost/server/selfhost/schema.js'));
-  const pg = new PGlite();
-  await pg.waitReady;
-  try {
-    await pg.exec(`${SCHEMA.filter((s) => !s.includes('topic_catalog')).join(';\n')};`);
-    const dialect = new PgDialect();
-    let statements = 0;
-    const db = {
-      execute(query) {
-        statements += 1;
-        const { sql, params } = dialect.sqlToQuery(query);
-        return pg.query(sql, params);
-      },
-    };
-    const svc = new WorkbenchSyncService(db);
-    const cat = { type: 'catalog', key: 'cat-x', rev: 'c1', ver: 10, data: { number: 7, title: '对账', project_key: '', essence: '', at: 5, chat: '' } };
-    const topic = { type: 'topic', key: 't-cat', rev: 't1', ver: 10, data: { number: 8, title: '话题', state: '空闲', updated_at: 5 } };
-    const got = await svc.upsert({ items: [cat, topic] });
-    assert.deepEqual([got.upserted, got.catalog_missing], [1, true], '话题照写，索引行跳过');
-    assert.equal((await pg.query("SELECT count(*)::int AS n FROM topics WHERE key = 't-cat'")).rows[0].n, 1);
-    const before = statements;
-    const again = await svc.upsert({ items: [cat], deleted: [{ type: 'catalog', key: 'cat-y', ver: 11 }] });
-    assert.deepEqual([again.upserted, again.deleted, again.catalog_missing], [0, 0, true]);
-    assert.ok(statements - before <= 1, '10 分钟内不再去碰没建的表（只记一次最后同步）');
-    const plain = await svc.upsert({ items: [{ ...topic, rev: 't2', ver: 11 }] });
-    assert.equal('catalog_missing' in plain, false, '不带索引条目的批不说');
-    const created = SCHEMA.filter((s) => s.includes('topic_catalog'));
-    assert.equal(created.length, 4, '一张表三条索引');
-    await pg.exec(`${created.join(';\n')};`);
-    const fresh = new WorkbenchSyncService(db);  // 重启（或过了 10 分钟）以后
-    const wrote = await fresh.upsert({ items: [cat] });
-    assert.deepEqual([wrote.upserted, 'catalog_missing' in wrote], [1, false]);
-    assert.deepEqual((await pg.query("SELECT number, title, at FROM topic_catalog WHERE key = 'cat-x'")).rows, [{ number: 7, title: '对账', at: 5 }]);
-  } finally {
-    await pg.close();
-  }
-});
-
-test('分享列表轻量化与清理：GET /api/shares 只查摘要列、清理过期占额、POST /api/shares 释放大请求体', async () => {
-  const req = createRequire(import.meta.url);
-  const { PGlite } = await import('@electric-sql/pglite');
-  const { PgDialect } = await import('drizzle-orm/pg-core');
-  const { WorkbenchSharesService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.shares.service.js'));
-  const { WorkbenchSharesApiController } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.shares.controller.js'));
-  const pg = new PGlite();
-  await pg.waitReady;
-  try {
-    await pg.exec(
-      "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
-    );
-    const dialect = new PgDialect();
-    const sqlLog = [];
-    const db = {
-      execute(query) {
-        const { sql, params } = dialect.sqlToQuery(query);
-        sqlLog.push(sql);
-        return pg.query(sql, params);
-      },
-    };
-    const svc = new WorkbenchSharesService(db);
-    const nowSec = Math.floor(Date.now() / 1000);
-    // 先插入 1 条有效分享（含大正文）与 55 条更新更晚的已过期僵尸分享
-    const valid = await svc.create({
-      title: '有效分享',
-      subtitle: 'T42',
-      expires_days: 7,
-      turns: [{ role: 'agent', who: 'Covey', body: '长'.repeat(20000) }],
-    });
-    for (let i = 0; i < 55; i += 1) {
-      const tok = i.toString(16).padStart(32, '0');
-      const expired = {
-        token: tok,
-        title: `过期分享 ${i}`,
-        turns: [{ role: 'agent', who: 'Covey', body: '旧'.repeat(2000) }],
-        theme: 'light',
-        createdAt: nowSec - 7200,
-        expiresAt: nowSec - 60,
-      };
-      await pg.query(
-        'INSERT INTO sync_state(name, value, _updated_at) VALUES ($1, $2::jsonb, now() + interval \'1 second\')',
-        [`share:${tok}`, JSON.stringify(expired)],
-      );
-    }
-
-    sqlLog.length = 0;
-    const list = await svc.list();
-    // 1. 有效分享不被 55 条过期僵尸挤出 50 条上限
-    assert.deepEqual(list.map((x) => x.token), [valid.token]);
-    assert.equal(list[0].title, '有效分享');
-    assert.equal(list[0].subtitle, 'T42');
-    assert.equal(list[0].turns_count, 1);
-
-    // 2. 列表 SELECT 只投影摘要列，不拉整列 value JSONB 进内存
-    const selectSql = sqlLog.find((s) => /^\s*select\b/iu.test(s)) || '';
-    assert.ok(selectSql, '应执行列表查询 SQL');
-    assert.doesNotMatch(selectSql, /\bselect\s+name\s*,\s*value(?!\s*->>?)/iu, `列表查询不得拉取完整 value 列：${selectSql}`);
-    assert.match(selectSql, /value->>'title'/iu, `列表查询应只投影标题等摘要列：${selectSql}`);
-
-    // 3. 过期僵尸分享已被实际清理释放存储占额
-    const leftCount = (await pg.query("SELECT count(*)::int AS n FROM sync_state WHERE name LIKE 'share:%'")).rows[0].n;
-    assert.equal(leftCount, 1);
-
-    // 4. POST /api/shares 控制器在拿到 body 后立即调用 forgetBody(req) 清空大请求体
-    const prevOwner = process.env.COVEY_OWNER_USER_ID;
-    process.env.COVEY_OWNER_USER_ID = 'owner-test-id';
-    try {
-      const ctrl = new WorkbenchSharesApiController(svc);
-      const bigBody = { title: '控制器测试', expires_days: 7, turns: [{ role: 'owner', who: '我', body: '内容' }] };
-      const fakeReq = { userContext: { userId: 'owner-test-id' }, body: bigBody };
-      const created = await ctrl.create(fakeReq, bigBody);
-      assert.match(created.token, /^[0-9a-f]{32}$/u);
-      assert.equal(fakeReq.body, undefined, 'POST /api/shares 必须释放 req.body');
-    } finally {
-      if (prevOwner === undefined) delete process.env.COVEY_OWNER_USER_ID;
-      else process.env.COVEY_OWNER_USER_ID = prevOwner;
-    }
-  } finally {
-    await pg.close();
-  }
-});
-
-
-test('插件中心（v80）：GET /api/plugins/index 与 :id 支持 ETag/304；plugin_op 校验、回执 data 与敏感载荷消费即擦/60 秒强擦', async () => {
+test('插件中心（v80）：GET /api/plugins/index 与 :id 支持 ETag/304；plugin_op 校验与回执 data', async () => {
   const lr = await startLogin();
   assert.equal(lr.status, 200);
   const { id: lid } = await lr.json();
@@ -3280,98 +2997,6 @@ test('插件中心（v80）：GET /api/plugins/index 与 :id 支持 ETag/304；p
   const secStatus = await (await api(`/api/outbox/${secOpId}`, { cookie })).json();
   assert.equal(secStatus.state, 'done');
   assert.deepEqual(secStatus.data, { set: true, hint: '9f3a' });
-
-  const req = createRequire(import.meta.url);
-  const { PGlite } = await import('@electric-sql/pglite');
-  const { PgDialect } = await import('drizzle-orm/pg-core');
-  const { WorkbenchSyncService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
-  const { OutboxStore } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.outbox.js'));
-  const pg = new PGlite();
-  await pg.waitReady;
-  try {
-    await pg.exec(
-      "CREATE TABLE outbox (seq bigserial PRIMARY KEY, op_id varchar(64) UNIQUE NOT NULL, kind varchar(16) NOT NULL, topic_key varchar(128), project_key varchar(128), payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '', _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, acked_at timestamptz(3));"
-      + "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
-    );
-    const dialect = new PgDialect();
-    const db = {
-      execute(query) {
-        const { sql, params } = dialect.sqlToQuery(query);
-        return pg.query(sql, params);
-      },
-    };
-    const syncSvc = new WorkbenchSyncService(db);
-    const outboxSvc = new OutboxStore(db);
-
-    await pg.query(
-      "INSERT INTO outbox(op_id, kind, payload) VALUES ($1, 'plugin_op', $2::jsonb), ($3, 'plugin_op', $4::jsonb), ($5, 'plugin_op', $6::jsonb)",
-      [
-        'op-sec', JSON.stringify({ action: 'secret_set', plugin_id: 'wechat-ilink', name: 'bot_token', value: 'plain-secret-xyz' }),
-        'op-pin', JSON.stringify({ action: 'auth_submit', plugin_id: 'wechat-ilink', session_id: 's1', track_id: 'default', pin: '654321' }),
-        'op-qr', JSON.stringify({ action: 'auth_poll', plugin_id: 'wechat-ilink', session_id: 's1' }),
-      ],
-    );
-    await syncSvc.ack({
-      results: [
-        { op_id: 'op-sec', state: 'done', message: 'ok', data: { set: true, hint: 'xyz0' } },
-        { op_id: 'op-pin', state: 'done', message: 'ok', data: { status: 'confirmed' } },
-        { op_id: 'op-qr', state: 'done', message: 'ok', data: { session_id: 's1', kind: 'qr', status: 'pending', qr: { size: 3, rows: ['101', '010', '101'] } } },
-      ],
-    });
-    const rows = (await pg.query('SELECT op_id, payload FROM outbox ORDER BY seq')).rows;
-    const byId = Object.fromEntries(rows.map((r) => [r.op_id, r.payload]));
-    assert.equal(byId['op-sec'].value, undefined, 'secret_set 消费后必须立即擦除明文 value');
-    assert.equal(byId['op-sec'].scrubbed, true);
-    assert.equal(byId['op-pin'].pin, undefined, 'auth_submit 消费后必须立即擦除明文 pin');
-    assert.equal(byId['op-pin'].scrubbed, true);
-
-    const freshQr = await outboxSvc.outboxStatus('op-qr');
-    assert.equal(freshQr?.data?.kind, 'qr');
-    await pg.query("UPDATE outbox SET acked_at = now() - interval '65 seconds' WHERE op_id = 'op-qr'");
-    const expiredQr = await outboxSvc.outboxStatus('op-qr');
-    assert.equal(expiredQr?.data, undefined, '超过 60 秒的 auth_poll _data 必须不再回传');
-
-    // v81：工作台与 IM 只读 plugin_op 2 秒同参在途/已完成去重缓存
-    const r1 = await outboxSvc.addOutbox({
-      op_id: 'im-dedupe-1',
-      kind: 'plugin_op',
-      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'all' },
-    });
-    const r2 = await outboxSvc.addOutbox({
-      op_id: 'im-dedupe-2',
-      kind: 'plugin_op',
-      payload: { filter: 'all', limit: 20, plugin_id: 'demo-im', action: 'im_chats' },
-    });
-    assert.equal(r2.op_id, r1.op_id, '2 秒内同参在途读应直接复用 op_id');
-    assert.equal(r2.seq, r1.seq);
-
-    const rDiff = await outboxSvc.addOutbox({
-      op_id: 'im-dedupe-diff',
-      kind: 'plugin_op',
-      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'group' },
-    });
-    assert.notEqual(rDiff.op_id, r1.op_id, '不同参数不得误合并');
-
-    await syncSvc.ack({
-      results: [{ op_id: 'im-dedupe-1', state: 'done', message: 'ok', data: { chats: [], has_more: false, rev: 'r1' } }],
-    });
-    const r3 = await outboxSvc.addOutbox({
-      op_id: 'im-dedupe-3',
-      kind: 'plugin_op',
-      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'all' },
-    });
-    assert.equal(r3.op_id, r1.op_id, '2 秒内已完成且带 _data 的同参读应直接复用');
-
-    await pg.query("UPDATE outbox SET acked_at = now() - interval '3 seconds' WHERE op_id = 'im-dedupe-1'");
-    const r4 = await outboxSvc.addOutbox({
-      op_id: 'im-dedupe-4',
-      kind: 'plugin_op',
-      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'all' },
-    });
-    assert.equal(r4.op_id, 'im-dedupe-4', '超过 2 秒后应新建读请求');
-  } finally {
-    await pg.close();
-  }
 });
 
 test('/api/* 自动 gzip 压缩（端到端真服务）：大 JSON 压缩、弱 ETag 304、小包与图片跳过', async () => {
@@ -3393,7 +3018,8 @@ test('/api/* 自动 gzip 压缩（端到端真服务）：大 JSON 压缩、弱 
           port: u.port,
           path: u.pathname + u.search,
           method: 'GET',
-          headers: { 'user-agent': CHROME_MAC, cookie, ...headers },
+          agent: false,
+          headers: { connection: 'close', 'user-agent': CHROME_MAC, cookie, ...headers },
         },
         (res) => {
           const chunks = [];
@@ -3574,78 +3200,6 @@ test('旁栏笔记（v82）：note_meta 快照透传、note_op 发件校验与�
     false,
     'note_op 不得污染常规话题 outbox 列表',
   );
-
-  // 4. 直接验证 WorkbenchSyncService.ack 将 note_op:save 与 doc_sync(append_markdown) 压成摘要，不滞留完整 Markdown 正文，并按 TTL 清理旧保存行
-  const req = createRequire(import.meta.url);
-  const { PGlite } = await import('@electric-sql/pglite');
-  const { PgDialect } = await import('drizzle-orm/pg-core');
-  const { WorkbenchSyncService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
-  const { OutboxStore } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.outbox.js'));
-  const pg = new PGlite();
-  await pg.waitReady;
-  try {
-    await pg.exec(
-      "CREATE TABLE outbox (seq bigserial PRIMARY KEY, op_id varchar(64) UNIQUE NOT NULL, kind varchar(16) NOT NULL, topic_key varchar(128), project_key varchar(128), payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '', _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, acked_at timestamptz(3));"
-      + "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
-    );
-    const dialect = new PgDialect();
-    const db = {
-      execute(query) {
-        const { sql, params } = dialect.sqlToQuery(query);
-        return pg.query(sql, params);
-      },
-    };
-    const syncSvc = new WorkbenchSyncService(db);
-    const outboxSvc = new OutboxStore(db);
-    const bodyText = '敏感或很长的笔记正文内容\n'.repeat(200);
-    const appendText = '追加片段内容\n'.repeat(50);
-    // 先插一条 48 小时前已回执且无 _data 的旧 note_op:save 行，用于验证节流清理不会删掉最大 seq
-    await pg.query(
-      "INSERT INTO outbox(op_id, kind, topic_key, payload, state, message, acked_at) VALUES ($1, 'note_op', $2, $3::jsonb, 'done', 'ok', now() - interval '48 hours')",
-      ['note-save-stale', topicKey, JSON.stringify({ action: 'save', scope: 'topic', bytes: 12, compacted: true })],
-    );
-    await pg.query(
-      "INSERT INTO outbox(op_id, kind, topic_key, payload) VALUES ($1, 'note_op', $2, $3::jsonb), ($4, 'note_op', $2, $5::jsonb), ($6, 'note_op', $2, $7::jsonb)",
-      [
-        'note-save-compact',
-        topicKey,
-        JSON.stringify({ action: 'save', scope: 'topic', markdown: bodyText, base_rev: 'abcdef0123456789', force: false }),
-        'note-sync-compact',
-        JSON.stringify({ action: 'doc_sync', scope: 'topic', sync_mode: 'append', append_markdown: appendText }),
-        'note-excerpt-compact',
-        JSON.stringify({ action: 'doc_append_excerpt', scope: 'topic', excerpt: appendText, source_seq: 3 }),
-      ],
-    );
-    await syncSvc.ack({
-      results: [
-        { op_id: 'note-save-compact', state: 'done', message: '已保存笔记', data: { action: 'save', scope: 'topic', meta: noteMeta } },
-        { op_id: 'note-sync-compact', state: 'done', message: '已追加', data: { action: 'doc_sync', scope: 'topic', meta: noteMeta } },
-        { op_id: 'note-excerpt-compact', state: 'done', message: '已追加到飞书文档', data: { action: 'doc_append_excerpt', scope: 'topic' } },
-      ],
-    });
-    // 等待异步清理微任务完成
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    const rows = (await pg.query("SELECT op_id, payload FROM outbox ORDER BY seq ASC")).rows;
-    const byId = Object.fromEntries(rows.map((r) => [r.op_id, r.payload]));
-    assert.equal(byId['note-save-stale'], undefined, '超过 24 小时且无 _data 的旧保存行应被清理');
-    assert.equal(byId['note-save-compact'].markdown, undefined, '回执后 outbox 不得保留 note_op:save 原文');
-    assert.equal(byId['note-save-compact'].compacted, true);
-    assert.equal(byId['note-save-compact'].bytes, Buffer.byteLength(bodyText, 'utf8'));
-    assert.equal(byId['note-save-compact'].base_rev, 'abcdef0123456789');
-    assert.equal(byId['note-sync-compact'].append_markdown, undefined, '回执后 outbox 不得保留 append_markdown 原文');
-    assert.equal(byId['note-sync-compact'].compacted, true);
-    assert.equal(byId['note-sync-compact'].append_bytes, Buffer.byteLength(appendText, 'utf8'));
-    assert.equal(byId['note-excerpt-compact'].excerpt, undefined, '回执后 outbox 不得保留划词摘录原文');
-    assert.equal(byId['note-excerpt-compact'].compacted, true);
-    assert.equal(byId['note-excerpt-compact'].excerpt_bytes, Buffer.byteLength(appendText, 'utf8'));
-
-    // GET /api/outbox/:opId 仍完整拿到 _data
-    const stSave = await outboxSvc.outboxStatus('note-save-compact', 0);
-    assert.equal(stSave.state, 'done');
-    assert.equal(stSave.data?.meta?.rev, noteMeta.rev);
-  } finally {
-    await pg.close();
-  }
 });
 
 test('分房接口与跨端已读水位（v83）：GET /api/room?scope= 三路隔离、PUT /api/room/read 防回退与 /api/snapshot 未读联动', async () => {
@@ -3712,7 +3266,7 @@ test('分房接口与跨端已读水位（v83）：GET /api/room?scope= 三路�
 
   // 3. PUT /api/room/read 未登录 401、缺 CSRF 403、非法 room_key 400、合法单条与批量单调防回退
   assert.equal((await api('/api/room/read', { method: 'PUT', body: { room_key: 'butler', turn_key: '', read_at: nowS } })).status, 401);
-  assert.equal((await fetch(`${base}/api/room/read`, {
+  assert.equal((await rawFetch(`${base}/api/room/read`, {
     method: 'PUT',
     headers: { cookie, 'content-type': 'application/json' },
     body: JSON.stringify({ room_key: 'butler', turn_key: '', read_at: nowS }),
@@ -3932,7 +3486,7 @@ test('数据约定 v93：语音视频带 inline=1 在页面里直接播放，单
   assert.equal((await api(inline)).status, 401, '没登录照旧 401');
 });
 
-test('数据约定 v93（im_assist）：发件校验、回执结果过滤，回执后发件行只留 mode 和条数，只读旧行 15 分钟后删掉', async () => {
+test('数据约定 v93（im_assist）：发件校验与回执结果过滤', async () => {
   const lr = await startLogin();
   assert.equal(lr.status, 200);
   const { id: lid } = await lr.json();
@@ -3973,50 +3527,6 @@ test('数据约定 v93（im_assist）：发件校验、回执结果过滤，回�
   assert.equal(st2.state, 'failed');
   assert.match(st2.message, /格式不对/u);
   assert.equal(st2.data, undefined);
-
-  // 3. 直接对库验证：回执后 payload 只剩 mode、message_count（外加给页面取的 _data），超过 15 分钟的只读旧行删掉、写操作的行留着
-  const req = createRequire(import.meta.url);
-  const { PGlite } = await import('@electric-sql/pglite');
-  const { PgDialect } = await import('drizzle-orm/pg-core');
-  const { WorkbenchSyncService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
-  const pg = new PGlite();
-  await pg.waitReady;
-  try {
-    await pg.exec(
-      "CREATE TABLE outbox (seq bigserial PRIMARY KEY, op_id varchar(64) UNIQUE NOT NULL, kind varchar(16) NOT NULL, topic_key varchar(128), project_key varchar(128), payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '', _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, acked_at timestamptz(3));"
-      + "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
-    );
-    const dialect = new PgDialect();
-    const db = {
-      execute(query) {
-        const { sql, params } = dialect.sqlToQuery(query);
-        return pg.query(sql, params);
-      },
-    };
-    const syncSvc = new WorkbenchSyncService(db);
-    const stale = "INSERT INTO outbox(op_id, kind, payload, state, message, acked_at) VALUES ($1, $2, $3::jsonb, 'done', '', now() - interval '20 minutes')";
-    await pg.query(stale, ['assist-stale', 'im_assist', JSON.stringify({ mode: 'summary', message_count: 3 })]);
-    await pg.query(stale, ['send-stale', 'plugin_op', JSON.stringify({ action: 'im_send', plugin_id: 'demo-im', chat_id: 'c_1', text: 'hi' })]);
-    await pg.query(
-      "INSERT INTO outbox(op_id, kind, payload) VALUES ($1, 'im_assist', $2::jsonb), ($3, 'im_assist', $4::jsonb)",
-      ['assist-db-1', JSON.stringify({ mode: 'summary', messages }), 'assist-db-2', JSON.stringify({ mode: 'draft', messages: messages.slice(0, 1), intent: '推迟' })],
-    );
-    await syncSvc.ack({
-      results: [
-        { op_id: 'assist-db-1', state: 'done', message: '', kind: 'im_assist', data: { ok: true, mode: 'summary', text: '要点', via: 'Codex' } },
-        { op_id: 'assist-db-2', state: 'failed', message: '辅助模型没答出来', kind: 'im_assist' },
-      ],
-    });
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    const rows = (await pg.query('SELECT op_id, payload FROM outbox ORDER BY seq ASC')).rows;
-    const byId = Object.fromEntries(rows.map((r) => [r.op_id, r.payload]));
-    assert.equal(byId['assist-stale'], undefined, '超过 15 分钟、_data 已清的 im_assist 旧行删掉');
-    assert.ok(byId['send-stale'], '写操作的发件行不删');
-    assert.deepEqual(byId['assist-db-1'], { mode: 'summary', message_count: 2, _data: { ok: true, mode: 'summary', text: '要点' } });
-    assert.deepEqual(byId['assist-db-2'], { mode: 'draft', message_count: 1 }, '没带结果的回执也不留聊天原文和意图');
-  } finally {
-    await pg.close();
-  }
 });
 
 test('免飞书模式暴露 GET /api/auth/mode 与一次性 GET /pair?token=... 兑换重定向闭环', async () => {
@@ -4024,7 +3534,7 @@ test('免飞书模式暴露 GET /api/auth/mode 与一次性 GET /pair?token=... 
   const sha256 = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
 
   // 1. /api/auth/mode 未登录可访问，按 settings.feishu_enabled 返回当前是否启用飞书机器人
-  const m0 = await fetch(`${base}/api/auth/mode`);
+  const m0 = await rawFetch(`${base}/api/auth/mode`);
   assert.equal(m0.status, 200);
   assert.deepEqual(await m0.json(), { feishu_enabled: true });
 
@@ -4042,12 +3552,12 @@ test('免飞书模式暴露 GET /api/auth/mode 与一次性 GET /pair?token=... 
     },
   });
   assert.equal(upOff.status < 300, true, await upOff.clone().text());
-  const mOff = await fetch(`${base}/api/auth/mode`);
+  const mOff = await rawFetch(`${base}/api/auth/mode`);
   assert.equal(mOff.status, 200);
   assert.deepEqual(await mOff.json(), { feishu_enabled: false });
 
   // 2. /pair 缺 token、无效 token、过期 token 均 302 跳回带 pair_error 的首页且不发会话 cookie
-  const noTok = await fetch(`${base}/pair`, { redirect: 'manual' });
+  const noTok = await rawFetch(`${base}/pair`, { redirect: 'manual' });
   assert.equal(noTok.status, 302);
   assert.equal(noTok.headers.get('location'), '/?pair_error=missing');
   assert.equal(cookieOf(noTok, 'covey_session'), null);
@@ -4064,12 +3574,12 @@ test('免飞书模式暴露 GET /api/auth/mode 与一次性 GET /pair?token=... 
     used_at: null,
   }), { mode: 0o600 });
 
-  const expRes = await fetch(`${base}/pair?token=${encodeURIComponent(expiredToken)}`, { redirect: 'manual' });
+  const expRes = await rawFetch(`${base}/pair?token=${encodeURIComponent(expiredToken)}`, { redirect: 'manual' });
   assert.equal(expRes.status, 302);
   assert.equal(expRes.headers.get('location'), '/?pair_error=expired');
   assert.equal(cookieOf(expRes, 'covey_session'), null);
 
-  const badRes = await fetch(`${base}/pair?token=definitely-wrong-token`, { redirect: 'manual' });
+  const badRes = await rawFetch(`${base}/pair?token=definitely-wrong-token`, { redirect: 'manual' });
   assert.equal(badRes.status, 302);
   assert.equal(badRes.headers.get('location'), '/?pair_error=invalid');
   assert.equal(cookieOf(badRes, 'covey_session'), null);
@@ -4085,7 +3595,7 @@ test('免飞书模式暴露 GET /api/auth/mode 与一次性 GET /pair?token=... 
     used_at: null,
   }), { mode: 0o600 });
 
-  const okRes = await fetch(`${base}/pair?token=${encodeURIComponent(validToken)}`, {
+  const okRes = await rawFetch(`${base}/pair?token=${encodeURIComponent(validToken)}`, {
     redirect: 'manual',
     headers: { 'user-agent': CHROME_MAC },
   });
@@ -4097,7 +3607,7 @@ test('免飞书模式暴露 GET /api/auth/mode 与一次性 GET /pair?token=... 
   const meRes = await api('/api/me', { cookie: cookiePair(pairCookie) });
   assert.equal(meRes.status, 200);
 
-  const replayRes = await fetch(`${base}/pair?token=${encodeURIComponent(validToken)}`, { redirect: 'manual' });
+  const replayRes = await rawFetch(`${base}/pair?token=${encodeURIComponent(validToken)}`, { redirect: 'manual' });
   assert.equal(replayRes.status, 302);
   assert.equal(replayRes.headers.get('location'), '/?pair_error=used');
   assert.equal(cookieOf(replayRes, 'covey_session'), null);
@@ -4116,7 +3626,7 @@ test('免飞书模式暴露 GET /api/auth/mode 与一次性 GET /pair?token=... 
       }],
     },
   });
-  const mOn = await fetch(`${base}/api/auth/mode`);
+  const mOn = await rawFetch(`${base}/api/auth/mode`);
   assert.deepEqual(await mOn.json(), { feishu_enabled: true });
 });
 
@@ -4369,7 +3879,7 @@ test('包 A 性能优化端到端：精简快照剥离专项大字段、辅助�
   writeFileSync(`${jsPath}.br`, brotliCompressSync(Buffer.from(jsText)));
   try {
     const rawGet = (path, headers) => new Promise((resolve, reject) => {
-      const req = http.get(`${base}${path}`, { headers }, (res) => {
+      const req = http.get(`${base}${path}`, { agent: false, headers: { connection: 'close', ...headers } }, (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -5447,74 +4957,6 @@ test('数据约定 v113：工作台在手态/托管态/手动未读在普通与 
   const inbox = await (await open('inbox?after=0&limit=200', { key: SECOND_KEY })).json();
   assert.deepEqual(inbox.items.find((i) => i.op_id === 'v113-tc-del')?.payload, { custody: 'delegated', note: '已确认边界' });
   assert.ok(!inbox.items.some((i) => String(i.op_id).startsWith('v113-bad')));
-
-  // Postgres HTTP/妙搭驱动将 float8 返回为数字字符串时，snapTopic 必须保留全部数值时间戳且拒绝布尔与 Infinity
-  const reqCjs = createRequire(import.meta.url);
-  const { snapTopic } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.snapshot.js'));
-  const strRow = snapTopic({
-    key: 't-pg-str',
-    title: '字符串浮点测试',
-    state: '空闲',
-    kind: 'topic',
-    started_at: String(now - 900.5),
-    updated_at: String(now - 0.5),
-    joined_at: String(now - 800.25),
-    pinned_at: String(now - 700.75),
-    desk_state: 'closed',
-    desk_closed_at: String(now - 123.5),
-    desk_closed_by: 'owner',
-    custody: 'owner_driven',
-    custody_at: String(now - 456.25),
-    unseen: false,
-    manual_unseen: false,
-    round: 1,
-  });
-  assert.equal(strRow.started_at, now - 900.5);
-  assert.equal(strRow.updated_at, now - 0.5);
-  assert.equal(strRow.joined_at, now - 800.25);
-  assert.equal(strRow.pinned_at, now - 700.75);
-  assert.equal(strRow.desk_closed_at, now - 123.5);
-  assert.equal(strRow.custody_at, now - 456.25);
-
-  const badNumRow = snapTopic({
-    key: 't-pg-bad-num',
-    title: '非法数值过滤测试',
-    state: '空闲',
-    kind: 'topic',
-    started_at: 'Infinity',
-    updated_at: true,
-    joined_at: 'Infinity',
-    pinned_at: 'NaN',
-    desk_state: 'closed',
-    desk_closed_at: true,
-    desk_closed_by: 'owner',
-    custody: 'owner_driven',
-    custody_at: true,
-    unseen: false,
-    manual_unseen: false,
-    round: 1,
-  });
-  assert.equal(badNumRow.started_at, null);
-  assert.equal(badNumRow.updated_at, 0);
-  assert.equal(badNumRow.joined_at, undefined);
-  assert.equal(badNumRow.pinned_at, undefined);
-  assert.equal(badNumRow.desk_closed_at, undefined);
-  assert.equal(badNumRow.custody_at, undefined);
-
-  const negRow = snapTopic({
-    key: 't-pg-neg',
-    title: '负数时间戳过滤测试',
-    state: '空闲',
-    kind: 'topic',
-    started_at: -10,
-    updated_at: '-5',
-    unseen: false,
-    manual_unseen: false,
-    round: -2,
-  });
-  assert.equal(negRow.started_at, null);
-  assert.equal(negRow.updated_at, 0);
-  assert.equal(negRow.round, 0);
 });
 
 test('数据约定 v115：GET /api/topics/by-number/:number 按号解析（topics/catalog/archive/缺失/非法）与问题卡 summary + source_topics 透传', async () => {
@@ -5646,4 +5088,592 @@ test('数据约定 v115：GET /api/topics/by-number/:number 按号解析（topic
     { topic_key: liveKey, number: 5115, title: '近期在板话题', custody: 'delegated', auto_linked: true },
     { topic_key: catKey, number: 1402, title: '超 30 天老话题', inferred: true },
   ]);
+});
+
+
+// ---------------------------------------------------------------- 离线单测与进程内数据库校验
+// 同步 require 编译后的 NestJS / Drizzle 服务端产物在共享盘高负载下会阻塞主线程事件循环十余秒，
+// 集中放在所有实时 HTTP 集成测试之后，避免夹在两次 HTTP 请求中间引发长连接空闲超时竞态。
+const reqCjs = createRequire(import.meta.url);
+
+test('插件面板槽（v110）：异步鉴权期提前断连不幽灵占槽，且 PanelStore 显式 @Inject 单例注入', async () => {
+  const { EventEmitter } = await import('node:events');
+  reqCjs('reflect-metadata');
+  const { WorkbenchController } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.controller.js');
+  const { WorkbenchQueryService } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.query.service.js');
+  const { WorkbenchSyncService } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.sync.service.js');
+  const { PanelStore } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.panels.js');
+  const { heldNow } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.wake.js');
+  const prevOwner = process.env.COVEY_OWNER_USER_ID;
+  process.env.COVEY_OWNER_USER_ID = 'u-owner';
+  try {
+    let pollCalls = 0;
+    const svc = {
+      panelPoll: async () => {
+        pollCalls += 1;
+        return { last_seq: 0, events: [], waited: true };
+      },
+    };
+    const ctrl = new WorkbenchController(svc, {}, {}, 'sse');
+    const makeRes = (closed) => Object.assign(new EventEmitter(), {
+      closed,
+      destroyed: closed,
+      writableEnded: false,
+      setHeader() {},
+      status() { return this; },
+      json() {},
+      flushHeaders() {},
+      write() { return false; },
+      end() { this.writableEnded = true; },
+    });
+    const reqClosed = { userContext: { userId: 'u-owner' }, headers: {}, destroyed: false };
+    const t0 = Date.now();
+    await ctrl.panelStreamEvents(reqClosed, makeRes(true), 'pnl-t', 'demo-panel', 'main', '0', '');
+    await ctrl.panelEvents(reqClosed, makeRes(true), 'pnl-t', 'demo-panel', 'main', '0', '', '15', '50');
+    assert.ok(Date.now() - t0 < 200);
+    assert.equal(pollCalls, 0);
+    assert.equal(heldNow('panel_event'), 0);
+    // 竞态：进入 panelMode 后、挂 close 监听前连接刚断开，槽位必须立即释放
+    const resMid = makeRes(false);
+    const reqMid = { userContext: { userId: 'u-owner' }, headers: {}, destroyed: false };
+    let flip = false;
+    const ctrlRace = new WorkbenchController(svc, {}, {}, 'sse');
+    ctrlRace.panelMode = () => {
+      if (!flip) {
+        flip = true;
+        resMid.closed = true;
+        resMid.destroyed = true;
+      }
+      return 'sse';
+    };
+    await ctrlRace.panelStreamEvents(reqMid, resMid, 'pnl-t', 'demo-panel', 'main', '0', '');
+    assert.equal(pollCalls, 0);
+    assert.equal(heldNow('panel_event'), 0);
+  } finally {
+    if (prevOwner === undefined) delete process.env.COVEY_OWNER_USER_ID;
+    else process.env.COVEY_OWNER_USER_ID = prevOwner;
+  }
+  // 显式 @Inject(PanelStore) 元数据核对
+  const qMeta = Reflect.getMetadata('self:paramtypes', WorkbenchQueryService) ?? [];
+  const sMeta = Reflect.getMetadata('self:paramtypes', WorkbenchSyncService) ?? [];
+  assert.ok(qMeta.some((entry) => entry.index === 1 && entry.param === PanelStore));
+  assert.ok(sMeta.some((entry) => entry.index === 1 && entry.param === PanelStore));
+});
+
+test('500（T1161 D3）：生产环境（妙搭、自托管）不把调用栈和原因回给浏览器，只有 NODE_ENV=development 才带', () => {
+  const { GlobalExceptionFilter } = reqCjs(join(WEB, 'dist-selfhost/server/common/filters/exception.filter.js'));
+  const answer = (env) => {
+    const saved = process.env.NODE_ENV;
+    process.env.NODE_ENV = env;
+    try {
+      const res = { headersSent: false, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+      new GlobalExceptionFilter().catch(new Error('boom at /absolute/secret/path.ts', { cause: 'db down' }), { switchToHttp: () => ({ getResponse: () => res }) });
+      return res;
+    } finally {
+      if (saved === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = saved;
+    }
+  };
+  for (const env of ['production', 'test', '']) {
+    const r = answer(env);
+    assert.equal(r.code, 500, env);
+    assert.equal(r.body.error.message, '服务器内部错误');
+    assert.equal('stack' in r.body.error, false, `${env}：不带调用栈`);
+    assert.equal('cause' in r.body.error, false, `${env}：不带原因`);
+    assert.doesNotMatch(JSON.stringify(r.body), /absolute|boom|db down/u);
+  }
+  const dev = answer('development');
+  assert.match(dev.body.error.stack, /boom/u, '开发环境照旧带调用栈');
+  assert.equal(dev.body.error.cause, 'db down');
+});
+
+test('老库缺 ver 列与 sync_tombstones 表时：WorkbenchSyncService 写入、裁剪与删除平滑降级不报 500', async () => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSyncService } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
+  const TS = 'timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP';
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec([
+      `CREATE TABLE projects (key varchar(128) PRIMARY KEY, title text NOT NULL DEFAULT '', status varchar(16) NOT NULL DEFAULT '在做', rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at double precision NOT NULL DEFAULT 0, _created_at ${TS}, _updated_at ${TS})`,
+      `CREATE TABLE topics (key varchar(128) PRIMARY KEY, project_key varchar(128), number integer, title text NOT NULL DEFAULT '', state varchar(16) NOT NULL DEFAULT '空闲', unseen boolean NOT NULL DEFAULT false, rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at double precision NOT NULL DEFAULT 0, _created_at ${TS}, _updated_at ${TS})`,
+      `CREATE TABLE turns (key varchar(160) PRIMARY KEY, topic_key varchar(128) NOT NULL, seq integer NOT NULL DEFAULT 0, role varchar(16) NOT NULL DEFAULT 'agent', status varchar(16) NOT NULL DEFAULT 'done', body text NOT NULL DEFAULT '', rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
+      `CREATE TABLE questions (key varchar(160) PRIMARY KEY, topic_key varchar(128) NOT NULL, turn_key varchar(160), state varchar(16) NOT NULL DEFAULT 'open', rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
+      `CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
+      `CREATE TABLE collabs (key varchar(128) PRIMARY KEY, integrator varchar(128) NOT NULL DEFAULT '', state varchar(24) NOT NULL DEFAULT 'open', rev text NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at double precision NOT NULL DEFAULT 0, _created_at ${TS}, _updated_at ${TS})`,
+    ].join(';\n') + ';');
+    const dialect = new PgDialect();
+    const db = {
+      execute(query) {
+        const { sql, params } = dialect.sqlToQuery(query);
+        return pg.query(sql, params);
+      },
+    };
+    const svc = new WorkbenchSyncService(db);
+    const nowS = Math.floor(Date.now() / 1000);
+    const first = await svc.upsert({
+      items: [
+        { type: 'project', key: 'p-leg', rev: 'pr1', ver: 1001, data: { title: '老库专项', status: '在做', updated_at: nowS } },
+        { type: 'topic', key: 't-leg', rev: 'tr1', ver: 1001, data: { project_key: 'p-leg', number: 1, title: '老库话题', state: '在做', updated_at: nowS } },
+        { type: 'turn', key: 't-leg:1', rev: 'u1', ver: 1001, data: { topic_key: 't-leg', seq: 1, role: 'agent', status: 'done', body: '第一轮' } },
+        { type: 'turn', key: 't-leg:2', rev: 'u2', ver: 1001, data: { topic_key: 't-leg', seq: 2, role: 'agent', status: 'done', body: '待裁剪' } },
+        { type: 'question', key: 'q-leg', rev: 'qr1', ver: 1001, data: { topic_key: 't-leg', turn_key: 't-leg:1', state: 'open', questions: [] } },
+        { type: 'collab', key: 'c-leg', rev: 'cr1', ver: 1001, data: { integrator: 't-leg', state: 'open', updated_at: nowS } },
+      ],
+    });
+    assert.equal(first.upserted, 6);
+    // 降级后仍保持整批写开启，同 rev 跳过
+    const dup = await svc.upsert({
+      items: [{ type: 'topic', key: 't-leg', rev: 'tr1', ver: 1002, data: { project_key: 'p-leg', number: 1, title: '老库话题', state: '在做', updated_at: nowS } }],
+    });
+    assert.equal(dup.upserted, 0);
+    // trimTurns 与改 rev 更新均平滑降级
+    const trim = await svc.upsert({
+      items: [{ type: 'topic', key: 't-leg', rev: 'tr2', ver: 1003, data: { project_key: 'p-leg', number: 1, title: '老库话题2', state: '空闲', last_seq: 1, updated_at: nowS + 1 } }],
+    });
+    assert.equal(trim.upserted, 1);
+    assert.equal((await pg.query("SELECT count(*)::int AS n FROM turns WHERE topic_key = 't-leg'")).rows[0].n, 1);
+    // 逐条写路径（模拟无 batch）同样平滑降级
+    const singleSvc = new WorkbenchSyncService(db);
+    singleSvc.noBatch = true;
+    const single = await singleSvc.upsert({
+      items: [{ type: 'topic', key: 't-leg', rev: 'tr3', ver: 1004, data: { project_key: 'p-leg', number: 1, title: '逐条更新', state: '空闲', updated_at: nowS + 2 } }],
+    });
+    assert.equal(single.upserted, 1);
+    // 删除话题联删 turns/questions，再删 project/collab 均不报 42703
+    const del = await svc.upsert({
+      deleted: [
+        { type: 'topic', key: 't-leg', ver: 1005 },
+        { type: 'project', key: 'p-leg', ver: 1005 },
+        { type: 'collab', key: 'c-leg', ver: 1005 },
+      ],
+    });
+    assert.equal(del.deleted, 3);
+    assert.equal((await pg.query("SELECT count(*)::int AS n FROM turns WHERE topic_key = 't-leg'")).rows[0].n, 0);
+    assert.equal((await pg.query("SELECT count(*)::int AS n FROM questions WHERE topic_key = 't-leg'")).rows[0].n, 0);
+  } finally {
+    await pg.close();
+  }
+});
+
+test('话题索引（v103）表还没建（妙搭库没迁）：catalog 条目和删除跳过、应答带 catalog_missing，同批别的照写；建好表后照常写', async () => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSyncService } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
+  const { SCHEMA } = reqCjs(join(WEB, 'dist-selfhost/server/selfhost/schema.js'));
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec(`${SCHEMA.filter((s) => !s.includes('topic_catalog')).join(';\n')};`);
+    const dialect = new PgDialect();
+    let statements = 0;
+    const db = {
+      execute(query) {
+        statements += 1;
+        const { sql, params } = dialect.sqlToQuery(query);
+        return pg.query(sql, params);
+      },
+    };
+    const svc = new WorkbenchSyncService(db);
+    const cat = { type: 'catalog', key: 'cat-x', rev: 'c1', ver: 10, data: { number: 7, title: '对账', project_key: '', essence: '', at: 5, chat: '' } };
+    const topic = { type: 'topic', key: 't-cat', rev: 't1', ver: 10, data: { number: 8, title: '话题', state: '空闲', updated_at: 5 } };
+    const got = await svc.upsert({ items: [cat, topic] });
+    assert.deepEqual([got.upserted, got.catalog_missing], [1, true], '话题照写，索引行跳过');
+    assert.equal((await pg.query("SELECT count(*)::int AS n FROM topics WHERE key = 't-cat'")).rows[0].n, 1);
+    const before = statements;
+    const again = await svc.upsert({ items: [cat], deleted: [{ type: 'catalog', key: 'cat-y', ver: 11 }] });
+    assert.deepEqual([again.upserted, again.deleted, again.catalog_missing], [0, 0, true]);
+    assert.ok(statements - before <= 1, '10 分钟内不再去碰没建的表（只记一次最后同步）');
+    const plain = await svc.upsert({ items: [{ ...topic, rev: 't2', ver: 11 }] });
+    assert.equal('catalog_missing' in plain, false, '不带索引条目的批不说');
+    const created = SCHEMA.filter((s) => s.includes('topic_catalog'));
+    assert.equal(created.length, 4, '一张表三条索引');
+    await pg.exec(`${created.join(';\n')};`);
+    const fresh = new WorkbenchSyncService(db);  // 重启（或过了 10 分钟）以后
+    const wrote = await fresh.upsert({ items: [cat] });
+    assert.deepEqual([wrote.upserted, 'catalog_missing' in wrote], [1, false]);
+    assert.deepEqual((await pg.query("SELECT number, title, at FROM topic_catalog WHERE key = 'cat-x'")).rows, [{ number: 7, title: '对账', at: 5 }]);
+  } finally {
+    await pg.close();
+  }
+});
+
+test('分享列表轻量化与清理：GET /api/shares 只查摘要列、清理过期占额、POST /api/shares 释放大请求体', async () => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSharesService } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.shares.service.js'));
+  const { WorkbenchSharesApiController } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.shares.controller.js'));
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec(
+      "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
+    );
+    const dialect = new PgDialect();
+    const sqlLog = [];
+    const db = {
+      execute(query) {
+        const { sql, params } = dialect.sqlToQuery(query);
+        sqlLog.push(sql);
+        return pg.query(sql, params);
+      },
+    };
+    const svc = new WorkbenchSharesService(db);
+    const nowSec = Math.floor(Date.now() / 1000);
+    // 先插入 1 条有效分享（含大正文）与 55 条更新更晚的已过期僵尸分享
+    const valid = await svc.create({
+      title: '有效分享',
+      subtitle: 'T42',
+      expires_days: 7,
+      turns: [{ role: 'agent', who: 'Covey', body: '长'.repeat(20000) }],
+    });
+    for (let i = 0; i < 55; i += 1) {
+      const tok = i.toString(16).padStart(32, '0');
+      const expired = {
+        token: tok,
+        title: `过期分享 ${i}`,
+        turns: [{ role: 'agent', who: 'Covey', body: '旧'.repeat(2000) }],
+        theme: 'light',
+        createdAt: nowSec - 7200,
+        expiresAt: nowSec - 60,
+      };
+      await pg.query(
+        'INSERT INTO sync_state(name, value, _updated_at) VALUES ($1, $2::jsonb, now() + interval \'1 second\')',
+        [`share:${tok}`, JSON.stringify(expired)],
+      );
+    }
+
+    sqlLog.length = 0;
+    const list = await svc.list();
+    // 1. 有效分享不被 55 条过期僵尸挤出 50 条上限
+    assert.deepEqual(list.map((x) => x.token), [valid.token]);
+    assert.equal(list[0].title, '有效分享');
+    assert.equal(list[0].subtitle, 'T42');
+    assert.equal(list[0].turns_count, 1);
+
+    // 2. 列表 SELECT 只投影摘要列，不拉整列 value JSONB 进内存
+    const selectSql = sqlLog.find((s) => /^\s*select\b/iu.test(s)) || '';
+    assert.ok(selectSql, '应执行列表查询 SQL');
+    assert.doesNotMatch(selectSql, /\bselect\s+name\s*,\s*value(?!\s*->>?)/iu, `列表查询不得拉取完整 value 列：${selectSql}`);
+    assert.match(selectSql, /value->>'title'/iu, `列表查询应只投影标题等摘要列：${selectSql}`);
+
+    // 3. 过期僵尸分享已被实际清理释放存储占额
+    const leftCount = (await pg.query("SELECT count(*)::int AS n FROM sync_state WHERE name LIKE 'share:%'")).rows[0].n;
+    assert.equal(leftCount, 1);
+
+    // 4. POST /api/shares 控制器在拿到 body 后立即调用 forgetBody(req) 清空大请求体
+    const prevOwner = process.env.COVEY_OWNER_USER_ID;
+    process.env.COVEY_OWNER_USER_ID = 'owner-test-id';
+    try {
+      const ctrl = new WorkbenchSharesApiController(svc);
+      const bigBody = { title: '控制器测试', expires_days: 7, turns: [{ role: 'owner', who: '我', body: '内容' }] };
+      const fakeReq = { userContext: { userId: 'owner-test-id' }, body: bigBody };
+      const created = await ctrl.create(fakeReq, bigBody);
+      assert.match(created.token, /^[0-9a-f]{32}$/u);
+      assert.equal(fakeReq.body, undefined, 'POST /api/shares 必须释放 req.body');
+    } finally {
+      if (prevOwner === undefined) delete process.env.COVEY_OWNER_USER_ID;
+      else process.env.COVEY_OWNER_USER_ID = prevOwner;
+    }
+  } finally {
+    await pg.close();
+  }
+});
+
+test('插件中心（v80，离线库校验）：敏感载荷消费即擦、60 秒强擦与 2 秒同参读去重', async () => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSyncService } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
+  const { OutboxStore } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.outbox.js'));
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec(
+      "CREATE TABLE outbox (seq bigserial PRIMARY KEY, op_id varchar(64) UNIQUE NOT NULL, kind varchar(16) NOT NULL, topic_key varchar(128), project_key varchar(128), payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '', _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, acked_at timestamptz(3));"
+      + "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
+    );
+    const dialect = new PgDialect();
+    const db = {
+      execute(query) {
+        const { sql, params } = dialect.sqlToQuery(query);
+        return pg.query(sql, params);
+      },
+    };
+    const syncSvc = new WorkbenchSyncService(db);
+    const outboxSvc = new OutboxStore(db);
+
+    await pg.query(
+      "INSERT INTO outbox(op_id, kind, payload) VALUES ($1, 'plugin_op', $2::jsonb), ($3, 'plugin_op', $4::jsonb), ($5, 'plugin_op', $6::jsonb)",
+      [
+        'op-sec', JSON.stringify({ action: 'secret_set', plugin_id: 'wechat-ilink', name: 'bot_token', value: 'plain-secret-xyz' }),
+        'op-pin', JSON.stringify({ action: 'auth_submit', plugin_id: 'wechat-ilink', session_id: 's1', track_id: 'default', pin: '654321' }),
+        'op-qr', JSON.stringify({ action: 'auth_poll', plugin_id: 'wechat-ilink', session_id: 's1' }),
+      ],
+    );
+    await syncSvc.ack({
+      results: [
+        { op_id: 'op-sec', state: 'done', message: 'ok', data: { set: true, hint: 'xyz0' } },
+        { op_id: 'op-pin', state: 'done', message: 'ok', data: { status: 'confirmed' } },
+        { op_id: 'op-qr', state: 'done', message: 'ok', data: { session_id: 's1', kind: 'qr', status: 'pending', qr: { size: 3, rows: ['101', '010', '101'] } } },
+      ],
+    });
+    const rows = (await pg.query('SELECT op_id, payload FROM outbox ORDER BY seq')).rows;
+    const byId = Object.fromEntries(rows.map((r) => [r.op_id, r.payload]));
+    assert.equal(byId['op-sec'].value, undefined, 'secret_set 消费后必须立即擦除明文 value');
+    assert.equal(byId['op-sec'].scrubbed, true);
+    assert.equal(byId['op-pin'].pin, undefined, 'auth_submit 消费后必须立即擦除明文 pin');
+    assert.equal(byId['op-pin'].scrubbed, true);
+
+    const freshQr = await outboxSvc.outboxStatus('op-qr');
+    assert.equal(freshQr?.data?.kind, 'qr');
+    await pg.query("UPDATE outbox SET acked_at = now() - interval '65 seconds' WHERE op_id = 'op-qr'");
+    const expiredQr = await outboxSvc.outboxStatus('op-qr');
+    assert.equal(expiredQr?.data, undefined, '超过 60 秒的 auth_poll _data 必须不再回传');
+
+    // v81：工作台与 IM 只读 plugin_op 2 秒同参在途/已完成去重缓存
+    const r1 = await outboxSvc.addOutbox({
+      op_id: 'im-dedupe-1',
+      kind: 'plugin_op',
+      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'all' },
+    });
+    const r2 = await outboxSvc.addOutbox({
+      op_id: 'im-dedupe-2',
+      kind: 'plugin_op',
+      payload: { filter: 'all', limit: 20, plugin_id: 'demo-im', action: 'im_chats' },
+    });
+    assert.equal(r2.op_id, r1.op_id, '2 秒内同参在途读应直接复用 op_id');
+    assert.equal(r2.seq, r1.seq);
+
+    const rDiff = await outboxSvc.addOutbox({
+      op_id: 'im-dedupe-diff',
+      kind: 'plugin_op',
+      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'group' },
+    });
+    assert.notEqual(rDiff.op_id, r1.op_id, '不同参数不得误合并');
+
+    await syncSvc.ack({
+      results: [{ op_id: 'im-dedupe-1', state: 'done', message: 'ok', data: { chats: [], has_more: false, rev: 'r1' } }],
+    });
+    const r3 = await outboxSvc.addOutbox({
+      op_id: 'im-dedupe-3',
+      kind: 'plugin_op',
+      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'all' },
+    });
+    assert.equal(r3.op_id, r1.op_id, '2 秒内已完成且带 _data 的同参读应直接复用');
+
+    await pg.query("UPDATE outbox SET acked_at = now() - interval '3 seconds' WHERE op_id = 'im-dedupe-1'");
+    const r4 = await outboxSvc.addOutbox({
+      op_id: 'im-dedupe-4',
+      kind: 'plugin_op',
+      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'all' },
+    });
+    assert.equal(r4.op_id, 'im-dedupe-4', '超过 2 秒后应新建读请求');
+  } finally {
+    await pg.close();
+  }
+});
+
+test('旁栏笔记（v82，离线库校验）：ack 压缩正文摘要并按 TTL 清理旧保存行', async () => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSyncService } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
+  const { OutboxStore } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.outbox.js'));
+  const topicKey = 'd'.repeat(32);
+  const nowSec = 1765000000;
+  const noteMeta = {
+    rev: '1234567890abcdef',
+    updated_at: nowSec,
+    item_count: 2,
+    unsent_count: 1,
+    feishu: {
+      doc_token: 'doxcnNoteApi01',
+      doc_url: 'https://example.feishu.cn/docx/doxcnNoteApi01',
+      doc_type: 'docx',
+      doc_title: '端到端精读笔记',
+      last_revision_id: 7,
+      synced_at: nowSec - 10,
+      pending_append: 1,
+    },
+  };
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec(
+      "CREATE TABLE outbox (seq bigserial PRIMARY KEY, op_id varchar(64) UNIQUE NOT NULL, kind varchar(16) NOT NULL, topic_key varchar(128), project_key varchar(128), payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '', _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, acked_at timestamptz(3));"
+      + "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
+    );
+    const dialect = new PgDialect();
+    const db = {
+      execute(query) {
+        const { sql, params } = dialect.sqlToQuery(query);
+        return pg.query(sql, params);
+      },
+    };
+    const syncSvc = new WorkbenchSyncService(db);
+    const outboxSvc = new OutboxStore(db);
+    const bodyText = '敏感或很长的笔记正文内容\n'.repeat(200);
+    const appendText = '追加片段内容\n'.repeat(50);
+    // 先插一条 48 小时前已回执且无 _data 的旧 note_op:save 行，用于验证节流清理不会删掉最大 seq
+    await pg.query(
+      "INSERT INTO outbox(op_id, kind, topic_key, payload, state, message, acked_at) VALUES ($1, 'note_op', $2, $3::jsonb, 'done', 'ok', now() - interval '48 hours')",
+      ['note-save-stale', topicKey, JSON.stringify({ action: 'save', scope: 'topic', bytes: 12, compacted: true })],
+    );
+    await pg.query(
+      "INSERT INTO outbox(op_id, kind, topic_key, payload) VALUES ($1, 'note_op', $2, $3::jsonb), ($4, 'note_op', $2, $5::jsonb), ($6, 'note_op', $2, $7::jsonb)",
+      [
+        'note-save-compact',
+        topicKey,
+        JSON.stringify({ action: 'save', scope: 'topic', markdown: bodyText, base_rev: 'abcdef0123456789', force: false }),
+        'note-sync-compact',
+        JSON.stringify({ action: 'doc_sync', scope: 'topic', sync_mode: 'append', append_markdown: appendText }),
+        'note-excerpt-compact',
+        JSON.stringify({ action: 'doc_append_excerpt', scope: 'topic', excerpt: appendText, source_seq: 3 }),
+      ],
+    );
+    await syncSvc.ack({
+      results: [
+        { op_id: 'note-save-compact', state: 'done', message: '已保存笔记', data: { action: 'save', scope: 'topic', meta: noteMeta } },
+        { op_id: 'note-sync-compact', state: 'done', message: '已追加', data: { action: 'doc_sync', scope: 'topic', meta: noteMeta } },
+        { op_id: 'note-excerpt-compact', state: 'done', message: '已追加到飞书文档', data: { action: 'doc_append_excerpt', scope: 'topic' } },
+      ],
+    });
+    // 等待异步清理微任务完成
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const rows = (await pg.query("SELECT op_id, payload FROM outbox ORDER BY seq ASC")).rows;
+    const byId = Object.fromEntries(rows.map((r) => [r.op_id, r.payload]));
+    assert.equal(byId['note-save-stale'], undefined, '超过 24 小时且无 _data 的旧保存行应被清理');
+    assert.equal(byId['note-save-compact'].markdown, undefined, '回执后 outbox 不得保留 note_op:save 原文');
+    assert.equal(byId['note-save-compact'].compacted, true);
+    assert.equal(byId['note-save-compact'].bytes, Buffer.byteLength(bodyText, 'utf8'));
+    assert.equal(byId['note-save-compact'].base_rev, 'abcdef0123456789');
+    assert.equal(byId['note-sync-compact'].append_markdown, undefined, '回执后 outbox 不得保留 append_markdown 原文');
+    assert.equal(byId['note-sync-compact'].compacted, true);
+    assert.equal(byId['note-sync-compact'].append_bytes, Buffer.byteLength(appendText, 'utf8'));
+    assert.equal(byId['note-excerpt-compact'].excerpt, undefined, '回执后 outbox 不得保留划词摘录原文');
+    assert.equal(byId['note-excerpt-compact'].compacted, true);
+    assert.equal(byId['note-excerpt-compact'].excerpt_bytes, Buffer.byteLength(appendText, 'utf8'));
+
+    // GET /api/outbox/:opId 仍完整拿到 _data
+    const stSave = await outboxSvc.outboxStatus('note-save-compact', 0);
+    assert.equal(stSave.state, 'done');
+    assert.equal(stSave.data?.meta?.rev, noteMeta.rev);
+  } finally {
+    await pg.close();
+  }
+});
+
+test('数据约定 v93（im_assist，离线库校验）：回执剥离原文与意图，超过 15 分钟只读旧行删掉', async () => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSyncService } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
+  const messages = [{ sender: ' 林屿 ', text: '周三能上线吗？', at: 1765400000, msg_id: 'm1' }, { sender: '我', text: '可以', is_self: true }];
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec(
+      "CREATE TABLE outbox (seq bigserial PRIMARY KEY, op_id varchar(64) UNIQUE NOT NULL, kind varchar(16) NOT NULL, topic_key varchar(128), project_key varchar(128), payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '', _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, acked_at timestamptz(3));"
+      + "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
+    );
+    const dialect = new PgDialect();
+    const db = {
+      execute(query) {
+        const { sql, params } = dialect.sqlToQuery(query);
+        return pg.query(sql, params);
+      },
+    };
+    const syncSvc = new WorkbenchSyncService(db);
+    const stale = "INSERT INTO outbox(op_id, kind, payload, state, message, acked_at) VALUES ($1, $2, $3::jsonb, 'done', '', now() - interval '20 minutes')";
+    await pg.query(stale, ['assist-stale', 'im_assist', JSON.stringify({ mode: 'summary', message_count: 3 })]);
+    await pg.query(stale, ['send-stale', 'plugin_op', JSON.stringify({ action: 'im_send', plugin_id: 'demo-im', chat_id: 'c_1', text: 'hi' })]);
+    await pg.query(
+      "INSERT INTO outbox(op_id, kind, payload) VALUES ($1, 'im_assist', $2::jsonb), ($3, 'im_assist', $4::jsonb)",
+      ['assist-db-1', JSON.stringify({ mode: 'summary', messages }), 'assist-db-2', JSON.stringify({ mode: 'draft', messages: messages.slice(0, 1), intent: '推迟' })],
+    );
+    await syncSvc.ack({
+      results: [
+        { op_id: 'assist-db-1', state: 'done', message: '', kind: 'im_assist', data: { ok: true, mode: 'summary', text: '要点', via: 'Codex' } },
+        { op_id: 'assist-db-2', state: 'failed', message: '辅助模型没答出来', kind: 'im_assist' },
+      ],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const rows = (await pg.query('SELECT op_id, payload FROM outbox ORDER BY seq ASC')).rows;
+    const byId = Object.fromEntries(rows.map((r) => [r.op_id, r.payload]));
+    assert.equal(byId['assist-stale'], undefined, '超过 15 分钟、_data 已清的 im_assist 旧行删掉');
+    assert.ok(byId['send-stale'], '写操作的发件行不删');
+    assert.deepEqual(byId['assist-db-1'], { mode: 'summary', message_count: 2, _data: { ok: true, mode: 'summary', text: '要点' } });
+    assert.deepEqual(byId['assist-db-2'], { mode: 'draft', message_count: 1 }, '没带结果的回执也不留聊天原文和意图');
+  } finally {
+    await pg.close();
+  }
+});
+
+test('数据约定 v113（离线单测）：snapTopic 清洗 float8 字符串时间戳并过滤非法与负数数值', () => {
+  // Postgres HTTP/妙搭驱动将 float8 返回为数字字符串时，snapTopic 必须保留全部数值时间戳且拒绝布尔与 Infinity
+  const now = Date.now() / 1000;
+  const { snapTopic } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.snapshot.js'));
+  const strRow = snapTopic({
+    key: 't-pg-str',
+    title: '字符串浮点测试',
+    state: '空闲',
+    kind: 'topic',
+    started_at: String(now - 900.5),
+    updated_at: String(now - 0.5),
+    joined_at: String(now - 800.25),
+    pinned_at: String(now - 700.75),
+    desk_state: 'closed',
+    desk_closed_at: String(now - 123.5),
+    desk_closed_by: 'owner',
+    custody: 'owner_driven',
+    custody_at: String(now - 456.25),
+    unseen: false,
+    manual_unseen: false,
+    round: 1,
+  });
+  assert.equal(strRow.started_at, now - 900.5);
+  assert.equal(strRow.updated_at, now - 0.5);
+  assert.equal(strRow.joined_at, now - 800.25);
+  assert.equal(strRow.pinned_at, now - 700.75);
+  assert.equal(strRow.desk_closed_at, now - 123.5);
+  assert.equal(strRow.custody_at, now - 456.25);
+
+  const badNumRow = snapTopic({
+    key: 't-pg-bad-num',
+    title: '非法数值过滤测试',
+    state: '空闲',
+    kind: 'topic',
+    started_at: 'Infinity',
+    updated_at: true,
+    joined_at: 'Infinity',
+    pinned_at: 'NaN',
+    desk_state: 'closed',
+    desk_closed_at: true,
+    desk_closed_by: 'owner',
+    custody: 'owner_driven',
+    custody_at: true,
+    unseen: false,
+    manual_unseen: false,
+    round: 1,
+  });
+  assert.equal(badNumRow.started_at, null);
+  assert.equal(badNumRow.updated_at, 0);
+  assert.equal(badNumRow.joined_at, undefined);
+  assert.equal(badNumRow.pinned_at, undefined);
+  assert.equal(badNumRow.desk_closed_at, undefined);
+  assert.equal(badNumRow.custody_at, undefined);
+
+  const negRow = snapTopic({
+    key: 't-pg-neg',
+    title: '负数时间戳过滤测试',
+    state: '空闲',
+    kind: 'topic',
+    started_at: -10,
+    updated_at: '-5',
+    unseen: false,
+    manual_unseen: false,
+    round: -2,
+  });
+  assert.equal(negRow.started_at, null);
+  assert.equal(negRow.updated_at, 0);
+  assert.equal(negRow.round, 0);
 });
