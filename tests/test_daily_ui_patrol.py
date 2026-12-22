@@ -376,6 +376,111 @@ class NewChecksAndMatrixTest(unittest.TestCase):
                 saved = json.loads(day.read_text(encoding="utf-8"))
                 self.assertTrue(any(expect in note for note in saved["notes"]), saved["notes"])
 
+    def test_every_scene_and_subpage_has_ready_selector_and_timeout_skips_cell(self):
+        # 页面内容未渲染（骨架屏超时）时，必须判未完成检查且不跑 PROBE/PATROL，也不能算查过
+        empty_patrol = {k: [] for k in patrol.CHECKS if k not in ("overflow", "page_error")}
+        page = mock.Mock()
+        page.wait_for_function.side_effect = TimeoutError("Timeout 20000ms exceeded.")
+        page.evaluate.side_effect = [None, {"lists": {"overflow": []}}, empty_patrol]
+        with mock.patch.object(patrol.ws, "visit", return_value=""), \
+                mock.patch.object(patrol.ws, "settle", return_value=True):
+            found, note = patrol._measure_page(
+                page, [], path="/settings/config", base="http://127.0.0.1:1", talk=False, theme="dark",
+            )
+        self.assertIsNone(found)
+        self.assertIn("没加载出页面内容", note)
+        page.evaluate.assert_not_called()
+
+        # 全部 15 个主场景与所有紧耦合子页都必须配置非空就绪选择器
+        self.assertEqual(set(patrol.SCENE_READY), set(patrol.SCENES))
+        self.assertTrue(all(isinstance(v, str) and v.strip() for v in patrol.SCENE_READY.values()))
+        sub_labels = {label for rows in patrol.SCENE_SUBPAGES.values() for _, label, _, _ in rows}
+        self.assertTrue(sub_labels <= set(patrol.SUBPAGE_READY))
+
+    def test_build_raw_model_pattern_falls_back_with_note_on_read_error(self):
+        bad_repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, bad_repo)
+        ts_file = bad_repo / "web" / "client" / "src" / "cv" / "modelName.ts"
+        ts_file.parent.mkdir(parents=True)
+        ts_file.write_bytes(b"\xff\xfe\x00invalid-utf8")
+        rep_file = bad_repo / "covey" / "app" / "panels" / "report_data.py"
+        rep_file.parent.mkdir(parents=True)
+        rep_file.write_bytes(b"\xff\xfe\x00invalid-utf8")
+
+        pattern, notes = patrol.build_raw_model_pattern(bad_repo)
+        rx = re.compile(pattern)
+        self.assertIsNotNone(rx.search("claude-fable-5 可用"))
+        self.assertIsNotNone(rx.search("doubao-seed-2.0 可用"))
+        self.assertEqual(len(notes), 2)
+        self.assertTrue(any("modelName.ts" in n and "退回内置名单" in n for n in notes))
+        self.assertTrue(any("report_data.py" in n and "退回内置名单" in n for n in notes))
+
+        # main() 也会把模块级模型表读取失败备注写入巡检 JSON
+        state = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, state)
+        main_js = state / "build" / "dist-selfhost" / "server" / "selfhost" / "main.js"
+        main_js.parent.mkdir(parents=True)
+        main_js.write_text("")
+        key_file = state / "key.txt"
+        key_file.write_text("demo-key")
+
+        @contextlib.contextmanager
+        def fake_selfhost(*_):
+            yield ("http://127.0.0.1:18080", key_file)
+
+        with mock.patch.object(patrol, "_MODEL_PATTERN_NOTES", [notes[0]]), \
+                mock.patch.object(patrol.ws, "selfhost", fake_selfhost), \
+                mock.patch.object(patrol.ws, "demo_state"), \
+                mock.patch.object(patrol.ws, "demo_stress", return_value=([], {})), \
+                mock.patch.object(patrol.ws, "demo_extra", return_value=[]), \
+                mock.patch.object(patrol.ws, "push"), \
+                mock.patch.object(patrol.ws, "login", return_value=("sid", "tok")), \
+                mock.patch.object(patrol, "demo_long_question"), \
+                mock.patch.object(patrol, "crowd", return_value=[]), \
+                mock.patch.object(patrol, "enrich_stress", return_value=[]), \
+                mock.patch.object(patrol, "patrol", return_value=([], [])), \
+                mock.patch.object(patrol.browser_env, "apply"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = patrol.main(["--build", str(main_js.parents[2]), "--state-dir", str(state)])
+        self.assertEqual(code, 0)
+        saved = json.loads(next((state / patrol.FOLDER).glob("*.json")).read_text(encoding="utf-8"))
+        self.assertTrue(any("modelName.ts" in n for n in saved["notes"]), saved["notes"])
+
+    def test_run_slot_worker_uses_default_sigterm_and_parent_watchdog(self):
+        out_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out_dir)
+        res_file = out_dir / "slot.json"
+        captured_threads = []
+        sig_calls = []
+
+        class FakeThread:
+            def __init__(self, target, name="", daemon=False):
+                self.target = target
+                self.daemon = daemon
+                self.started = False
+                captured_threads.append(self)
+
+            def start(self):
+                self.started = True
+
+        fake_parent = mock.Mock(pid=43210)
+        with mock.patch.object(patrol.os, "setpgrp") as setpgrp, \
+                mock.patch.object(patrol.signal, "signal", side_effect=lambda s, h: sig_calls.append((s, h))), \
+                mock.patch.object(patrol.multiprocessing, "parent_process", return_value=fake_parent), \
+                mock.patch.object(patrol.threading, "Thread", FakeThread), \
+                mock.patch.object(patrol, "_patrol_slot", return_value=([], ["note1"])):
+            patrol._run_slot_worker(("http://127.0.0.1:1", ("s", "t"), "", "", "375x844", "light", 1.0), str(res_file))
+        setpgrp.assert_called_once()
+        self.assertIn((signal.SIGTERM, signal.SIG_DFL), sig_calls)
+        self.assertIn((signal.SIGINT, signal.SIG_DFL), sig_calls)
+        self.assertEqual(len(captured_threads), 1)
+        self.assertTrue(captured_threads[0].daemon and captured_threads[0].started)
+        # 父进程消失（ppid 变成 1）时看门狗直接按本进程组 SIGKILL 自退
+        with mock.patch.object(patrol.os, "getppid", return_value=1), \
+                mock.patch.object(patrol.os, "killpg") as killpg:
+            captured_threads[0].target()
+        killpg.assert_called_once_with(0, signal.SIGKILL)
+
 
 class ReportTest(unittest.TestCase):
     def setUp(self):

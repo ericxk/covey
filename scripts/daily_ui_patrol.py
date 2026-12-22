@@ -105,33 +105,89 @@ SCENE_PREPARE_CHECK = {
         "跨专项征询未展开",
     ),
 }
+# 全站占位骨架屏与异步载入态：任一可见（排除 KeepAlivePool 隐藏页 .kp-off）都视为页面仍在加载
+LOADING_SELECTORS = (
+    ".cv.cv-boot, [data-testid=boot-sync-bar], .cv .sync-wait, "
+    ".cv .st-skel, .cv .bo-skel-st, .cv .bl-skel-sec, .cv .pj-skel, .cv .pj-skelbox, "
+    ".cv .pj-wait, .cv .pg-wait, .cv .wf-wait, .cv .mc-skel, .cv .ws-skel, "
+    ".cv .us-skel, .cv .ur-skel, .cv .ad-skeleton, .cv .feed.wait, .cv .feed-wait, "
+    ".cv [aria-busy='true']"
+)
+# 每个主场景必须等到真实内容渲染出来再点击准备动作并量测（桌面 1440 与手机 390/375 双端均成立）
+SCENE_READY = {
+    "board": ".nb-sec .nb-act, .nb-sec .nb-rows > *, [data-testid=board-decide-section], [data-testid=mobile-lobby] .m-home-sec",
+    "lead": "[data-testid=cross-project-toggle]",
+    "brief": "[data-testid=brief-status-line]",
+    "timeline": "[data-testid=timeline-tracks] .rtl-row, .rtl-tracks .rtl-row",
+    "topics": ".m-pjt-card, [data-testid^='project-topic-row-']",
+    "question": "[data-testid=question-summary], [data-testid=question-step-tabs], .qc",
+    "answer": ".mdt table",
+    "running": ".feed .msg, .feed .ps-done-fold, .feed .ps-line",
+    "hall": ".feed .msg, .feed .um",
+    "projects": ".pl-card, [data-testid=projects-butler-card]",
+    "search": "[data-testid=search-hit]",
+    "config": ".st-run-v",
+    "autonomy": "[data-testid=autonomy-default-level-seg]",
+    "quota": ".mq-fold",
+    "plugins": "[data-testid=plugins-page] .plg-li",
+}
+# 紧耦合子页按标签核对真实内容渲染完成（若子页地址失效如 no-such-plugin 会因等不到内容而被拦截）
+SUBPAGE_READY = {
+    "插件详情": "[data-testid=plugin-detail] [data-field-path], [data-testid=plugin-detail] [data-testid=plugin-detail-rows]",
+    "设置首页": "[data-testid=settings-home-plugins]",
+}
+READY_TIMEOUT_MS = 20000
+READY_CHECK = """(o) => {
+  const shown = (e) => !e.closest('.kp-off') && e.getClientRects().length > 0
+    && e.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  if ([...document.querySelectorAll(o.loading)].some(shown)) return false;
+  if (!o.ready) return true;
+  return [...document.querySelectorAll(o.ready)].some(shown);
+}"""
 # 模型家族保底表，与仓库已有模型定义合并后生成裸模型原名正则，减少新版本发布后的手写漏网
 BASE_MODEL_FAMILIES = (
     "claude", "gpt", "gemini", "deepseek", "qwen", "kimi", "glm", "minimax", "grok", "seed", "doubao",
 )
 
 
-def raw_model_pattern() -> str:
-    """合并仓库模型表与主流家族前缀，生成检测小写原始模型 ID（含网关路由前缀）的正则串。"""
+def build_raw_model_pattern(repo: Path = REPO) -> tuple[str, list[str]]:
+    """合并仓库模型表与内置家族前缀生成裸模型原名正则；任一模型表读失败时退回内置名单并返回备注，不阻断启动。"""
     families = set(BASE_MODEL_FAMILIES)
+    notes: list[str] = []
     families.update(k.lower() for k in model_names.BRANDS if k.isascii() and k.isalpha())
     for model_id, _ in model_policy.FALLBACK_MODELS.values():
         head = str(model_id).split("-", 1)[0].lower()
         if head.isalpha() and len(head) >= 3:
             families.add(head)
-    ts_path = REPO / "web" / "client" / "src" / "cv" / "modelName.ts"
+    ts_path = repo / "web" / "client" / "src" / "cv" / "modelName.ts"
     if ts_path.is_file():
-        ts_text = ts_path.read_text(encoding="utf-8")
-        brands_block = re.search(r"const\s+BRANDS\b[^{]*\{([^}]*)\}", ts_text)
-        if brands_block:
-            families.update(m.lower() for m in re.findall(r"\b([a-z][a-z0-9]{1,15})\s*:", brands_block.group(1)))
-    report_path = REPO / "covey" / "app" / "panels" / "report_data.py"
+        try:
+            ts_text = ts_path.read_text(encoding="utf-8")
+            brands_block = re.search(r"const\s+BRANDS\b[^{]*\{([^}]*)\}", ts_text)
+            if brands_block:
+                families.update(m.lower() for m in re.findall(r"\b([a-z][a-z0-9]{1,15})\s*:", brands_block.group(1)))
+        except (OSError, UnicodeDecodeError) as exc:
+            notes.append(f"模型表 web/client/src/cv/modelName.ts 读取失败，已退回内置名单：{type(exc).__name__}")
+    report_path = repo / "covey" / "app" / "panels" / "report_data.py"
     if report_path.is_file():
-        rep_text = report_path.read_text(encoding="utf-8")
-        for token in re.findall(r"\b(GPT|Gemini|DeepSeek|Qwen|Kimi|GLM|MiniMax|Grok|Seed|Doubao)\b", rep_text):
-            families.add(token.lower())
-    for bridge_path in (REPO / "covey" / "backends").glob("*/bridge.py"):
-        b_text = bridge_path.read_text(encoding="utf-8")
+        try:
+            rep_text = report_path.read_text(encoding="utf-8")
+            for token in re.findall(r"\b(GPT|Gemini|DeepSeek|Qwen|Kimi|GLM|MiniMax|Grok|Seed|Doubao)\b", rep_text):
+                families.add(token.lower())
+        except (OSError, UnicodeDecodeError) as exc:
+            notes.append(f"模型表 covey/app/panels/report_data.py 读取失败，已退回内置名单：{type(exc).__name__}")
+    backends_dir = repo / "covey" / "backends"
+    try:
+        bridge_paths = sorted(backends_dir.glob("*/bridge.py")) if backends_dir.is_dir() else []
+    except OSError as exc:
+        bridge_paths = []
+        notes.append(f"模型表目录 covey/backends 扫描失败，已退回内置名单：{type(exc).__name__}")
+    for bridge_path in bridge_paths:
+        try:
+            b_text = bridge_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            notes.append(f"模型表 {bridge_path.relative_to(repo)} 读取失败，已退回内置名单：{type(exc).__name__}")
+            continue
         for found in re.findall(r'DEFAULT_MODEL\s*=\s*["\']([a-z][a-z0-9._/-]+)["\']', b_text):
             head = found.rsplit("/", 1)[-1].split("-", 1)[0]
             if head == "ali":
@@ -141,7 +197,7 @@ def raw_model_pattern() -> str:
                 families.add(head)
     families.discard("claude")
     ordered = "|".join(re.escape(name) for name in sorted(families, key=lambda s: (-len(s), s)))
-    return (
+    pattern = (
         r"(?<![A-Za-z0-9._/-])"
         r"(?:[a-z][a-z0-9_-]{1,24}/)?"
         r"(?:ali-)?"
@@ -152,9 +208,15 @@ def raw_model_pattern() -> str:
         r")"
         r"(?![A-Za-z0-9_-])"
     )
+    return pattern, notes
 
 
-RAW_MODEL_RE = raw_model_pattern()
+def raw_model_pattern(repo: Path = REPO) -> str:
+    """兼容入口：返回动态生成的裸模型原名正则串。"""
+    return build_raw_model_pattern(repo)[0]
+
+
+RAW_MODEL_RE, _MODEL_PATTERN_NOTES = build_raw_model_pattern(REPO)
 # 紧耦合子视图随同主场景一并量测并归入同场景，保持 15 场景 × 3 尺寸 × 2 主题 = 90 格标准矩阵：
 # scene -> tuple of (path, label, talk, scope: None | "phone" | "desktop")
 SCENE_SUBPAGES = {
@@ -743,15 +805,28 @@ def _install_signal_handlers() -> dict[int, object]:
     return previous
 
 
-def _measure_page(page, errors, *, path, base, talk, theme, prepare=None, prepare_check=None) -> tuple[dict | None, str]:
-    """打开单页、等待稳定、执行可选准备动作并核验展开区，再跑完 PROBE 与 PATROL，返回 (found_dict, note_or_empty)。"""
+def _measure_page(
+    page, errors, *, path, base, talk, theme, ready: str = "", prepare=None, prepare_check=None,
+) -> tuple[dict | None, str]:
+    """打开单页、等待骨架屏消失且真实内容就绪、执行可选准备动作并核验展开区，再跑完 PROBE 与 PATROL。"""
     errors.clear()
     why = ws.visit(page, base + path)
     if why:
         return None, why
-    note = ""
-    if not ws.settle(page, talk=talk):
-        note = "数据没等齐，照样量了"
+    settled = ws.settle(page, talk=talk)
+    try:
+        from playwright.sync_api import Error as PlaywrightError
+    except ModuleNotFoundError:
+        PlaywrightError = TimeoutError
+    try:
+        page.wait_for_function(
+            READY_CHECK,
+            arg={"loading": LOADING_SELECTORS, "ready": ready},
+            timeout=READY_TIMEOUT_MS,
+        )
+    except (TimeoutError, PlaywrightError) as error:
+        return None, f"{READY_TIMEOUT_MS // 1000} 秒没加载出页面内容：{str(error).splitlines()[0]}"
+    page.wait_for_timeout(200 if settled else 350)
     if prepare:
         clicked = False
         for attempt in range(5):
@@ -780,7 +855,7 @@ def _measure_page(page, errors, *, path, base, talk, theme, prepare=None, prepar
                                      "minRead": 0, "conv": False, "keyboard": False})
     found = page.evaluate(PATROL, {"longList": LONG_LIST, "minContrast": MIN_CONTRAST,
                                    "minLarge": MIN_LARGE, "dark": theme == "dark"})
-    return {**found, "overflow": probe["lists"]["overflow"], "page_error": list(errors)}, note
+    return {**found, "overflow": probe["lists"]["overflow"], "page_error": list(errors)}, ""
 
 
 PATROL_WORKERS = 3  # 6 个 (size, theme) 槽位按 3 并发进程跑，把 90 格稳定压在 3–5 分钟内且不压垮单进程自托管服务。
@@ -810,6 +885,7 @@ def _patrol_slot(job: tuple) -> tuple[list[Look], list[str]]:
                 for scene, (path, _, talk) in SCENES.items():
                     found, note = _measure_page(
                         page, errors, path=path, base=base, talk=talk, theme=theme,
+                        ready=SCENE_READY.get(scene, ""),
                         prepare=SCENE_PREPARE.get(scene),
                         prepare_check=SCENE_PREPARE_CHECK.get(scene),
                     )
@@ -823,6 +899,7 @@ def _patrol_slot(job: tuple) -> tuple[list[Look], list[str]]:
                         shots_dir.mkdir(parents=True, exist_ok=True)
                     missed = ws.shot(page, shots_dir / name) if shots_dir else "no folder"
                     merged = {kind: list(found[kind]) for kind in CHECKS}
+                    sub_ok = True
                     for sub_path, sub_label, sub_talk, scope in SCENE_SUBPAGES.get(scene, ()):
                         if scope == "phone" and not is_phone:
                             continue
@@ -830,12 +907,18 @@ def _patrol_slot(job: tuple) -> tuple[list[Look], list[str]]:
                             continue
                         sub_found, sub_note = _measure_page(
                             page, errors, path=sub_path, base=base, talk=sub_talk, theme=theme,
+                            ready=SUBPAGE_READY.get(sub_label, ""),
                         )
                         if sub_found is None:
-                            notes.append(f"{scene}({sub_label}) 在 {size} {theme} 没打开：{sub_note}")
+                            notes.append(f"{scene}({sub_label}) 在 {size} {theme} 未完成检查：{sub_note}")
+                            sub_ok = False
                             continue
                         for kind in CHECKS:
                             merged[kind].extend(f"[{sub_label}] {item}" for item in sub_found[kind])
+                    if not sub_ok:
+                        if shots_dir and not missed:
+                            (shots_dir / name).unlink(missing_ok=True)
+                        continue
                     looks.append(Look(scene, size, theme, tuple((kind, tuple(merged[kind])) for kind in CHECKS),
                                       "" if missed else name))
             except PlaywrightError as error:
@@ -848,13 +931,20 @@ def _patrol_slot(job: tuple) -> tuple[list[Look], list[str]]:
 
 
 def _run_slot_worker(job: tuple, result_file: str) -> None:
-    """工作进程入口：自建进程组隔离浏览器树，按 SIGTERM 走正常清理，结果落临时 JSON 避免拉起 resource_tracker。"""
+    """工作进程入口：自建进程组隔离浏览器树，SIGTERM 走系统默认立即退出，并由看门狗线程在父进程消失后整组自退。"""
     os.setpgrp()
-    _install_signal_handlers()
-    try:
-        looks, notes = _patrol_slot(job)
-    except _Terminated as stop:
-        raise SystemExit(128 + stop.signum)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    parent = multiprocessing.parent_process()
+    parent_pid = parent.pid if parent is not None else os.getppid()
+
+    def _watch_parent() -> None:
+        while os.getppid() == parent_pid:
+            time.sleep(0.25)
+        os.killpg(0, signal.SIGKILL)
+
+    threading.Thread(target=_watch_parent, name="patrol-parent-watch", daemon=True).start()
+    looks, notes = _patrol_slot(job)
     payload = {
         "looks": [
             {"scene": lk.scene, "size": lk.size, "theme": lk.theme,
@@ -884,18 +974,18 @@ def _signal_worker_group(proc, sig: int) -> None:
 
 
 def _stop_workers(procs: list) -> None:
-    """先向全部工作进程组发 SIGTERM 等待 3 秒优雅关闭浏览器，超时仍存者按进程组 SIGKILL 并回收。"""
+    """先向全部工作进程组发 SIGTERM 短等 0.8 秒退出，再按进程组 SIGKILL 兜底清掉残留浏览器并回收。"""
     if not procs:
         return
     for proc in procs:
         _signal_worker_group(proc, signal.SIGTERM)
-    deadline = time.monotonic() + 3.0
+    deadline = time.monotonic() + 0.8
     for proc in procs:
         if proc.is_alive():
             proc.join(timeout=max(0.05, deadline - time.monotonic()))
     for proc in procs:
         _signal_worker_group(proc, signal.SIGKILL)
-        proc.join(timeout=2.0)
+        proc.join(timeout=1.0)
 
 
 def patrol(base, cookie, shots_dir, browser, now) -> tuple:
@@ -1037,7 +1127,8 @@ def main(argv=None) -> int:
         for sig, handler in previous_signals.items():
             signal.signal(sig, handler)
     found = report(looks, date=date, generated_at=dt.datetime.fromtimestamp(now, ZONE).isoformat(timespec="seconds"),
-                   checked=len(looks), shots=shots if any(look.shot for look in looks) else "", notes=notes,
+                   checked=len(looks), shots=shots if any(look.shot for look in looks) else "",
+                   notes=[*_MODEL_PATTERN_NOTES, *notes],
                    took_ms=round((time.monotonic() - started) * 1000))
     write(out, found)
     taste_dir = args.taste_dir or (args.state_dir / td.TASTE_FOLDER if args.state_dir else None)
@@ -1045,12 +1136,13 @@ def main(argv=None) -> int:
         distill_notes = []
         try:
             taste_summary = td.distill(out, taste_dir, now=now)
-            print(f"daily ui patrol: taste distill added={taste_summary['added']} reseen={taste_summary['reseen']} "
+            print(f"daily ui patrol: taste distill added={taste_summary['added']} "
+                  f"expanded={taste_summary.get('expanded', 0)} reseen={taste_summary['reseen']} "
                   f"-> {taste_summary['candidates_json']}", file=sys.stderr)
             for warn in taste_summary.get("warnings") or ():
                 distill_notes.append(f"品味日炼警告：{warn}")
                 print(f"daily ui patrol: taste distill warning: {warn}", file=sys.stderr)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, KeyError, TypeError) as error:
             distill_notes.append(f"品味日炼失败：{error}")
             print(f"daily ui patrol: taste distill failed: {error}", file=sys.stderr)
         if distill_notes:

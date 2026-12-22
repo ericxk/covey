@@ -234,24 +234,43 @@ class UiTasteDistillTest(unittest.TestCase):
             for scene in ("plugins", "config", "board")
         ] + [
             {
-                "key": f"ui-bad-wrap-{scene}", "kind": "bad_wrap", "scene": scene,
-                "title": f"{scene}：窄屏断词", "sizes": ["375x844"], "themes": ["light"],
-                "cells": 1, "samples": [f"div.{scene}"], "shot": f"{scene}.png",
-            }
-            for scene in ("brief", "lead")
+                "key": "ui-bad-wrap-brief", "kind": "bad_wrap", "scene": "brief",
+                "title": "brief：窄屏断词", "sizes": ["375x844"], "themes": ["light"],
+                "cells": 2, "samples": ["div.b1", "div.b2", "div.b3"], "shot": "brief.png",
+            },
+            {
+                "key": "ui-bad-wrap-lead", "kind": "bad_wrap", "scene": "lead",
+                "title": "lead：窄屏断词", "sizes": ["375x844"], "themes": ["light"],
+                "cells": 2, "samples": ["div.l1", "div.l2", "div.l3"], "shot": "lead.png",
+            },
+            {
+                "key": "ui-bad-wrap-config", "kind": "bad_wrap", "scene": "config",
+                "title": "config：窄屏断词", "sizes": ["375x844"], "themes": ["light"],
+                "cells": 1, "samples": ["div.c1"], "shot": "config.png",
+            },
+            {
+                "key": "ui-bad-wrap-quota", "kind": "bad_wrap", "scene": "quota",
+                "title": "quota：窄屏断词", "sizes": ["375x844"], "themes": ["light"],
+                "cells": 1, "samples": ["div.q1"], "shot": "quota.png",
+            },
         ]
         p = self.tmp / "merge.json"
         p.write_text(json.dumps(sample_patrol("2026-12-22", hard, checked=12), ensure_ascii=False), encoding="utf-8")
         out_dir = self.tmp / "merge-out"
         s = distill_mod.distill(p, out_dir, ui_doc=self.ui_doc, now=1797900000.0)
-        self.assertEqual((s["raw_hard"], s["total_hard"], s["added"], s["ledger_entries"]), (5, 2, 2, 2))
+        self.assertEqual((s["raw_hard"], s["total_hard"], s["added"], s["expanded"], s["ledger_entries"]), (7, 2, 2, 0, 2))
         payload = json.loads(Path(s["candidates_json"]).read_text(encoding="utf-8"))
         self.assertEqual([c["rule_clause"]["suggested_id"] for c in payload["candidates"]], ["U62", "U63"])
         self.assertEqual(payload["candidates"][0]["scenes"], ["plugins", "config", "board"])
         self.assertEqual(payload["candidates"][0]["phenomenon"]["cells"], 6)
-        self.assertEqual(payload["candidates"][1]["scenes"], ["brief", "lead"])
 
-        # 次日另一场景出现同探针缺陷，复用已有 U62 规则号
+        # 合并后的断词候选必须给 4 个场景各留至少 1 条带场景名的样本，不能让前两个场景把 config/quota 挤掉
+        wrap_samples = payload["candidates"][1]["phenomenon"]["samples"]
+        self.assertEqual(payload["candidates"][1]["scenes"], ["brief", "lead", "config", "quota"])
+        for scene in ("brief", "lead", "config", "quota"):
+            self.assertTrue(any(item.startswith(f"[{scene}] ") for item in wrap_samples), wrap_samples)
+
+        # 次日新场景 quota 出现同探针 italic_ui：复用 U62 编号，账本补记新场景，文稿标明“同类规则，新场景”
         p_next = self.tmp / "merge2.json"
         p_next.write_text(json.dumps(sample_patrol("2026-12-23", [{
             "key": "ui-italic-ui-quota", "kind": "italic_ui", "scene": "quota",
@@ -259,9 +278,23 @@ class UiTasteDistillTest(unittest.TestCase):
             "cells": 1, "samples": ["em.q"], "shot": "q.png",
         }], checked=12), ensure_ascii=False), encoding="utf-8")
         s_next = distill_mod.distill(p_next, out_dir, ui_doc=self.ui_doc, now=1797986400.0)
-        self.assertEqual((s_next["added"], s_next["reseen"]), (0, 1))
+        self.assertEqual((s_next["added"], s_next["expanded"], s_next["reseen"]), (0, 1, 0))
         payload_next = json.loads(Path(s_next["candidates_json"]).read_text(encoding="utf-8"))
-        self.assertEqual(payload_next["candidates"][0]["rule_clause"]["suggested_id"], "U62")
+        cand_next = payload_next["candidates"][0]
+        self.assertEqual(cand_next["rule_clause"]["suggested_id"], "U62")
+        self.assertEqual(cand_next["status"], "new_scene")
+        self.assertEqual(cand_next["new_scenes"], ["quota"])
+        self.assertIn("同类规则，新场景（quota）", Path(s_next["candidates_md"]).read_text(encoding="utf-8"))
+        ledger_rows = [json.loads(line) for line in Path(s_next["ledger"]).read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(ledger_rows), 3)
+        self.assertEqual(ledger_rows[-1]["event"], "new_scene")
+        self.assertEqual(ledger_rows[-1]["added_scenes"], ["quota"])
+        self.assertEqual(ledger_rows[-1]["scenes"], ["plugins", "config", "board", "quota"])
+
+        # 同日重跑同一份新场景巡检：保持幂等，不再重复追加账本行
+        s_again = distill_mod.distill(p_next, out_dir, ui_doc=self.ui_doc, now=1797986500.0)
+        self.assertEqual((s_again["added"], s_again["expanded"], s_again["reseen"]), (0, 0, 1))
+        self.assertEqual(len(Path(s_again["ledger"]).read_text(encoding="utf-8").splitlines()), 3)
 
 
 if __name__ == "__main__":

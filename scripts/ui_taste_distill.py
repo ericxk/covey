@@ -129,6 +129,7 @@ class TasteCandidate:
     patrol_gate: str
     static_gate: str
     status: str
+    new_scenes: tuple[str, ...] = ()
 
 
 def clean_line(text: object, limit: int = 160) -> str:
@@ -193,8 +194,17 @@ def expected_cells(data: dict) -> int:
     return DEFAULT_EXPECTED_CELLS
 
 
+def _row_scenes(row: dict) -> list[str]:
+    """提取一条记录里覆盖过的去重场景列表（兼容旧版单字段 scene）。"""
+    out: list[str] = []
+    for raw in row.get("scenes") or ([row["scene"]] if row.get("scene") else ()):
+        if isinstance(raw, str) and raw and raw not in out:
+            out.append(raw)
+    return out
+
+
 def read_ledger(path: Path) -> tuple[dict[str, dict], list[str]]:
-    """读取已入账的指纹表（fingerprint -> 最新记录）；遇到坏 JSON 行跳过并记入告警，避免每晚中断。"""
+    """读取已入账的指纹表（fingerprint -> 累积合并后的记录）；遇到坏 JSON 行跳过并记入告警，避免每晚中断。"""
     known: dict[str, dict] = {}
     warnings: list[str] = []
     if not path.is_file():
@@ -213,7 +223,26 @@ def read_ledger(path: Path) -> tuple[dict[str, dict], list[str]]:
             continue
         fp = row.get("fingerprint")
         if isinstance(fp, str) and fp:
-            known[fp] = row
+            prev = known.get(fp)
+            if prev is None:
+                merged_row = dict(row)
+                merged_row["scenes"] = _row_scenes(row)
+                keys = list(row.get("defect_keys") or ([row["defect_key"]] if row.get("defect_key") else []))
+                merged_row["defect_keys"] = [k for k in dict.fromkeys(keys) if isinstance(k, str) and k]
+                known[fp] = merged_row
+            else:
+                merged_scenes = list(prev.get("scenes") or ())
+                for s in _row_scenes(row):
+                    if s not in merged_scenes:
+                        merged_scenes.append(s)
+                merged_keys = list(prev.get("defect_keys") or ())
+                for k in row.get("defect_keys") or ([row["defect_key"]] if row.get("defect_key") else ()):
+                    if isinstance(k, str) and k and k not in merged_keys:
+                        merged_keys.append(k)
+                merged_row = {**prev, **row, "scenes": merged_scenes, "defect_keys": merged_keys}
+                if prev.get("suggested_rule_id") and not row.get("suggested_rule_id"):
+                    merged_row["suggested_rule_id"] = prev["suggested_rule_id"]
+                known[fp] = merged_row
     return known, warnings
 
 
@@ -251,6 +280,7 @@ def candidate_as_dict(item: TasteCandidate) -> dict:
         "mapped_probe": item.mapped_probe,
         "scene": item.scene,
         "scenes": list(item.scenes),
+        "new_scenes": list(item.new_scenes),
         "status": item.status,
         "phenomenon": {
             "title": item.title,
@@ -276,28 +306,22 @@ def candidate_as_dict(item: TasteCandidate) -> dict:
     }
 
 
-def render_markdown(
-    date: str,
-    generated_at: str,
-    items: list[TasteCandidate],
-    added: int,
-    reseen: int,
-    *,
-    checked: int,
-    expected: int,
-    raw_hard_count: int,
-    notes: list[str],
-    warnings: list[str],
-) -> str:
+def render_markdown(payload: dict, items: list[TasteCandidate]) -> str:
     """生成可供审阅并回流 docs/ui.md 拍板记录与自动检查的候选草稿。"""
-    complete = checked >= expected > 0
+    date = payload["date"]
+    generated_at = payload["generated_at"]
+    checked, expected = payload["checked"], payload["expected_cells"]
+    raw_hard_count = payload["raw_hard"]
+    added, expanded, reseen = payload["added"], payload["expanded"], payload["reseen"]
+    notes, warnings = payload["notes"], payload["warnings"]
+    complete = payload["complete"]
     coverage = f"实测 {checked} / {expected} 格" + ("" if complete else "（未量全）")
     lines = [
         f"# UI 品味日炼候选（{date}）",
         "",
         f"- 生成时间：{generated_at}",
         f"- 巡检覆盖：{coverage}",
-        f"- 当日规则候选：{len(items)} 条（来自 {raw_hard_count} 条硬缺陷；本次新增入账 {added} 条，历史已入账复现 {reseen} 条）",
+        f"- 当日规则候选：{len(items)} 条（来自 {raw_hard_count} 条硬缺陷；本次新增规则 {added} 条，同类新场景补记 {expanded} 条，历史已入账复现 {reseen} 条）",
     ]
     if notes:
         lines.append(f"- 巡检备注（{len(notes)} 条）：")
@@ -315,7 +339,12 @@ def render_markdown(
             lines.append(f"当日巡检已量全 {checked} / {expected} 格且无新增硬缺陷，无需补录 UI 规则条款。")
         return "\n".join(lines) + "\n"
     for item in items:
-        tag = "新增候选" if item.status == "new" else "已入账复现"
+        if item.status == "new":
+            tag = "新增候选"
+        elif item.status == "new_scene":
+            tag = f"同类规则，新场景（{'、'.join(item.new_scenes)}）"
+        else:
+            tag = "已入账复现"
         scenes_text = "、".join(item.scenes) if item.scenes else item.scene
         keys_text = "、".join(item.defect_keys) if item.defect_keys else item.defect_key
         lines.extend([
@@ -332,6 +361,32 @@ def render_markdown(
             lines.extend(f"  - {sample}" for sample in item.samples)
         lines.append("")
     return "\n".join(lines)
+
+
+def _pick_samples(scene_samples: dict[str, list[str]]) -> list[str]:
+    """跨场景合并时轮询采样：保证每个场景至少保留 1 条带场景名的实测样本，不被先到场景挤掉。"""
+    multi = len(scene_samples) > 1
+    limit = max(4, len(scene_samples))
+    selected: list[str] = []
+    seen: set[str] = set()
+    queues = [(scene, list(items)) for scene, items in scene_samples.items() if items]
+    while queues and len(selected) < limit:
+        next_queues = []
+        for scene, items in queues:
+            picked = False
+            while items and not picked:
+                raw = items.pop(0)
+                text = clean_line(f"[{scene}] {raw}", 120) if multi and not raw.startswith(f"[{scene}]") else raw
+                if text not in seen:
+                    seen.add(text)
+                    selected.append(text)
+                    picked = True
+            if items:
+                next_queues.append((scene, items))
+            if len(selected) >= limit:
+                break
+        queues = next_queues
+    return selected
 
 
 def _merge_groups(raw_hard: list) -> list[dict]:
@@ -373,7 +428,7 @@ def _merge_groups(raw_hard: list) -> list[dict]:
                 "sizes": [],
                 "themes": [],
                 "cells": 0,
-                "samples": [],
+                "scene_samples": {},
                 "shots": [],
             }
             groups[fingerprint] = entry
@@ -388,12 +443,18 @@ def _merge_groups(raw_hard: list) -> list[dict]:
             if t and t not in entry["themes"]:
                 entry["themes"].append(t)
         entry["cells"] += cells
+        bucket = entry["scene_samples"].setdefault(scene, [])
         for sample in samples:
-            if sample and sample not in entry["samples"] and len(entry["samples"]) < 4:
-                entry["samples"].append(sample)
-        if shot and shot not in entry["shots"] and len(entry["shots"]) < 4:
+            if sample and sample not in bucket:
+                bucket.append(sample)
+        if shot and shot not in entry["shots"] and len(entry["shots"]) < max(4, len(entry["scenes"])):
             entry["shots"].append(shot)
-    return [groups[fp] for fp in order]
+    out = []
+    for fp in order:
+        entry = groups[fp]
+        entry["samples"] = _pick_samples(entry.pop("scene_samples"))
+        out.append(entry)
+    return out
 
 
 def distill(
@@ -419,21 +480,26 @@ def distill(
     known, warnings = read_ledger(ledger_path)
     next_num = next_rule_number(ui_doc)
 
-    # 避免已入账草稿号冲突，并兼容历史按单场景入账的旧指纹
+    # 避免已入账草稿号冲突，并合并同探针历史所有已记录场景（兼容旧单场景指纹）
     known_by_probe: dict[str, dict] = {}
+    probe_scenes: dict[str, list[str]] = {}
     for row in known.values():
         rid = str(row.get("suggested_rule_id") or "")
         if rid.startswith("U") and rid[1:].isdigit():
             next_num = max(next_num, int(rid[1:]) + 1)
         mp = row.get("mapped_probe")
-        if isinstance(mp, str) and mp in KIND_RULES and mp not in known_by_probe:
-            known_by_probe[mp] = row
+        if isinstance(mp, str) and mp in KIND_RULES:
+            known_by_probe.setdefault(mp, row)
+            acc = probe_scenes.setdefault(mp, [])
+            for s in _row_scenes(row):
+                if s not in acc:
+                    acc.append(s)
 
     merged_groups = _merge_groups(data["hard"])
     raw_hard_count = sum(len(g["defect_keys"]) for g in merged_groups)
     items: list[TasteCandidate] = []
     ledger_additions: list[str] = []
-    added, reseen = 0, 0
+    added, expanded, reseen = 0, 0, 0
 
     for group in merged_groups:
         fingerprint = group["fingerprint"]
@@ -444,10 +510,50 @@ def distill(
         title = group["first_title"] if len(scenes) <= 1 else clean_line(f"{group['first_title']} 等 {len(scenes)} 个场景", 80)
 
         existing = known.get(fingerprint) or (known_by_probe.get(mapped) if mapped in KIND_RULES else None)
+        new_scenes: tuple[str, ...] = ()
         if existing is not None:
-            reseen += 1
             rule_id = str(existing.get("suggested_rule_id") or f"U{next_num}")
-            status = "reseen"
+            recorded = list(probe_scenes.get(mapped, ())) if mapped in KIND_RULES else _row_scenes(existing)
+            for s in _row_scenes(existing):
+                if s not in recorded:
+                    recorded.append(s)
+            new_scenes = tuple(s for s in scenes if s not in recorded)
+            if new_scenes:
+                expanded += 1
+                status = "new_scene"
+                all_scenes = [*recorded, *new_scenes]
+                all_keys = list(existing.get("defect_keys") or ())
+                for k in defect_keys:
+                    if k not in all_keys:
+                        all_keys.append(k)
+                ledger_row = {
+                    "version": VERSION,
+                    "event": "new_scene",
+                    "date": date,
+                    "recorded_at": generated_at,
+                    "fingerprint": fingerprint,
+                    "defect_key": defect_keys[0],
+                    "defect_keys": all_keys,
+                    "kind": group["kind"],
+                    "mapped_probe": mapped,
+                    "scene": new_scenes[0],
+                    "added_scenes": list(new_scenes),
+                    "scenes": all_scenes,
+                    "title": title,
+                    "suggested_rule_id": rule_id,
+                    "rule_clause": clause,
+                    "patrol_gate": patrol_gate,
+                    "static_gate": static_gate,
+                    "status": "candidate",
+                }
+                ledger_additions.append(json.dumps(ledger_row, ensure_ascii=False))
+                known[fingerprint] = ledger_row
+                if mapped in KIND_RULES:
+                    known_by_probe[mapped] = ledger_row
+                    probe_scenes[mapped] = all_scenes
+            else:
+                reseen += 1
+                status = "reseen"
         else:
             added += 1
             rule_id = f"U{next_num}"
@@ -475,6 +581,7 @@ def distill(
             known[fingerprint] = ledger_row
             if mapped in KIND_RULES:
                 known_by_probe[mapped] = ledger_row
+                probe_scenes[mapped] = list(scenes)
 
         items.append(
             TasteCandidate(
@@ -498,6 +605,7 @@ def distill(
                 patrol_gate=patrol_gate,
                 static_gate=static_gate,
                 status=status,
+                new_scenes=new_scenes,
             )
         )
 
@@ -512,6 +620,7 @@ def distill(
         "raw_hard": raw_hard_count,
         "total_hard": len(items),
         "added": added,
+        "expanded": expanded,
         "reseen": reseen,
         "notes": notes,
         "warnings": warnings,
@@ -521,14 +630,7 @@ def distill(
     json_path = cand_dir / f"{date}.json"
     md_path = cand_dir / f"{date}.md"
     write_private(json_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-    write_private(
-        md_path,
-        render_markdown(
-            date, generated_at, items, added, reseen,
-            checked=checked, expected=expected, raw_hard_count=raw_hard_count,
-            notes=notes, warnings=warnings,
-        ),
-    )
+    write_private(md_path, render_markdown(payload, items))
     append_private(ledger_path, ledger_additions)
 
     return {
@@ -539,6 +641,7 @@ def distill(
         "raw_hard": raw_hard_count,
         "total_hard": len(items),
         "added": added,
+        "expanded": expanded,
         "reseen": reseen,
         "ledger_entries": len(known),
         "notes": notes,
