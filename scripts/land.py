@@ -659,6 +659,23 @@ def failing_tests(output: str) -> list[str]:
     return [name for name in dict.fromkeys(names) if name != "failing tests:"]
 
 
+def failing_test_files(output: str, files: list[str]) -> list[str]:
+    """The test files among ``files`` that node --test's ``output`` names as failing, in ``files``' order; [] when a
+    failure points outside ``files`` (e.g. a shared helper), so callers fall back to all of them."""
+    known = set(files)
+    hit: set[str] = set()
+    for line in output.splitlines():
+        if match := re.match(r"\s*test at\s+(\S+?)(?::\d+:\d+)?\s*$", line):
+            rel = match.group(1).removeprefix("./")
+            if rel not in known:
+                return []
+            hit.add(rel)
+        elif match := re.match(r"\s*✖\s+(\S+?)\s+\([\d.]+ms\)\s*$", line):
+            if (rel := match.group(1).removeprefix("./")) in known:
+                hit.add(rel)
+    return [path for path in files if path in hit]
+
+
 def discover_web_tests(web_dir: Path, pkg: dict | None, every=False) -> list[str]:
     """Collect all non-build web test files declared in package.json (plus WEB_CORE_TESTS fallback); ``every``: the ones
     package.json does not declare too."""
@@ -706,15 +723,17 @@ def web_trigger_scope(root: Path, base: str) -> tuple[bool, bool, bool]:
     return web_changed, bridge_changed, server_changed
 
 
-def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=frozenset(), every=False
-                   ) -> tuple[list[str], dict[str, str], dict[str, str], str, str, list[str]]:
+def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=frozenset(), every=False,
+                   files: dict[str, list[str]] | None = None
+                   ) -> tuple[list[str], dict[str, str], dict[str, str], str, str, list[str], dict[str, list[str]]]:
     """Run conditional web/ gate checks (gen-look, web tests, view guards, npm run lint, and the self-hosted API test when the
     server changed) using local or shared node_modules -> (ran, failed: why, a line each, repro commands, why they could not
-    run, the output's tail, the wanted ones left out as ``skip`` names them: their result is reused). ``every``: also the
-    test files package.json does not declare."""
+    run, the output's tail, the wanted ones left out as ``skip`` names them: their result is reused, the test files node
+    named as failing per check). ``every``: also the test files package.json does not declare; ``files``: narrow a test
+    check to those files (existing ones only)."""
     web_dir = root / "web"
     if not (web_dir / "scripts").is_dir():
-        return [], {}, {}, "", "", []
+        return [], {}, {}, "", "", [], {}
 
     web_changed = False
     bridge_guard_changed = False
@@ -722,7 +741,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
     if only is None:
         web_changed, bridge_guard_changed, server_changed = web_trigger_scope(root, base)
         if not web_changed and not bridge_guard_changed:
-            return [], {}, {}, "", "", []
+            return [], {}, {}, "", "", [], {}
 
     gen_look = web_dir / "scripts" / "gen-look.mjs"
     pkg: dict | None = None
@@ -741,8 +760,12 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
             pkg = None
             has_lint = False
 
-    web_tests = discover_web_tests(web_dir, pkg, every)
-    view_guard_tests = [f"scripts/{name}" for name in WEB_VIEW_GUARD_TESTS if (web_dir / "scripts" / name).is_file()]
+    web_tests = ([rel for rel in files["web_core_tests"] if (web_dir / rel).is_file()]
+                 if files and "web_core_tests" in files else discover_web_tests(web_dir, pkg, every))
+    view_guard_tests = ([rel for rel in files["web_view_guards"] if (web_dir / rel).is_file()]
+                        if files and "web_view_guards" in files
+                        else [f"scripts/{name}" for name in WEB_VIEW_GUARD_TESTS
+                              if (web_dir / "scripts" / name).is_file()])
 
     if only is None:
         want_look = gen_look.is_file() and web_changed
@@ -762,12 +785,12 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
     want_look, want_tests, want_view_guards, want_lint, want_selfhost_api = (
         want and name not in skip for name, want in wanted.items())
     if not (want_look or want_tests or want_view_guards or want_lint or want_selfhost_api):
-        return [], {}, {}, "", "", reused
+        return [], {}, {}, "", "", reused, {}
 
     if not shutil.which("node"):
-        return [], {}, {}, "node is not on PATH; install Node 22+ before landing web/ changes", "", []
+        return [], {}, {}, "node is not on PATH; install Node 22+ before landing web/ changes", "", [], {}
     if (want_lint or want_selfhost_api) and not shutil.which("npm"):
-        return [], {}, {}, "npm is not on PATH; install Node 22+/npm before landing web/ changes", "", []
+        return [], {}, {}, "npm is not on PATH; install Node 22+/npm before landing web/ changes", "", [], {}
 
     shared: Path | None = None
     if want_tests or want_view_guards or want_lint or want_selfhost_api:
@@ -777,11 +800,12 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
             return ([], {}, {},
                     f"web/node_modules not found (checked {', '.join(checked)}); "
                     f"install shared dependencies once with `{hint}` or set COVEY_WEB_NODE_MODULES",
-                    "", reused)
+                    "", reused, {})
 
     ran: list[str] = []
     failed: dict[str, str] = {}
     repro: dict[str, str] = {}
+    failed_files: dict[str, list[str]] = {}
     tails: list[str] = []
     with web_node_modules(web_dir, shared):
         if want_look:
@@ -805,7 +829,8 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
                 continue
             ran.append(check_name)
             alias = web_dir / "scripts" / "alias.mjs"
-            cmd = ["node", *(["--import", "./scripts/alias.mjs"] if alias.is_file() else []), "--test", *test_files]
+            base_cmd = ["node", *(["--import", "./scripts/alias.mjs"] if alias.is_file() else []), "--test"]
+            cmd = [*base_cmd, *test_files]
             repro[check_name] = "(cd web && " + shlex.join(cmd) + ")"
             try:
                 res = subprocess.run(cmd, cwd=web_dir, stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -817,6 +842,9 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
                     lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
                     failed[check_name] = ("\n".join(failing_tests(res.stdout) or lines[:5])
                                           or f"exit code {res.returncode}")
+                    if hit := failing_test_files(res.stdout, test_files):
+                        failed_files[check_name] = hit
+                        repro[check_name] = "(cd web && " + shlex.join([*base_cmd, *hit]) + ")"
                     tails.extend(lines[-20:])
         for check_name, script, wanted, seconds in (("web_lint", "lint", want_lint, GATE_SECONDS),
                                                     ("web_selfhost_api", WEB_SELFHOST_API_SCRIPT, want_selfhost_api,
@@ -837,7 +865,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
                     failing = [line for line in lines if line.lstrip().startswith("✖")]
                     failed[check_name] = "\n".join((failing or lines)[:5]) or f"exit code {res.returncode}"
                     tails.extend(lines[-20:])
-    return ran, failed, repro, "", "\n".join(tails[-30:]), reused
+    return ran, failed, repro, "", "\n".join(tails[-30:]), reused, failed_files
 
 
 def _ext_package_root(folder: Path) -> Path:
@@ -1138,7 +1166,7 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
                     git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
             write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
                                           "phase": "web checks"})
-            web_ran, web_failed, _, web_env_err, web_tail, web_reused = run_web_checks(
+            web_ran, web_failed, _, web_env_err, web_tail, web_reused, _ = run_web_checks(
                 batch, base, skip=reusable_web_checks(batch, applied))
             if web_reused:
                 notes["web_reused"] = web_reused
@@ -1256,7 +1284,7 @@ def push(batch: Path, base: str, cwd, why: str, tries=3) -> tuple[str, bool] | N
             gate_env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(batch), os.environ.get("PYTHONPATH")]))})
             if run_taste_check(batch, moved, gate_env)[1] or run_extension_checks(batch, cwd)[1]:
                 return None
-            _, web_failed, _, web_env_err, _, _ = run_web_checks(batch, moved)
+            _, web_failed, _, web_env_err, _, _, _ = run_web_checks(batch, moved)
             if web_failed or web_env_err:
                 return None
             shown = "、".join(sorted(both)[:3]) + (f" 等 {len(both)} 个文件" if len(both) > 3 else "")
@@ -1405,7 +1433,7 @@ def gate(cwd=None) -> dict | None:
     ran, failed, repro = quick_checks(root, base_ref, cwd)
     if failed:
         refuse(failed, repro, "; the web checks did not run yet" if web_changed or bridge_guard_changed else "")
-    web_ran, web_failed, web_repro, web_env_err, _, _ = run_web_checks(root, base_ref)
+    web_ran, web_failed, web_repro, web_env_err, _, _, _ = run_web_checks(root, base_ref)
     if web_env_err:
         web_failed = {"web_env": web_env_err, **web_failed}
     if web_failed:
@@ -1493,21 +1521,27 @@ def check_tests(root: Path, fork: str, state: Path, cwd=None) -> dict:
 
 
 def check_web(root: Path, fork: str, state: Path, cwd=None) -> dict:
-    """``check``'s part "web": the hand-in's web checks, with every web test file. What fails runs once more, as
-    test_map.py does with a few failed modules, then where the branch left main."""
+    """``check``'s part "web": the hand-in's web checks, with every web test file. What fails runs once more (only the
+    failed test files when node named them, as test_map.py does with a few failed modules), then where the branch left
+    main."""
     base_ref = f"{REMOTE}/{MAIN}"
-    ran, failed, repro, env_err, _, _ = run_web_checks(root, base_ref, every=True)
+    ran, failed, repro, env_err, _, _, failed_files = run_web_checks(root, base_ref, every=True)
     if env_err:
         return {"ran": ran, "failed": {"web_env": env_err}, "repro": {}, "mains_own": []}
     first, mains = failed, []
     if first:
-        failed = run_web_checks(root, base_ref, only=set(first), every=True)[1]
+        _, failed, repro_again, again_err, _, _, failed_files = run_web_checks(
+            root, base_ref, only=set(first), every=True, files=failed_files)
+        if again_err:
+            failed = {"web_env": again_err, **failed}
+        repro.update(repro_again)
     red = set(failed)
     if red:
         with checkout_at(state, fork, cwd) as main:
-            failed, mains = split_failures(failed, run_web_checks(main, fork, only=red, every=True)[1])
-    return {"ran": ran, "failed": failed, "repro": {name: repro[name] for name in failed}, "mains_own": mains,
-            "flaky": [name for name in first if name not in red],
+            on_main = run_web_checks(main, fork, only=red, every=True, files=failed_files)[1]
+            failed, mains = split_failures(failed, on_main)
+    return {"ran": ran, "failed": failed, "repro": {name: repro[name] for name in failed if name in repro},
+            "mains_own": mains, "flaky": [name for name in first if name not in red],
             "web_checks": {**web_record(root), "passed": [name for name in ran if name not in red]} if ran else None}
 
 

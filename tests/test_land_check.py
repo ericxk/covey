@@ -106,6 +106,7 @@ class CheckTest(CheckCase):
         (self.clone / "web" / "node_modules" / "fake-dep" / "ok").write_text("1\n")
         # No script of package.json names this one: the batch does not run it, a page's own check does.
         once = WEB_TEST + ("const seen = process.env.FAKE_WEB_RUNS + '.once';\ntest('by itself', () => {\n"
+                           "  fs.appendFileSync(process.env.FAKE_WEB_RUNS, 'undeclared\\n');\n"
                            "  const again = fs.existsSync(seen);\n  fs.writeFileSync(seen, '1');\n"
                            "  assert.ok(again || !fs.existsSync(new URL('../ONCE', import.meta.url)));\n"
                            "  assert.ok(!fs.existsSync(new URL('../BROKEN', import.meta.url)));\n});\n")
@@ -116,13 +117,25 @@ class CheckTest(CheckCase):
         code, out = self.check(page)
         self.assertEqual(code, 0, out)
         self.assertIn("failed once and passed when run again: web_core_tests", out)
-        self.assertEqual(self.web_runs(runs), {"look": 1, "test": 2, "lint": 1})
+        # Only the failed file ran again; the sibling file that passed did not.
+        self.assertEqual(self.web_runs(runs), {"look": 1, "test": 1, "lint": 1})
+        self.assertEqual(runs.read_text().split().count("undeclared"), 2)
         self.hand_in(page)  # Its web checks go along, so the driver does not run them again either.
         self.assertEqual(land.queued(land.home(self.clone))[0]["web_checks"]["passed"],
                          ["web_gen_look", "web_core_tests", "web_lint"])
         broken = self.topic("broken", web__BROKEN="", **{"web__page.ts": "2\n"})
         self.assertEqual(self.check(broken)[0], 1)
-        self.assertEqual(self.record(broken)["parts"]["web"]["failed"], {"web_core_tests": "by itself"})
+        part = self.record(broken)["parts"]["web"]
+        self.assertEqual(part["failed"], {"web_core_tests": "by itself"})
+        self.assertIn("scripts/undeclared.test.mjs", part["repro"]["web_core_tests"])
+        self.assertNotIn("scripts/sensitivity.test.mjs", part["repro"]["web_core_tests"])
+        # A brand-new failing web test file is not on main: comparing on main skips it and keeps the failure.
+        added = self.topic("added", **{"web__scripts__brand-new.test.mjs": WEB_TEST + "test('new fail', () => { assert.ok(false); });\n"})
+        self.assertEqual(self.check(added)[0], 1)
+        self.assertEqual(self.record(added)["parts"]["web"]["failed"], {"web_core_tests": "new fail"})
+        # When a failure points to a helper outside the test file list, failing_test_files falls back to [].
+        self.assertEqual(land.failing_test_files("test at scripts/helper.mjs:4:1\ntest at scripts/a.test.mjs:2:1\n",
+                                                 ["scripts/a.test.mjs", "scripts/b.test.mjs"]), [])
 
     def test_a_run_cut_short_goes_on_where_it_stopped(self):
         where = self.topic("a", **{"x.txt": "x\n"})

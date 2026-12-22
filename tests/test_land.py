@@ -615,9 +615,9 @@ class LandTest(LandCase):
         server_ok = self.topic("server-ok", **{"web__server__main.ts": "export const ok = 2;\n"})
         shared_bad = self.topic("shared-bad", **{"web__shared__api.ts": "export const v = 1;\n", "BREAK_SELFHOST": "1\n"})
         with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
-            ran, failed, _, env_err, _, _ = land.run_web_checks(page_only, "origin/main")
+            ran, failed, _, env_err, _, _, _ = land.run_web_checks(page_only, "origin/main")
             self.assertEqual((ran, failed, env_err), (["web_gen_look", "web_lint"], {}, ""))
-            ran, failed, repro, env_err, _, _ = land.run_web_checks(server_ok, "origin/main")
+            ran, failed, repro, env_err, _, _, _ = land.run_web_checks(server_ok, "origin/main")
             self.assertEqual((ran, failed, env_err), (["web_gen_look", "web_lint", "web_selfhost_api"], {}, ""))
             self.assertEqual(repro["web_selfhost_api"], "(cd web && npm run test:selfhost-api)")
             with self.assertRaises(land.LandError) as caught:
@@ -680,7 +680,7 @@ class LandTest(LandCase):
         # 0. Positive path: editing web/ passes gen-look, all non-build test:* (skipping selfhost-api), and lint.
         wt_web_pass = self.topic("web-pass", **{"web__ok.txt": "clean\n"})
         with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
-            ran, failed, _, env_err, _, _ = land.run_web_checks(wt_web_pass, "origin/main")
+            ran, failed, _, env_err, _, _, _ = land.run_web_checks(wt_web_pass, "origin/main")
             self.assertEqual((ran, failed, env_err), (["web_gen_look", "web_core_tests", "web_lint"], {}, ""))
             self.hand_in(wt_web_pass)
             self.assertEqual(land.drive(cwd=self.clone), 0)
