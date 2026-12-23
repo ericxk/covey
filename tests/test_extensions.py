@@ -298,6 +298,19 @@ class ManifestTest(ExtensionCase):
         self.assertEqual((found.harnesses, found.providers, found.retired_prefixes, found.retired_harnesses),
                          ({}, (), {}, {}))
 
+    def test_browser_lna_origins_setting_registered_and_empty_by_default(self):
+        self.assertIn("browser_lna_origins", extensions.SETTING_NAMES)
+        with mock.patch.object(extensions, "manifests", lambda: ()):
+            self.assertEqual(extensions.setting("browser_lna_origins", ""), "")
+        make_package(
+            self.root / "extensions",
+            manifest='SETTINGS = {"browser_lna_origins": "cloud.example.com,.corp.example.com"}\n',
+            features=None,
+        )
+        loaded = self.load(COVEY_EXTENSIONS=PACKAGE)
+        with mock.patch.object(extensions, "manifests", lambda: loaded):
+            self.assertEqual(extensions.setting("browser_lna_origins", ""), "cloud.example.com,.corp.example.com")
+
     def test_the_small_tables_are_read_and_checked(self):
         make_package(self.root / "extensions", features=None, manifest="""
             WORK_MODES = {"m1": ["One", "first"], "m2": ["Two", "second"]}

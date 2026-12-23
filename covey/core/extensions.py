@@ -86,6 +86,10 @@ SETTING_NAMES = {
                     "DEFAULT_DEPLOY_NOTES; not for a read-only turn",
     "plugin_markets": "core/plugin_market.py: JSON array string of additional static plugin market definitions",
     "legacy_migrations": "service/plugin_migrate.py: JSON string or package-relative JSON path declaring legacy manual paths/skills to migrate",
+    "browser_lna_origins": (
+        "service/browser_host.py: comma- or whitespace-separated trusted HTTPS hosts/suffixes "
+        "(e.g. 'cloud.example.com,.corp.example.com') granted Chromium Local Network Access per origin"
+    ),
 }
 # compat: variables of features that were taken out -> the feature; still set, they are ignored and the Bridge logs one
 # line for each (``unused_env``). Paseo (the covey_paseo extension) was taken out.

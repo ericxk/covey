@@ -10,10 +10,13 @@ library only.
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import json
 import os
+import re
 import socket
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,6 +32,19 @@ SOCKET = "browser.sock"
 MCP_SERVER = "bridge_browser"  # The turn's MCP server of the browser tools: mcp__bridge_browser__<tool> in Claude Code.
 NO_BROWSER_LIMITS = frozenset({CONSULT, PROXY, READ, LEAD})
 PING_SECONDS = 1  # A turn's start waits at most this long on a service that took the ping but has not answered.
+_DNS_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_NUMERIC_LABEL = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)$")
+
+
+@dataclass(frozen=True)
+class LnaRules:
+    """Trusted HTTPS hostnames and leading-dot suffixes allowed Chromium Local Network Access."""
+
+    exact: tuple[str, ...] = ()
+    suffixes: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.exact or self.suffixes)
 
 
 class Unreachable(OSError):
@@ -134,6 +150,71 @@ def origin_of(url) -> str:
         host = f"[{host}]"
     default = {"http": 80, "https": 443}[parts.scheme]
     return f"{parts.scheme}://{host}" + (f":{port}" if port and port != default else "")
+
+
+def _valid_lna_host(host: str) -> bool:
+    if not host or len(host) > 253 or "." not in host:
+        return False
+    labels = host.split(".")
+    if len(labels) < 2 or not all(_DNS_LABEL.fullmatch(label) for label in labels):
+        return False
+    if labels[-1].isdigit() or all(_NUMERIC_LABEL.fullmatch(label) for label in labels):
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return False
+
+
+def parse_lna_rules(raw: str | None) -> LnaRules:
+    """Parse comma- or whitespace-separated trusted HTTPS hosts and suffixes; unsafe or malformed entries are ignored.
+
+    Accepts exact hostnames (``cloud.example.com``) and leading-dot suffixes (``.example.com``, normalizing
+    ``*.example.com`` to ``.example.com``). Rejects empty tokens, bare wildcards, single-label/bare TLDs, IP
+    literals, schemes, ports and paths.
+    """
+    exact: list[str] = []
+    suffixes: list[str] = []
+    seen_exact: set[str] = set()
+    seen_suffixes: set[str] = set()
+    for item in re.split(r"[\s,]+", str(raw or "")):
+        token = item.strip().lower()
+        if not token:
+            continue
+        if token.startswith("*."):
+            token = "." + token[2:]
+        if token.startswith("."):
+            host = token[1:]
+            if _valid_lna_host(host):
+                suffix = "." + host
+                if suffix not in seen_suffixes:
+                    seen_suffixes.add(suffix)
+                    suffixes.append(suffix)
+        elif _valid_lna_host(token):
+            if token not in seen_exact:
+                seen_exact.add(token)
+                exact.append(token)
+    return LnaRules(tuple(exact), tuple(suffixes))
+
+
+def match_lna_origin(url: str, rules: LnaRules) -> str:
+    """Return exact ``https://host[:port]`` when ``url`` is HTTPS and matches ``rules``, else ''."""
+    if not rules:
+        return ""
+    try:
+        parts = urlsplit(str(url or "").strip())
+        port = parts.port
+    except ValueError:
+        return ""
+    if parts.scheme != "https" or not parts.hostname:
+        return ""
+    host = parts.hostname.lower()
+    if not _valid_lna_host(host):
+        return ""
+    if host not in rules.exact and not any(host.endswith(suffix) for suffix in rules.suffixes):
+        return ""
+    return f"https://{host}" + (f":{port}" if port and port != 443 else "")
 
 
 def ping(home_dir: Path, timeout: float = 3) -> dict:

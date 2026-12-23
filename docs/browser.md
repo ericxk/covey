@@ -40,6 +40,7 @@
 - 页面里点开新标签页（`target=_blank`、`window.open`）时，新页面成为这个话题的当前页，最多留 3 个，旧的先关。
 - 画面固定 1280×800，中文、东八区。
 - 上网走 Bridge 服务环境里的代理（`HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`，服务起常驻浏览器时原样带过去，Chromium 自己读），不用给常驻浏览器另配代理。
+- 内网访问按源放行：默认零放行，不对任何站点授予 Chromium 的 Local Network Access 权限。扩展可在 manifest 的 `SETTINGS` 里通过 `browser_lna_origins` 声明受信任的 HTTPS 域名或后缀（逗号或空白分隔，如 `cloud.example.com,.corp.example.com`，兼容 `*.example.com` 写法；拒绝 `http`、通配符 `*`、裸顶级域与 IP 地址）。常驻浏览器只按精确的 `https://host[:port]` 源在启动预授精确域名、导航前、3xx 导航重定向、导航请求与新开弹窗时自动授权，并在浏览器关闭时清空记录；Manager 拉起常驻浏览器时会透传 `COVEY_EXTENSIONS` 与 `COVEY_EXTENSION_PATH`。
 - 网页打不开时（代理连不通、域名解析不了、证书不对等），`browser_open` 告诉 Harness 打不开的是哪个地址（跳转过去的那个也算）、原因是什么，附上 `net::ERR_…` 原码。headless shell 自己的错误页是空白的，常驻浏览器把它改写成同样内容的说明页，网页签里看得到；刷新会重试原地址。
 
 ## 驾驶权

@@ -23,7 +23,7 @@ from covey.app.turns.runs import Runs
 from covey.backends.agy import home as agy_home
 from covey.backends.claude import argv as claude_argv
 from covey.backends.codex import appserver
-from covey.core import browser_client, browser_drive, browser_mcp, plugin_inject
+from covey.core import browser_client, browser_drive, browser_mcp, extensions, plugin_inject
 from covey.core.browser_drive import APPROVE, CONFIRM, DENY, DONE, FREE, HANDOFF, HARNESS, HUMAN, Drive
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 from covey.core.state import write_json
@@ -447,6 +447,23 @@ class ManagerTest(unittest.TestCase):
         starts = self.starts()
         self.assertEqual(len(starts), 1)
         self.assertNotIn("must-not-reach", starts[0])  # Not the Manager's whole environment.
+
+    def test_wanted_forwards_extension_env_keys_and_drops_secrets(self):
+        self.assertIn(extensions.ENABLED_ENV, browser_host.BROWSER_ENV_KEYS)
+        self.assertIn(extensions.PATH_ENV, browser_host.BROWSER_ENV_KEYS)
+        self.manifest()
+        base_env = {
+            "COVEY_EXTENSIONS": "ext_a",
+            "COVEY_EXTENSION_PATH": "/opt/ext",
+            "SECRET_TOKEN": "must-not-reach-the-browser",
+            "HTTPS_PROXY": "http://proxy.example.test:8080",
+        }
+        got = browser_host.wanted(self.root, base_env, lambda base, saved: {**base, **saved})
+        self.assertIsNotNone(got)
+        self.assertEqual(got["env"].get("COVEY_EXTENSIONS"), "ext_a")
+        self.assertEqual(got["env"].get("COVEY_EXTENSION_PATH"), "/opt/ext")
+        self.assertEqual(got["env"].get("HTTPS_PROXY"), "http://proxy.example.test:8080")
+        self.assertNotIn("SECRET_TOKEN", got["env"])
 
     def test_replaced_once_idle_when_its_code_changed(self):
         self.manifest()
@@ -875,6 +892,295 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(backup.is_file())
         self.assertEqual(backup.stat().st_ino, old_ino)
         self.assertNotEqual(svc_log.stat().st_ino, old_ino)
+
+    def _make_fake_lna_context(self, grant_impl=None, cdp_send=None):
+        events = []
+        handlers = {}
+        cdp_session = mock.Mock(
+            send=mock.AsyncMock(side_effect=cdp_send),
+            detach=mock.AsyncMock(),
+        )
+        fake_browser = mock.Mock(new_browser_cdp_session=mock.AsyncMock(return_value=cdp_session))
+        context = mock.Mock()
+        context.pages = []
+        context.browser = fake_browser
+        context.on = mock.Mock(side_effect=lambda name, cb: handlers.__setitem__(name, cb))
+        context.route = mock.AsyncMock()
+        context.close = mock.AsyncMock()
+        if grant_impl is None:
+            context.grant_permissions = mock.AsyncMock(
+                side_effect=lambda perms, origin=None: events.append(("grant", tuple(perms), origin))
+            )
+        else:
+            context.grant_permissions = mock.AsyncMock(side_effect=grant_impl)
+        fake_pw = mock.Mock()
+        fake_pw.chromium = mock.Mock(launch_persistent_context=mock.AsyncMock(return_value=context))
+        return fake_pw, context, handlers, events, fake_browser, cdp_session
+
+    async def test_lna_zero_grant_by_default_and_four_point_triggers_with_dedup_and_reset(self):
+        self.assertIn(browser_host.LNA_SETTING, extensions.SETTING_NAMES)
+
+        # 1. Default empty setting: zero grants, no request/response/route hooks attached.
+        fake_pw, context, handlers, events, _, _ = self._make_fake_lna_context()
+        self.host.playwright = fake_pw
+        with mock.patch.object(browser_host.extensions, "setting", return_value=""):
+            await self.host.browser()
+        self.assertEqual(events, [])
+        self.assertNotIn("request", handlers)
+        self.assertNotIn("response", handlers)
+        context.route.assert_not_called()
+        await self.host.close_browser("reset")
+
+        # 2. Configured rules: exact startup pre-grant + explicit goto + 3xx/request + popup + dedup.
+        fake_pw, context, handlers, events, _, _ = self._make_fake_lna_context()
+        self.host.playwright = fake_pw
+        with mock.patch.object(browser_host.extensions, "setting", return_value="cloud.example.com, *.corp.example.com"):
+            await self.host.browser()
+
+        # Point 1: exact hostname pre-granted; suffix rule not pre-granted; context.route never used.
+        self.assertEqual(events, [("grant", ("local-network-access",), "https://cloud.example.com")])
+        self.assertIn("request", handlers)
+        self.assertIn("response", handlers)
+        self.assertIn("page", handlers)
+        context.route.assert_not_called()
+
+        # Point 2: explicit goto call sites (t_open, oneshot, input go) grant BEFORE page.goto.
+        class NavPage(FakePage):
+            def __init__(self, url="about:blank"):
+                super().__init__(events, url=url)
+                self.main_frame = mock.Mock(url=url)
+
+            def on(self, event, callback):
+                pass
+
+            async def goto(self, url, **kwargs):
+                events.append(("goto", url))
+                self.url = url
+
+            async def wait_for_load_state(self, state, **kwargs):
+                pass
+
+            async def evaluate(self, script, *args):
+                if script == browser_host.SNAPSHOT_JS:
+                    return {"lines": ["ok"], "more": 0, "frames": 0}
+                if script == browser_host.BODY_TEXT:
+                    return "hello " * 80
+                return 480
+
+            async def title(self):
+                return "Title"
+
+        page_open = NavPage()
+        page_oneshot = NavPage()
+        context.new_page = mock.AsyncMock(side_effect=[page_open, page_oneshot])
+
+        # t_open with matching suffix subdomain grants BEFORE goto; non-matching & http do not grant.
+        events.clear()
+        answer = await self.service.tools.call("T1", "browser_open", {"url": "https://a.corp.example.com:8443/home"})
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(events, [
+            ("grant", ("local-network-access",), "https://a.corp.example.com:8443"),
+            ("goto", "https://a.corp.example.com:8443/home"),
+        ])
+
+        events.clear()
+        answer = await self.service.tools.call("T1", "browser_open", {"url": "http://b.corp.example.com/plain"})
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(events, [("goto", "http://b.corp.example.com/plain")])
+
+        # oneshot grants before goto.
+        events.clear()
+        oneshot_res = await self.service.c_oneshot({"url": "https://c.corp.example.com/view", "timeout": 1}, None, None)
+        self.assertTrue(oneshot_res["ok"], oneshot_res)
+        self.assertEqual(events, [
+            ("grant", ("local-network-access",), "https://c.corp.example.com"),
+            ("goto", "https://c.corp.example.com/view"),
+        ])
+
+        # Service.input go grants before goto.
+        events.clear()
+        self.host.sessions["T1"].drive.takeover()
+        go_res = await self.service.human("T1", "input", {"events": [{"type": "go", "url": "https://d.corp.example.com/x"}]})
+        self.assertTrue(go_res["ok"], go_res)
+        self.assertEqual(events, [
+            ("grant", ("local-network-access",), "https://d.corp.example.com"),
+            ("goto", "https://d.corp.example.com/x"),
+        ])
+
+        # Point 3: response (3xx navigation Location) and request (navigation only).
+        events.clear()
+        nav_req_302 = mock.Mock(is_navigation_request=mock.Mock(return_value=True))
+        resp_302 = mock.Mock(
+            status=302,
+            url="https://sso.example.org/login",
+            headers={"Location": "https://e.corp.example.com/callback"},
+            request=nav_req_302,
+        )
+        sub_req_302 = mock.Mock(is_navigation_request=mock.Mock(return_value=False))
+        resp_sub_302 = mock.Mock(
+            status=302,
+            url="https://sso.example.org/asset",
+            headers={"location": "https://ignored-sub.corp.example.com/a.js"},
+            request=sub_req_302,
+        )
+        resp_200 = mock.Mock(
+            status=200,
+            url="https://sso.example.org/ok",
+            headers={"location": "https://ignored-200.corp.example.com/"},
+            request=nav_req_302,
+        )
+        handlers["response"](resp_sub_302)
+        handlers["response"](resp_200)
+        handlers["response"](resp_302)
+
+        nav_req = mock.Mock(url="https://f.corp.example.com/page", is_navigation_request=mock.Mock(return_value=True))
+        sub_req = mock.Mock(url="https://ignored-req.corp.example.com/x.js", is_navigation_request=mock.Mock(return_value=False))
+        handlers["request"](sub_req)
+        handlers["request"](nav_req)
+
+        # Point 4: new popup page URL.
+        popup = mock.Mock(url="https://g.corp.example.com/pop", opener=mock.AsyncMock(return_value=None))
+        handlers["page"](popup)
+        await asyncio.sleep(0.05)
+
+        self.assertEqual(events, [
+            ("grant", ("local-network-access",), "https://e.corp.example.com"),
+            ("grant", ("local-network-access",), "https://f.corp.example.com"),
+            ("grant", ("local-network-access",), "https://g.corp.example.com"),
+        ])
+
+        # Concurrent deduplication: two simultaneous ensure_lna calls for same new origin issue only one grant.
+        gate = asyncio.Event()
+        slow_calls = []
+
+        async def slow_grant(perms, origin=None):
+            slow_calls.append((tuple(perms), origin))
+            await gate.wait()
+
+        context.grant_permissions = mock.AsyncMock(side_effect=slow_grant)
+        t1 = asyncio.create_task(self.host.ensure_lna("https://h.corp.example.com/1"))
+        t2 = asyncio.create_task(self.host.ensure_lna("https://h.corp.example.com/2"))
+        await asyncio.sleep(0.02)
+        self.assertEqual(len(slow_calls), 1)
+        self.assertIn("https://h.corp.example.com", self.host._lna_pending)
+        gate.set()
+        self.assertEqual(await asyncio.gather(t1, t2), [True, True])
+        self.assertEqual(len(slow_calls), 1)
+        # Already granted: calling again does not invoke grant_permissions.
+        self.assertTrue(await self.host.ensure_lna("https://h.corp.example.com/3"))
+        self.assertEqual(len(slow_calls), 1)
+
+        # Reset on close_browser and on_context_close.
+        await self.host.close_browser("done")
+        self.assertEqual(self.host._lna_granted, set())
+        self.assertEqual(self.host._lna_pending, {})
+
+        # Restart and verify unexpected context close also resets LNA state.
+        fake_pw2, context2, handlers2, events2, _, _ = self._make_fake_lna_context()
+        self.host.playwright = fake_pw2
+        with mock.patch.object(browser_host.extensions, "setting", return_value="cloud.example.com"):
+            await self.host.browser()
+        self.assertEqual(events2, [("grant", ("local-network-access",), "https://cloud.example.com")])
+        self.assertIn("https://cloud.example.com", self.host._lna_granted)
+        handlers2["close"](context2)
+        self.assertEqual(self.host._lna_granted, set())
+        self.assertEqual(self.host._lna_pending, {})
+
+    async def test_lna_unknown_permission_falls_back_to_long_lived_browser_cdp_session(self):
+        cdp_calls = []
+
+        async def fail_unknown(perms, origin=None):
+            raise RuntimeError(f"BrowserContext.grant_permissions: Unknown permission: {perms[0]}")
+
+        async def record_cdp(method, params):
+            cdp_calls.append((method, params))
+
+        fake_pw, context, _, _, fake_browser, cdp_session = self._make_fake_lna_context(
+            grant_impl=fail_unknown, cdp_send=record_cdp,
+        )
+        self.host.playwright = fake_pw
+        with mock.patch.object(browser_host.extensions, "setting", return_value="cloud.example.com,.corp.example.com"), \
+                mock.patch.object(browser_host, "log") as logged:
+            await self.host.browser()
+            self.assertTrue(await self.host.ensure_lna("https://sub.corp.example.com/app"))
+            self.assertTrue(await self.host.ensure_lna("https://sub.corp.example.com/other"))
+
+        # grant_permissions failed once, fallback logged once, single long-lived browser CDP session created & kept open.
+        self.assertEqual(context.grant_permissions.await_count, 1)
+        self.assertEqual(fake_browser.new_browser_cdp_session.await_count, 1)
+        cdp_session.detach.assert_not_called()
+        fallback_logs = [call.args[0] for call in logged.call_args_list if "falling back to browser CDP" in call.args[0]]
+        self.assertEqual(len(fallback_logs), 1)
+        self.assertEqual(cdp_calls, [
+            ("Browser.setPermission", {
+                "permission": {"name": "local-network-access"},
+                "setting": "granted",
+                "origin": "https://cloud.example.com",
+            }),
+            ("Browser.setPermission", {
+                "permission": {"name": "local-network-access"},
+                "setting": "granted",
+                "origin": "https://sub.corp.example.com",
+            }),
+        ])
+
+        # Closing browser detaches the long-lived CDP session and resets fallback flags.
+        await self.host.close_browser("done")
+        self.assertEqual(cdp_session.detach.await_count, 1)
+        self.assertIsNone(self.host._lna_cdp)
+        self.assertFalse(self.host._lna_fallback)
+        self.assertFalse(self.host._lna_fallback_logged)
+
+
+class LnaWhitelistTest(unittest.TestCase):
+    def test_parse_lna_rules_normalizes_valid_entries_and_rejects_unsafe_inputs(self):
+        self.assertEqual(browser_client.parse_lna_rules(""), browser_client.LnaRules())
+        self.assertEqual(browser_client.parse_lna_rules(None), browser_client.LnaRules())
+        self.assertFalse(bool(browser_client.parse_lna_rules("   , , \n ")))
+
+        rules = browser_client.parse_lna_rules(
+            "Cloud.Example.com, .Corp.Example.com\n*.Example.com cloud.example.com .example.com"
+        )
+        self.assertEqual(rules.exact, ("cloud.example.com",))
+        self.assertEqual(rules.suffixes, (".corp.example.com", ".example.com"))
+        self.assertTrue(bool(rules))
+
+        unsafe = (
+            "", "*", "*.", ".", ".com", "*.com", "com", "localhost", ".localhost",
+            "127.0.0.1", ".127.0.0.1", "*.127.0.0.1", "0177.0.0.1", "127.1", "0x7f.0.0.0x1",
+            "::1", "[::1]", "2001:db8::1", "::ffff:127.0.0.1",
+            "http://cloud.example.com", "https://cloud.example.com", "cloud.example.com:8443",
+            "cloud.example.com/path", "a.*.example.com", "..example.com", "cloud.example.com.",
+            "-bad.example.com", "bad-.example.com", "a..example.com",
+        )
+        for bad in unsafe:
+            self.assertEqual(browser_client.parse_lna_rules(bad), browser_client.LnaRules(), repr(bad))
+
+    def test_match_lna_origin_requires_https_and_exact_origin(self):
+        rules = browser_client.parse_lna_rules("cloud.example.com, *.corp.example.com")
+        self.assertEqual(browser_client.match_lna_origin("https://Cloud.Example.COM/net?a=1#b", rules), "https://cloud.example.com")
+        self.assertEqual(browser_client.match_lna_origin("https://cloud.example.com:443/x", rules), "https://cloud.example.com")
+        self.assertEqual(browser_client.match_lna_origin("https://cloud.example.com:8443/x", rules), "https://cloud.example.com:8443")
+        self.assertEqual(browser_client.match_lna_origin("https://app.corp.example.com/x", rules), "https://app.corp.example.com")
+        self.assertEqual(browser_client.match_lna_origin("https://a.b.corp.example.com:9443/", rules), "https://a.b.corp.example.com:9443")
+
+        rejected = (
+            "http://cloud.example.com/",
+            "http://app.corp.example.com/",
+            "https://corp.example.com/",
+            "https://badcorp.example.com/",
+            "https://other.example.net/",
+            "https://127.0.0.1/",
+            "https://[::1]/",
+            "wss://cloud.example.com/",
+            "about:blank",
+            "chrome-error://chromewebdata/",
+            "https://cloud.example.com:99999/",
+            "",
+        )
+        for url in rejected:
+            self.assertEqual(browser_client.match_lna_origin(url, rules), "", repr(url))
+        self.assertEqual(browser_client.match_lna_origin("https://cloud.example.com/", browser_client.LnaRules()), "")
 
 
 class UnreachablePage(FakePage):

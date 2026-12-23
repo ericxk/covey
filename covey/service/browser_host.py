@@ -68,9 +68,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
-from covey.core import browser_client, browser_drive, browser_env
+from covey.core import browser_client, browser_drive, browser_env, extensions
 from covey.service import browser_live
 from covey.core import env as cenv
 from covey.core.browser_drive import APPROVE, CONFIRM, DENY, FREE, HANDOFF, HUMAN, Drive, clip
@@ -155,9 +155,12 @@ CODE_TIERS = (
 )
 # What the service's process gets of a service's environment (``wanted``): where things are, the proxies, the locale.
 BROWSER_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_CACHE_HOME", "XDG_STATE_HOME",
-                              "COVEY_DATA_HOME", browser_env.PYTHON_ENV, browser_env.EXECUTABLE,
+                              "COVEY_DATA_HOME", extensions.ENABLED_ENV, extensions.PATH_ENV,
+                              browser_env.PYTHON_ENV, browser_env.EXECUTABLE,
                               "PLAYWRIGHT_BROWSERS_PATH", "LD_LIBRARY_PATH", "NO_PROXY", "no_proxy",
                               browser_live.PORT_ENV})
+LNA_SETTING = "browser_lna_origins"
+LNA_PERMISSION = "local-network-access"
 RELEASE = Path(__file__).resolve().parents[2]  # The release (checkout) this code is in.
 ENTRY = Path("bin") / "covey_browser.py"
 
@@ -393,6 +396,14 @@ class Host:
         self.written = -1
         self.changes = asyncio.Condition()
         self.live = None  # The 直连实时通道 (browser_live.LiveServer) once it listens or failed to.
+        # Per-context Local Network Access grants: cleared whenever Chromium closes or exits.
+        self._lna_rules = browser_client.LnaRules()
+        self._lna_granted: set[str] = set()
+        self._lna_pending: dict[str, asyncio.Event] = {}
+        self._lna_cdp = None
+        self._lna_cdp_lock = asyncio.Lock()
+        self._lna_fallback = False
+        self._lna_fallback_logged = False
 
     # The profile and Chromium --------------------------------------------------------------
 
@@ -505,14 +516,129 @@ class Host:
             except BaseException:
                 self.drop_profile()
                 raise
+            self._reset_lna()
+            self._lna_rules = self._load_lna_rules()
             self.context.on("page", self.on_page)
             self.context.on("close", self.on_context_close)
+            if self._lna_rules:
+                # Never attach context.route(...) on a persistent context: Chromium 141 headless_shell stalls popups.
+                self.context.on("request", self.on_request)
+                self.context.on("response", self.on_response)
             for page in list(self.context.pages):  # The blank tab a persistent context opens with.
                 await page.close()
+            for host in self._lna_rules.exact:
+                await self.ensure_lna(f"https://{host}")
             self.idle_since = time.monotonic()  # Not closed as idle before the page it was started for opens.
             log(f"chromium started in {time.monotonic() - started:.1f}s")
             await self.changed()
             return self.context
+
+    def _reset_lna(self) -> None:
+        self._lna_rules = browser_client.LnaRules()
+        self._lna_granted.clear()
+        for done in self._lna_pending.values():
+            done.set()
+        self._lna_pending.clear()
+        self._lna_cdp = None
+        self._lna_fallback = False
+        self._lna_fallback_logged = False
+
+    def _load_lna_rules(self) -> browser_client.LnaRules:
+        try:
+            raw = extensions.setting(LNA_SETTING, "")
+        except Exception as exc:  # noqa: BLE001 - degrade to zero grants rather than blocking browser startup
+            log(f"lna setting unavailable: {type(exc).__name__}: {clip(exc, 200)}")
+            return browser_client.LnaRules()
+        return browser_client.parse_lna_rules(raw)
+
+    async def _grant_lna_cdp(self, context, origin: str) -> bool:
+        if not origin or "*" in origin:
+            return False
+        async with self._lna_cdp_lock:
+            if self.context is not context:
+                return False
+            cdp = self._lna_cdp
+            if cdp is None:
+                browser = getattr(context, "browser", None)
+                if browser is None or not hasattr(browser, "new_browser_cdp_session"):
+                    log(f"lna browser CDP fallback unavailable for {origin}: context has no browser")
+                    return False
+                cdp = await browser.new_browser_cdp_session()
+                if self.context is not context:
+                    with contextlib.suppress(Exception):
+                        await cdp.detach()
+                    return False
+                self._lna_cdp = cdp
+        await cdp.send("Browser.setPermission", {
+            "permission": {"name": LNA_PERMISSION},
+            "setting": "granted",
+            "origin": origin,
+        })
+        return True
+
+    async def ensure_lna(self, url: str) -> bool:
+        """Grant Chromium Local Network Access to ``url``'s exact HTTPS origin when it matches configured LNA rules."""
+        context = self.context
+        if context is None or not self._lna_rules:
+            return False
+        origin = browser_client.match_lna_origin(url, self._lna_rules)
+        if not origin:
+            return False
+        if origin in self._lna_granted:
+            return True
+        waiting = self._lna_pending.get(origin)
+        if waiting is not None:
+            await waiting.wait()
+            return self.context is context and origin in self._lna_granted
+        done = asyncio.Event()
+        self._lna_pending[origin] = done
+        try:
+            granted = False
+            if self._lna_fallback:
+                granted = await self._grant_lna_cdp(context, origin)
+            else:
+                try:
+                    await context.grant_permissions([LNA_PERMISSION], origin=origin)
+                    granted = True
+                except Exception as exc:  # noqa: BLE001 - older Playwright raises Unknown permission; fall back to CDP
+                    if "unknown permission" not in str(exc).lower():
+                        raise
+                    self._lna_fallback = True
+                    if not self._lna_fallback_logged:
+                        self._lna_fallback_logged = True
+                        log(f"lna grant_permissions unsupported, falling back to browser CDP: {clip(exc, 200)}")
+                    granted = await self._grant_lna_cdp(context, origin)
+            if granted and self.context is context:
+                self._lna_granted.add(origin)
+                return True
+            return False
+        except Exception as exc:  # noqa: BLE001 - LNA grant failure must not break page navigation
+            log(f"lna grant failed for {origin}: {type(exc).__name__}: {clip(exc, 200)}")
+            return False
+        finally:
+            if self._lna_pending.get(origin) is done:
+                del self._lna_pending[origin]
+            done.set()
+
+    def _schedule_lna(self, url: str) -> None:
+        if self.context is None or not self._lna_rules:
+            return
+        origin = browser_client.match_lna_origin(url, self._lna_rules)
+        if not origin or origin in self._lna_granted or origin in self._lna_pending:
+            return
+        task = asyncio.ensure_future(self.ensure_lna(origin))
+        task.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+
+    def on_request(self, request) -> None:
+        if request.is_navigation_request():
+            self._schedule_lna(request.url)
+
+    def on_response(self, response) -> None:
+        if 300 <= response.status < 400 and response.request.is_navigation_request():
+            headers = response.headers if isinstance(response.headers, dict) else {}
+            location = next((value for key, value in headers.items() if key.lower() == "location"), "")
+            if location:
+                self._schedule_lna(urljoin(response.url, location))
 
     async def close_browser(self, why: str) -> int:
         """Close Chromium and give the profile up once it is closed (never while it starts or closes); the topics whose
@@ -521,6 +647,11 @@ class Host:
             count = sum(len(session.pages) for session in self.sessions.values())
             self.drop_sessions(list(self.sessions), why)
             context, self.context = self.context, None
+            cdp = self._lna_cdp
+            self._reset_lna()
+            if cdp is not None:
+                with contextlib.suppress(Exception):
+                    await cdp.detach()
             if context is not None:
                 self.closing = True
                 try:
@@ -555,10 +686,12 @@ class Host:
         log("chromium went away")
         self.drop_sessions(list(self.sessions), "浏览器意外退出过，之前的网页没了")
         self.context = None
+        self._reset_lna()
         self.drop_profile()
         asyncio.ensure_future(self.changed())
 
     def on_page(self, page) -> None:
+        self._schedule_lna(getattr(page, "url", ""))
         asyncio.ensure_future(self.adopt(page))
 
     async def adopt(self, page) -> None:
@@ -569,6 +702,7 @@ class Host:
             return
         if opener is None:
             return  # One the service opened itself.
+        self._schedule_lna(getattr(page, "url", ""))
         for session in self.sessions.values():
             if opener in session.pages:
                 session.pages.append(page)
@@ -941,6 +1075,7 @@ class Tools:
         async with self.driving(session) as page:
             note = ""
             session.failed.pop(page, None)  # Only this navigation's failure is told.
+            await self.host.ensure_lna(url)
             try:
                 await page.goto(url, wait_until="domcontentloaded", timeout=NAV_MS)
             except Exception as exc:  # noqa: BLE001 - a slow page still shows what it has
@@ -1188,6 +1323,7 @@ class Service:
             page = None
             try:
                 page = await (await host.browser()).new_page()
+                await host.ensure_lna(url)
                 try:
                     await page.goto(url, wait_until="commit", timeout=60000)
                 except Exception as exc:  # noqa: BLE001 - its caller tells a certificate's refusal from the rest
@@ -1343,7 +1479,9 @@ class Service:
                     raise Failure(f"cmd 只能是 {'、'.join(EDITS)}、copy、cut 由各自的事件做", "bad_args")
                 await page.evaluate("(name) => document.execCommand(name)", name)
             elif kind == "go":
-                await page.goto(check_url(event.get("url")), wait_until="commit", timeout=NAV_MS)
+                target = check_url(event.get("url"))
+                await self.host.ensure_lna(target)
+                await page.goto(target, wait_until="commit", timeout=NAV_MS)
             elif kind in ("back", "forward", "reload"):
                 await {"back": page.go_back, "forward": page.go_forward, "reload": page.reload}[kind](timeout=NAV_MS)
             elif kind == "resize":
