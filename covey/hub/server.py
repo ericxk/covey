@@ -265,6 +265,7 @@ class HubServer:
             if self.draining:
                 return
             self.ws_hub.check_bridge_liveness()
+            await self.ws_hub.refresh_unread_bridges()
 
     async def start(self) -> None:
         """Bind loopback HTTP, optional public HTTPS, 0600 ctrl UDS and 0600 tunnel UDS."""

@@ -14,6 +14,7 @@ import json
 import logging
 import time
 from collections import deque
+from collections.abc import Callable
 
 from covey.hub import protocol, read_views, state_bridge, ws_proto
 
@@ -60,6 +61,11 @@ class _BotCursor:
     bridge_enabled: bool = False
     bridge_doc: dict[str, object] | None = None
     bridge_last_key: tuple[object, ...] | None = None
+    bridge_unread: bool = False  # The last read of the heartbeat failed: ``bridge_doc`` is older than the page database.
+
+
+def _encode_frame(payload: dict) -> bytes:
+    return ws_proto.encode(ws_proto.TEXT, json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
 def _change_row_to_delta(bot_id: str, generation: str, row: dict) -> dict:
@@ -124,10 +130,13 @@ class WsSession:
         self._drop_pending = False
 
     def enqueue_json(self, payload: dict) -> bool:
-        """Encode ``payload`` as a WS TEXT frame and enqueue if within frame/byte bounds; evict on overflow."""
+        """Encode ``payload`` for this session alone and enqueue it; a frame for many goes through ``WsHub._broadcast``."""
+        return self.enqueue_encoded(_encode_frame(payload))
+
+    def enqueue_encoded(self, frame: bytes) -> bool:
+        """Enqueue one encoded WS TEXT frame if within frame/byte bounds; evict on overflow."""
         if self.closed.is_set():
             return False
-        frame = ws_proto.encode(ws_proto.TEXT, json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         if (
             len(self._queue) + 1 > self.hub.max_outbound_frames
             or self._queued_bytes + len(frame) > self.hub.max_outbound_bytes
@@ -454,12 +463,20 @@ class WsHub:
         }
 
     def remove_bot(self, bot_id: str) -> None:
-        """Drop cursor state and replay buffer for an unmounted bot."""
+        """Drop cursor state and replay buffer for an unmounted bot and tell its pages the Bridge is gone."""
         key = str(bot_id or "")
         if not key:
             return
-        self._cursors.pop(key, None)
+        cursor = self._cursors.pop(key, None)
         self._refresh_primary_bot_id()
+        if cursor is None or not cursor.bridge_enabled:
+            return
+        cursor.bridge_doc = None
+        self._maybe_broadcast_bridge(cursor)
+        # A page shows the last ``bridge`` frame it got, whichever bot it was about: end on the bots still mounted.
+        for other in self._cursors.values():
+            other.bridge_last_key = None
+            self._maybe_broadcast_bridge(other)
 
     def set_cursor(
         self,
@@ -520,8 +537,19 @@ class WsHub:
         if cursor.bot_id:
             frame["bot_id"] = cursor.bot_id
         # The page ages ``at`` by itself, so every new heartbeat must reach it, not only health transitions.
-        health_key = (status["online"], status["at"], status["version"], status["reconcile_degraded"])
+        health_key = (status["online"], status["at"], status["copy_ok_at"], status["version"], status["reconcile_degraded"])
         return frame, health_key
+
+    def _broadcast(self, payload: dict, wants: Callable[[WsSession], bool]) -> int:
+        """Send ``payload`` to every session ``wants`` picks, encoded once for all of them; return how many took it.
+
+        Encoding it per page holds the event loop for tens of milliseconds once dozens of pages are open on a busy host.
+        """
+        sessions = [session for session in self.sessions if wants(session)]
+        if not sessions:
+            return 0
+        frame = _encode_frame(payload)
+        return sum([session.enqueue_encoded(frame) for session in sessions])
 
     def _maybe_broadcast_bridge(self, cursor: _BotCursor, now: float | None = None) -> None:
         if not cursor.bridge_enabled:
@@ -530,9 +558,7 @@ class WsHub:
         if health_key == cursor.bridge_last_key:
             return
         cursor.bridge_last_key = health_key
-        for session in list(self.sessions):
-            if session.hello_received and session.wants_bot(cursor.bot_id):
-                session.enqueue_json(frame)
+        self._broadcast(frame, lambda session: session.hello_received and session.wants_bot(cursor.bot_id))
 
     def check_bridge_liveness(self, now: float | None = None) -> None:
         """Re-evaluate cached bridge heartbeats so a silent bridge is pushed as offline without a new heartbeat."""
@@ -623,9 +649,7 @@ class WsHub:
         if seq > cursor.head_seq:
             cursor.head_seq = seq
         self._append_replay(cursor, frame)
-        for session in list(self.sessions):
-            if session.hello_received and session.wants_delta(bot_id, frame):
-                session.enqueue_json(frame)
+        self._broadcast(frame, lambda session: session.hello_received and session.wants_delta(bot_id, frame))
 
     @staticmethod
     def _hydration_spec(row: dict) -> tuple[str, dict[str, object]] | None:
@@ -682,9 +706,7 @@ class WsHub:
         }
         if bot_id:
             notice["bot_id"] = bot_id
-        for session in list(self.sessions):
-            if session.hello_received and session.wants_bot(bot_id):
-                session.enqueue_json(notice)
+        self._broadcast(notice, lambda session: session.hello_received and session.wants_bot(bot_id))
 
     async def handle_state_event(
         self,
@@ -701,16 +723,16 @@ class WsHub:
         if isinstance(event, state_bridge.CursorReady):
             self.on_state_event(event)
             if bridge is not None:
-                await self._refresh_bridge_status(bot_id, bridge, broadcast=False)
+                await self._refresh_bridge_status(bot_id, bridge)
             return
         if isinstance(event, state_bridge.ResyncNotice):
             self.on_state_event(event)
             if bridge is not None:
-                await self._refresh_bridge_status(bot_id, bridge, broadcast=True)
+                await self._refresh_bridge_status(bot_id, bridge)
             return
         if isinstance(event, state_bridge.BridgeReconnected):
             if bridge is not None:
-                await self._refresh_bridge_status(bot_id, bridge, broadcast=True)
+                await self._refresh_bridge_status(bot_id, bridge)
             return
 
         cursor = self._cursor_for(bot_id, create=True)
@@ -804,35 +826,39 @@ class WsHub:
         cursor.blocked_generation = ""
         self._apply_change_batch(event, hydrated, enriched_topics)
 
-    async def _refresh_bridge_status(
-        self,
-        bot_id: str,
-        bridge: state_bridge.BotStateBridge,
-        broadcast: bool = False,
-    ) -> None:
+    async def _refresh_bridge_status(self, bot_id: str, bridge: state_bridge.BotStateBridge) -> None:
+        """Read the bot's Bridge heartbeat and push what changed; a failed read keeps the last one and is read again."""
+        cursor = self._cursor_for(bot_id, create=True)
+        doc_before = cursor.bridge_doc
         try:
             res = await bridge.query(
                 "table.get",
                 {"table": "kv_settings", "key": {"namespace": "page", "key": "bridge"}},
             )
-        except state_bridge.StateBridgeError as exc:
-            if exc.code == "unknown_op":
+        except (state_bridge.StateBridgeError, OSError, asyncio.TimeoutError, ValueError) as exc:
+            if isinstance(exc, state_bridge.StateBridgeError) and exc.code == "unknown_op":
                 return
             _LOG.debug("ws_hub bridge refresh failed for %s: %s", bot_id, exc)
+            cursor.bridge_unread = True
             return
-        except (OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
-            _LOG.debug("ws_hub bridge refresh failed for %s: %s", bot_id, exc)
-            return
-        cursor = self._cursor_for(bot_id, create=True)
-        was_enabled = cursor.bridge_enabled
+        if self._cursors.get(cursor.bot_id) is not cursor or cursor.bridge_doc is not doc_before:
+            return  # Unmounted, or a newer heartbeat came in while this one was being read.
         cursor.bridge_enabled = True
+        cursor.bridge_unread = False
         row = res.get("row") if res.get("found") and isinstance(res.get("row"), dict) else None
         cursor.bridge_doc = read_views.parse_json_dict(row.get("value_json")) if row else None
-        if broadcast or was_enabled:
-            self._maybe_broadcast_bridge(cursor)
-        else:
-            _, health_key = self._bridge_frame(cursor)
-            cursor.bridge_last_key = health_key
+        self._maybe_broadcast_bridge(cursor)
+
+    async def refresh_unread_bridges(self) -> None:
+        """Read again each Bridge heartbeat whose last read failed: a Bridge gone by then writes no other to push."""
+        if self._bridges is None:
+            return
+        unread = [cursor.bot_id for cursor in self._cursors.values() if cursor.bridge_unread]
+        await asyncio.gather(*(
+            self._refresh_bridge_status(bot_id, bridge)
+            for bot_id in unread
+            if (bridge := self._bridges.get(bot_id)) is not None
+        ))
 
     def _apply_change_batch(
         self,
@@ -978,12 +1004,14 @@ class WsHub:
                 continue
 
             if table == "kv_settings" and entity_id == "page:bridge":
+                if op != "delete" and (table, entity_id) not in hydrated:
+                    # Not read is not gone: the last heartbeat goes on ageing, and is read again.
+                    cursor.bridge_unread = True
+                    continue
+                full_row = None if op == "delete" else hydrated[(table, entity_id)]
                 cursor.bridge_enabled = True
-                if op == "delete":
-                    cursor.bridge_doc = None
-                else:
-                    full_row = hydrated.get((table, entity_id))
-                    cursor.bridge_doc = read_views.parse_json_dict(full_row.get("value_json")) if full_row else None
+                cursor.bridge_unread = False
+                cursor.bridge_doc = read_views.parse_json_dict(full_row.get("value_json")) if full_row else None
                 self._maybe_broadcast_bridge(cursor)
                 continue
 
@@ -1080,9 +1108,9 @@ class WsHub:
         }
         if bot_id:
             frame["bot_id"] = bot_id
-        for session in list(self.sessions):
-            if session.hello_received and session.wants_turn_event(topic_id, job_key, bot_id=bot_id):
-                session.enqueue_json(frame)
+        self._broadcast(
+            frame, lambda session: session.hello_received and session.wants_turn_event(topic_id, job_key, bot_id=bot_id)
+        )
 
     def publish_turn_step(
         self,
@@ -1108,9 +1136,9 @@ class WsHub:
             frame["bot_id"] = bot_id
         if ts is not None:
             frame["ts"] = float(ts)
-        for session in list(self.sessions):
-            if session.hello_received and session.wants_turn_event(topic_id, job_key, bot_id=bot_id):
-                session.enqueue_json(frame)
+        self._broadcast(
+            frame, lambda session: session.hello_received and session.wants_turn_event(topic_id, job_key, bot_id=bot_id)
+        )
 
     def kick_device(self, device_id: str, code: int = protocol.WS_CLOSE_REPLACED, reason: str = "session revoked") -> int:
         """Immediately disconnect all active WS sessions belonging to ``device_id``."""
@@ -1124,11 +1152,7 @@ class WsHub:
     def broadcast_restarting(self, grace_seconds: int = protocol.WS_RESTART_GRACE_SECONDS, reason: str = "upgrade") -> int:
         """Notify all active WS sessions of an imminent graceful hub restart."""
         frame = {"t": "hub_restarting", "grace_seconds": int(grace_seconds), "reason": str(reason)}
-        count = 0
-        for session in list(self.sessions):
-            if session.enqueue_json(frame):
-                count += 1
-        return count
+        return self._broadcast(frame, lambda _session: True)
 
     async def close_all(self, code: int = protocol.WS_CLOSE_GOING_AWAY, reason: str = "hub restarting") -> None:
         """Close all connected WS sessions with ``code`` (default 1001) and wait briefly for flush."""

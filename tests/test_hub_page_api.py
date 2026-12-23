@@ -7,6 +7,7 @@ non-contiguous seq replay and empty-replay restart cursor checks, singular entit
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import json
@@ -45,6 +46,34 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _sent(frame: bytes) -> dict:
+    """The JSON of one TEXT frame as the hub encodes it for a page (unmasked)."""
+    head = {126: 4, 127: 10}.get(frame[1] & 0x7F, 2)
+    return json.loads(frame[head:])
+
+
+class _CapSession:
+    """A page's hub session that keeps the frames it was sent, decoded."""
+
+    def __init__(self, bot_id: str = "bot_a", hello_received: bool = True) -> None:
+        self.hello_received = hello_received
+        self._bot_id = bot_id
+        self.frames: list[dict] = []
+
+    def wants_bot(self, bot_id: str) -> bool:
+        return bot_id == self._bot_id
+
+    def wants_delta(self, bot_id: str, _frame: dict) -> bool:
+        return bot_id == self._bot_id
+
+    def enqueue_json(self, payload: dict) -> bool:
+        self.frames.append(payload)
+        return True
+
+    def enqueue_encoded(self, frame: bytes) -> bool:
+        return self.enqueue_json(_sent(frame))
 
 
 def _short_lock_root(base: Path) -> Path:
@@ -1300,26 +1329,8 @@ class HubPageApiE2ETest(unittest.TestCase):
         cur_a.bridge_enabled = True
         cur_a.bridge_doc = {"ts": now_t, "version": "v1", "copy_ok_at": now_t, "reconcile_degraded": False}
         _, cur_a.bridge_last_key = hub._bridge_frame(cur_a, now=now_t)
-        sent_a: list[dict] = []
-        sent_b: list[dict] = []
-
-        class _CapSession:
-            def __init__(self, sink: list[dict]):
-                self._sink = sink
-                self.hello_received = True
-
-            def wants_bot(self, bid: str) -> bool:
-                return bid == "bot_a"
-
-            def wants_delta(self, bid: str, _frame: dict) -> bool:
-                return bid == "bot_a"
-
-            def enqueue_json(self, payload: dict) -> bool:
-                self._sink.append(payload)
-                return True
-
-        sess_a = _CapSession(sent_a)
-        sess_b = _CapSession(sent_b)
+        sess_a, sess_b = _CapSession(), _CapSession()
+        sent_a, sent_b = sess_a.frames, sess_b.frames
         hub.sessions.add(sess_a)  # type: ignore[arg-type]
         with mock.patch.object(time, "time", return_value=now_t + 35.0):
             hub.answer_hello(sess_b, "gen-a", 3, bot_id="bot_a")  # type: ignore[arg-type]
@@ -1468,22 +1479,6 @@ class HubPageApiE2ETest(unittest.TestCase):
     def test_regression_1_hydration_failure_never_advances_cursor_retries_or_resyncs(self):
         async def scenario() -> None:
             # Part A: direct WsHub handle_state_event (matches review probe seq=101 timeout / seq=102 ok).
-            class _CapSession:
-                hello_received = True
-
-                def __init__(self) -> None:
-                    self.frames: list[dict] = []
-
-                def wants_bot(self, bot_id: str) -> bool:
-                    return bot_id == "bot_a"
-
-                def wants_delta(self, bot_id: str, _frame: dict) -> bool:
-                    return bot_id == "bot_a"
-
-                def enqueue_json(self, frame: dict) -> bool:
-                    self.frames.append(frame)
-                    return True
-
             class _MockReg:
                 def __init__(self, handler) -> None:
                     self._handler = handler
@@ -1678,22 +1673,6 @@ class HubPageApiE2ETest(unittest.TestCase):
 
     def test_regression_2_3_held_question_redaction_and_topic_full_enrichment(self):
         async def scenario() -> None:
-            class _CapSession:
-                hello_received = True
-
-                def __init__(self) -> None:
-                    self.frames: list[dict] = []
-
-                def wants_bot(self, bot_id: str) -> bool:
-                    return bot_id == "bot_a"
-
-                def wants_delta(self, bot_id: str, _frame: dict) -> bool:
-                    return bot_id == "bot_a"
-
-                def enqueue_json(self, frame: dict) -> bool:
-                    self.frames.append(frame)
-                    return True
-
             question_rows: dict[str, dict] = {
                 "q-first-held": {
                     "token": "q-first-held",
@@ -2079,22 +2058,6 @@ class HubPageApiE2ETest(unittest.TestCase):
             # (offline -> online, online -> offline, version change) to multiple subscribed clients.
             from covey.state import wire as state_wire
 
-            class _CapSession:
-                def __init__(self, bot_sub: str, hello_received: bool = True) -> None:
-                    self.hello_received = hello_received
-                    self._bot_sub = bot_sub
-                    self.frames: list[dict] = []
-
-                def wants_bot(self, bot_id: str) -> bool:
-                    return bot_id == self._bot_sub
-
-                def wants_delta(self, bot_id: str, _frame: dict) -> bool:
-                    return bot_id == self._bot_sub
-
-                def enqueue_json(self, frame: dict) -> bool:
-                    self.frames.append(frame)
-                    return True
-
             with tempfile.TemporaryDirectory() as tmp:
                 sock_dir = _short_lock_root(Path(tmp))
                 sock = sock_dir / "bridge-reconn.sock"
@@ -2173,7 +2136,11 @@ class HubPageApiE2ETest(unittest.TestCase):
                         if cur is not None and cur.bridge_enabled:
                             break
                         await asyncio.sleep(0.02)
-                    self.assertTrue(hub._cursors["bot_a"].bridge_enabled)
+                    # That first read reaches the pages which said hello before it, and no other.
+                    self.assertEqual([[(f["t"], f["online"]) for f in s.frames] for s in (sess_a1, sess_a2, sess_b, sess_unhello)],
+                                     [[("bridge", False)], [("bridge", False)], [], []])
+                    sess_a1.frames.clear()
+                    sess_a2.frames.clear()
 
                     # 1) Offline -> Online across same-generation epoch bump without any business ChangeBatch.
                     fresh = time.time()
@@ -2322,6 +2289,193 @@ class HubPageApiE2ETest(unittest.TestCase):
                         self.assertEqual(mock_run.call_count, 2)
 
         asyncio.run(scenario())
+
+
+class HubHeartbeatTest(unittest.TestCase):
+    """Heartbeats reaching pages: what a failed read, a late read and an unmounted bot show, and what a push costs."""
+
+    NOW = 1_700_000_000.0
+
+    class _Bridges:
+        """The page database's ``page:bridge`` row; ``answer`` is the row's document, None for no row, or what a read raises."""
+
+        def __init__(self, answer: object) -> None:
+            self.answer = answer
+            self.reads = 0
+
+        def get(self, _bot_id: str):
+            return self
+
+        async def query(self, _op: str, _args: dict | None = None) -> dict:
+            self.reads += 1
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            if self.answer is None:
+                return {"found": False, "row": None}
+            return {"found": True, "row": {"value_json": json.dumps(self.answer)}}
+
+    def _beat(self, age: float = 0.0) -> dict[str, object]:
+        return {"ts": self.NOW - age, "version": "v1", "copy_ok_at": self.NOW - age, "reconcile_degraded": False}
+
+    def _hub(self, answer: object, bot_ids: tuple[str, ...] = ("bot_a",)) -> tuple[ws_hub.WsHub, _Bridges]:
+        clock = mock.patch.object(time, "time", return_value=self.NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
+        hub, bridges = ws_hub.WsHub(), self._Bridges(answer)
+        hub.bind_bridges(bridges)  # type: ignore[arg-type]
+        for bot_id in bot_ids:
+            asyncio.run(hub.handle_state_event(self._ready(bot_id)))
+        return hub, bridges
+
+    @staticmethod
+    def _ready(bot_id: str = "bot_a") -> state_bridge.CursorReady:
+        return state_bridge.CursorReady(bot_id, "g1", head_seq=1, min_seq=1, last_delta_seq=1)
+
+    @staticmethod
+    def _heartbeat_written(seq: int) -> state_bridge.ChangeBatch:
+        row = {"seq": seq, "entity_type": "kv_settings", "entity_id": "page:bridge", "op": "upsert", "revision": seq, "quiet": 0}
+        return state_bridge.ChangeBatch(bot_id="bot_a", generation="g1", min_seq=1, head_seq=seq, last_delta_seq=1, rows=(row,))
+
+    @staticmethod
+    def _online(session: _CapSession) -> list[bool]:
+        return [frame["online"] for frame in session.frames if frame["t"] == "bridge"]
+
+    def test_a_heartbeat_that_could_not_be_read_is_not_an_offline_bridge(self):
+        hub, bridges = self._hub(self._beat(age=5.0))
+        page = _CapSession()
+        hub.sessions.add(page)  # type: ignore[arg-type]
+        for seq, failure in enumerate((asyncio.TimeoutError(), state_bridge.StateBridgeError("busy", "retry"), ConnectionError()), 2):
+            bridges.answer = failure
+            asyncio.run(hub.handle_state_event(self._heartbeat_written(seq)))
+        hub.check_bridge_liveness()
+        self.assertEqual(self._online(page), [])
+
+        bridges.answer = self._beat()
+        asyncio.run(hub.refresh_unread_bridges())
+        self.assertEqual([(f["online"], f["at"]) for f in page.frames], [(True, self.NOW)])
+        reads = bridges.reads
+        asyncio.run(hub.refresh_unread_bridges())
+        self.assertEqual(bridges.reads, reads, "a heartbeat that was read is not read again")
+
+        # What was read last still ages: a page database that stays unreadable does not hold the page online.
+        bridges.answer = asyncio.TimeoutError()
+        asyncio.run(hub.handle_state_event(self._heartbeat_written(9)))
+        hub.check_bridge_liveness(now=self.NOW + 31.0)
+        self.assertEqual(self._online(page), [True, False])
+
+    def test_a_heartbeat_row_that_is_gone_is_an_offline_bridge(self):
+        hub, bridges = self._hub(self._beat())
+        page = _CapSession()
+        hub.sessions.add(page)  # type: ignore[arg-type]
+        bridges.answer = None
+        asyncio.run(hub.handle_state_event(self._heartbeat_written(2)))
+        self.assertEqual(self._online(page), [False])
+
+    def test_an_older_read_does_not_undo_a_newer_heartbeat(self):
+        hub, bridges = self._hub(self._beat(age=20.0))
+        page = _CapSession()
+        hub.sessions.add(page)  # type: ignore[arg-type]
+        hub._cursors["bot_a"].bridge_unread = True
+
+        async def newer_arrives_while_reading() -> None:
+            asked, answered = asyncio.Event(), asyncio.Event()
+
+            async def slow_query(_op: str, _args: dict | None = None) -> dict:
+                asked.set()
+                await answered.wait()
+                return {"found": True, "row": {"value_json": json.dumps(self._beat(age=10.0))}}
+
+            with mock.patch.object(bridges, "query", slow_query):
+                reading = asyncio.create_task(hub.refresh_unread_bridges())
+                await asked.wait()
+                hub._apply_change_batch(
+                    self._heartbeat_written(2), {("kv_settings", "page:bridge"): {"value_json": json.dumps(self._beat())}}
+                )
+                answered.set()
+                await reading
+
+        asyncio.run(newer_arrives_while_reading())
+        self.assertEqual([frame["at"] for frame in page.frames], [self.NOW])
+
+    def test_a_bridge_that_was_gone_before_the_first_read_is_still_said(self):
+        hub, bridges = self._hub(ConnectionError())
+        page = _CapSession()
+        hub.sessions.add(page)  # type: ignore[arg-type]
+        hub.answer_hello(page, "g1", 1, bot_id="bot_a")  # type: ignore[arg-type]
+        self.assertEqual(self._online(page), [], "nothing is known yet")
+        bridges.answer = self._beat(age=60.0)
+        asyncio.run(hub.refresh_unread_bridges())
+        self.assertEqual(self._online(page), [False])
+
+    def test_a_page_that_said_hello_before_the_first_read_gets_that_heartbeat(self):
+        hub, bridges = self._hub(self._beat(), bot_ids=())
+        page = _CapSession()
+        hub.sessions.add(page)  # type: ignore[arg-type]
+        asyncio.run(hub.handle_state_event(self._ready()))
+        self.assertEqual(self._online(page), [True])
+
+    def test_an_unmounted_bot_goes_offline_on_its_pages_only(self):
+        hub, _bridges = self._hub(self._beat(), bot_ids=("bot_a", "bot_b"))
+        page_a, page_b = _CapSession("bot_a"), _CapSession("bot_b")
+        hub.sessions.update((page_a, page_b))  # type: ignore[arg-type]
+        hub.remove_bot("bot_a")
+        self.assertEqual(self._online(page_a), [False])
+        self.assertEqual(self._online(page_b), [True])
+        hub.remove_bot("bot_a")
+        self.assertEqual(self._online(page_a), [False])
+
+    def test_a_page_of_every_bot_ends_on_one_that_is_still_mounted(self):
+        hub, _bridges = self._hub(self._beat(), bot_ids=("bot_a", "bot_b"))
+        page = _CapSession()
+        page.wants_bot = lambda _bot_id: True  # type: ignore[method-assign]
+        hub.sessions.add(page)  # type: ignore[arg-type]
+        hub.remove_bot("bot_a")
+        self.assertEqual([(f["bot_id"], f["online"]) for f in page.frames], [("bot_a", False), ("bot_b", True)])
+
+    def test_a_frame_for_many_pages_is_encoded_once(self):
+        async def scenario() -> None:
+            hub = ws_hub.WsHub()
+            hub.on_state_event(self._ready())
+            hub._cursors["bot_a"].bridge_enabled = True
+            hub._cursors["bot_a"].bridge_doc = self._beat()
+            pages = [ws_hub.WsSession(hub, f"dev-{n}", asyncio.StreamReader(), mock.Mock()) for n in range(20)]
+            for page in pages:
+                page.hello_received = True
+            hub.sessions.update(pages)
+            pushes = {
+                "bridge": hub.check_bridge_liveness,
+                "delta": lambda: hub.publish_delta("turn", "j1", patch={"title": "进行中"}, bot_id="bot_a"),
+                "turn_live": lambda: hub.publish_turn_live("t1", "j1", 0, {"phase": "x"}, bot_id="bot_a"),
+                "turn_step": lambda: hub.publish_turn_step("j1", 1, "tool", "ok", {}, topic_id="t1", bot_id="bot_a"),
+                "resync_required": lambda: hub.on_state_event(
+                    state_bridge.ResyncNotice("bot_a", "cursor_expired", "g1", head_seq=5, min_seq=5)
+                ),
+                "hub_restarting": hub.broadcast_restarting,
+            }
+            for kind, push in pushes.items():
+                with self.subTest(kind=kind), mock.patch.object(ws_proto, "encode", wraps=ws_proto.encode) as encode:
+                    push()
+                    self.assertEqual(encode.call_count, 1)
+                    self.assertTrue(all(len(page._queue) == 1 for page in pages))
+                    self.assertEqual(_sent(pages[0]._queue[0])["t"], kind)
+                for page in pages:
+                    page._queue.clear()
+
+        asyncio.run(scenario())
+
+    def test_no_loop_over_pages_encodes_for_each(self):
+        hub_class = next(
+            node for node in ast.parse(Path(ws_hub.__file__).read_text(encoding="utf-8")).body
+            if isinstance(node, ast.ClassDef) and node.name == "WsHub"
+        )
+        loops = [
+            node.lineno
+            for node in ast.walk(hub_class)
+            if isinstance(node, (ast.For, ast.AsyncFor, ast.ListComp, ast.GeneratorExp, ast.SetComp))
+            and "self.sessions" in ast.unparse(node.iter if isinstance(node, (ast.For, ast.AsyncFor)) else node.generators[0].iter)
+            and "enqueue_json" in ast.unparse(node)
+        ]
+        self.assertEqual(loops, [], "a frame for every page goes through WsHub._broadcast, which encodes it once")
 
 
 if __name__ == "__main__":
