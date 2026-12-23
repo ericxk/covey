@@ -376,7 +376,7 @@ class StorageModesTest(unittest.TestCase):
                 self.assertEqual((record[first_output.WAIT], record[first_output.SWITCH]), (wait, asked))
                 upsert_job_record(state, "om_w", **{first_output.WAIT: None, first_output.SWITCH: None})
                 record = find_job_record(state, "om_w")
-                self.assertFalse(record.get(first_output.WAIT) or record.get(first_output.SWITCH))
+                self.assertEqual([record.get(name) for name in (first_output.WAIT, first_output.SWITCH)], [None, None])
                 self.assertEqual(pool_rules.rest(state, "codex", "gpt-5.4", "request_hung", None, T0),
                                  T0 + pool_rules.REST_SECONDS["request_hung"])
 
