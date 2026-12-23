@@ -255,7 +255,7 @@
     "@radix-ui/react-slot": "^1.2.3",
     "@swc/cli": "^0.5.2",
     "@swc/core": "^1.16.1",
-    "@tailwindcss/postcss": "^4.1.13",
+    "@tailwindcss/postcss": "^4.3.5",
     "@tailwindcss/typography": "^0.5.19",
     "@testing-library/react": "^16.3.3",
     "@types/express": "^5.0.3",
