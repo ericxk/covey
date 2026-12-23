@@ -27,7 +27,7 @@ from covey.app import runner_ipc
 from covey.app.turns import detached, runner_spawn
 from covey.app.turns import runner as task_runner
 from covey.app.clicks.task_card import StreamingReply
-from covey.core import background, run_dir as rd, trace_store
+from covey.core import background, run_dir as rd, task_stop, trace_store
 from covey.feishu.sdk import warm_sdk as sdk_warm
 from covey.core.harness import JobCancelled, RunResult
 from covey.core.jobs import SIGTERM_STATUS, BridgeReplyJob, find_job_record, recover_stale_jobs, upsert_job_record
@@ -277,11 +277,11 @@ class ReloadTests(unittest.TestCase):
             # A job this Bridge watches: runner_here says whether its runner is there (runner.json, wake.json, run lock).
             with mock.patch.object(runner_ipc, "here", return_value=True), \
                     mock.patch.object(runner_ipc, "alive", side_effect=AssertionError("runner.json alone asked")), \
-                    mock.patch.object(runner_ipc, "write_inbox") as inbox, \
+                    mock.patch.object(runner_ipc, "send_click") as sent, \
                     mock.patch.object(runner_ipc, "directory_store", side_effect=AssertionError("records read")):
                 self.assertTrue(runner_ipc.forward_card_action(runtime, target, {"chat_id": "chat", "event_id": "e"},
                                                                {"kind": "bridge_job_stop", "job_id": 7}))
-            inbox.assert_called_once_with(Path(tmp), {"kind": "card_event", "event": {"chat_id": "chat", "event_id": "e"}})
+            sent.assert_called_once_with(Path(tmp), {"chat_id": "chat", "event_id": "e"})
             # Another topic's or chat's click on that number, or a runner not alive, reads the records as before: the one of
             # that number, by its name when the index in memory knows it (JsonDirectoryStore.lookup), not a listing of jobs/.
             for event, target_topic, is_alive in (({"chat_id": "other"}, "t", True), ({"chat_id": "chat"}, "u", True),
@@ -622,7 +622,7 @@ class WakeTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.directory = run_files(Path(tmp.name), folders=[rd.INBOX])
         import signal
-        self.addCleanup(signal.signal, runner_ipc.WAKE_SIGNAL, signal.getsignal(runner_ipc.WAKE_SIGNAL))
+        self.addCleanup(signal.signal, rd.WAKE_SIGNAL, signal.getsignal(rd.WAKE_SIGNAL))
 
     def test_an_inbox_write_wakes_a_runner_that_takes_the_signal(self):
         import select
@@ -638,10 +638,10 @@ class WakeTests(unittest.TestCase):
         self.assertFalse(select.select([fd], [], [], 0)[0])
 
     def test_only_the_process_its_wake_file_names_alive_is_signalled(self):
-        self.assertFalse(runner_ipc.wake_runner(self.directory))  # No wake.json: an older release's runner.
+        self.assertFalse(rd.wake_runner(self.directory))  # No wake.json: an older release's runner.
         run_files(self.directory, wake={"pid": os.getpid(), "start_ticks": "0", "boot_id": "x"})
-        with mock.patch.object(runner_ipc.signal, "pidfd_send_signal") as send:
-            self.assertFalse(runner_ipc.wake_runner(self.directory))  # Another process had that pid.
+        with mock.patch.object(rd.signal, "pidfd_send_signal") as send:
+            self.assertFalse(rd.wake_runner(self.directory))  # Another process had that pid.
         send.assert_not_called()
 
     def test_a_runner_off_the_main_thread_polls_instead(self):
@@ -2035,6 +2035,51 @@ class RunnerTests(UnifiedCase):
         self.assertEqual((registered["pid"], registered["key"], registered["job_id"]), (os.getpid(), "task", 7))
         self.assertEqual(list((directory / rd.INBOX).glob("*.json")), [])
         self.assertTrue(any("停止" in text for text in sent))
+
+    def test_the_pages_stop_from_covey_hub_and_then_from_the_bridge_stops_the_job_once(self):
+        """core/task_stop.py: with no Bridge the runner is told by covey-hub, and the Bridge that comes back tells it again."""
+        directory, ctx = self.handoff()
+        started, told_twice = threading.Event(), threading.Event()
+
+        def generate(self, ctx, job, session_id, progress):
+            started.set()
+            job.cancel_event.wait(20)
+            told_twice.wait(20)
+            raise JobCancelled("任务已停止")
+        from covey.app.clicks.cards import Cards
+        from covey.app.clicks.task_controls import TaskControls
+        from covey.app.turns.runs import Runs
+        from covey.feishu.messenger import Messenger
+        drawn, answers = [], []
+        stop = TaskControls.cancel_reply_job_from_card
+
+        def stopping(self, *args, **kwargs):
+            answers.append(stop(self, *args, **kwargs))
+            if len(answers) == 2:
+                told_twice.set()
+            return answers[-1]
+        with mock.patch.object(Runs, "generate_reply_for_worker", generate), \
+                mock.patch.object(Runtime, "log", lambda self, message: None), \
+                mock.patch.object(Messenger, "send_message", lambda self, *a, **k: True), \
+                mock.patch.object(Cards, "show_stopping", lambda self, *a: drawn.append("stopping") or True), \
+                mock.patch.object(Cards, "update_job_streaming_reply", lambda self, *a, **k: drawn.append("body") or True), \
+                mock.patch.object(TaskControls, "cancel_reply_job_from_card", stopping), mock.patch("signal.signal"):
+            runner = threading.Thread(target=task_runner.runner_main, args=(["--run-dir", str(directory)],))
+            runner.start()
+            self.assertTrue(started.wait(20))
+            self.assertEqual(task_stop.stop_runner(ctx.state_dir, "task", 7, ctx.topic_id, event_id="web-stop-op-7"), "")
+            wait_for(self, lambda: len(answers) == 1, 20)
+            once = list(drawn)
+            self.assertEqual(find_job_record(ctx.state_dir, "task")["cancel_requested_by"], "web")
+            self.assertEqual(task_stop.stop_runner(ctx.state_dir, "task", 7, ctx.topic_id, event_id="web-stop-op-7"), "")
+            self.assertTrue(told_twice.wait(20))
+            self.assertEqual(drawn, once)  # The second drew nothing and said nothing.
+            runner.join(30)
+        self.assertFalse(runner.is_alive())
+        self.assertEqual(answers, [True, True])
+        self.assertEqual(find_job_record(ctx.state_dir, "task")["status"], "cancelled")
+        self.assertEqual(task_stop.stop_runner(ctx.state_dir, "task", 7, ctx.topic_id, event_id="late"), "no live task runner")
+        self.assertEqual(list((directory / rd.INBOX).glob("*.json")), [])
 
     def test_a_sigterm_interrupts_the_job_and_leaves_it_to_the_bridge(self):
         # T331 #2407: a container's shutdown SIGTERMs every process. Read as the stop button, the task ended

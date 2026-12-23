@@ -692,6 +692,7 @@
 | `core/store.py` | Indexed JSON records with legacy-compatible reads and isolated invalid files |
 | `core/switches.py` | Deployment settings shown in diagnostics and retired/redundant manifest keys for `covey_service.py prune-env` |
 | `core/task_processes.py` | What a task's commands leave running once its Harness has closed, found by the marker its runner puts in its … |
+| `core/task_stop.py` | The owner's stop of a task in its task runner |
 | `core/text.py` | Text shown on a card from what a task or a tool said: secrets hidden, bounded, escaped |
 | `core/timing.py` | Millisecond timing of the live flows: where the time from a message or a click to what the user sees goes |
 | `core/tokens.py` | The web workbench's design tokens: every colour, scale and motion value of its stylesheets, in one table |

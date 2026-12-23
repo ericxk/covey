@@ -1,7 +1,7 @@
 """Messages between the Bridge and a job's task runner through its run directory (file names: core/run_dir.py).
 
-Bridge side: write_inbox and wake_runner (the runner reads its inbox now), RemoteControl (steering a job
-in a runner), forward_card_action and forward_answer (clicks and typed answers go to the runner whole),
+Bridge side, through core/run_dir.py write_inbox (the runner is woken and reads its inbox now): RemoteControl (steering a
+job in a runner), forward_card_action and forward_answer (clicks and typed answers go to the runner whole),
 serve_requests (continuations a runner asks the Bridge to queue). Runner side: accept_wake, await_wake and
 release_wake, RunnerLink (Runtime.runner inside a runner) and take_inbox."""
 from __future__ import annotations
@@ -23,8 +23,9 @@ from covey.core.state import read_json, write_json
 from covey.app.card_actions import BOT_ONLY, CardNotice, click_kind
 from covey.core.jobs import JOB_STOP_ACTION_KIND, context_for_job
 from covey.core.process import process_identity
-from covey.core.run_dir import (ACKS, DONE, EXIT, INBOX, REPLIES, REQUESTS, WAKE, ack, await_reply, op_time, post, run_dir,
-                                runner_alive as alive, runner_gone, runner_here as here, take, withdraw)
+from covey.core.run_dir import (ACKS, DONE, EXIT, INBOX, REPLIES, REQUESTS, WAKE, WAKE_SIGNAL, ack, await_reply, op_time, post,
+                                run_dir, runner_alive as alive, runner_gone, runner_here as here, send_click, take, withdraw,
+                                write_inbox)
 from covey.core.spoken import of as spoken_of
 from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
 from covey.cards.dispatch_card import STOP_KIND as DISPATCH_STOP_KIND
@@ -41,16 +42,6 @@ ANSWER_TIMEOUT = 45.0  # Covers a continuation the runner asks the bridge to enq
 ENQUEUE_TIMEOUT = 30.0
 SHOW_QUESTION = "show_question"  # Inbox: show a held live question the lead handed on (app/project/triage.py show_here).
 SHOW_TIMEOUT = 20.0  # The runner acknowledges once the card and its top-level copy are out.
-# The bridge's signal that a runner's inbox has something (wake_runner): read now, not at the next look.
-WAKE_SIGNAL = signal.SIGUSR1
-
-
-def write_inbox(directory: Path, payload: dict) -> str:
-    op = post(Path(directory) / INBOX, payload)
-    timing.mark("inbox")
-    wake_runner(directory)
-    timing.mark("wake")
-    return op
 
 
 def accept_wake(directory: Path):
@@ -104,27 +95,6 @@ def release_wake(fd) -> None:
         os.close(fd)
     except OSError:
         pass
-
-
-def wake_runner(directory: Path) -> bool:
-    """Have the runner read its inbox now, not at its next look (every 0.3 s: 0.25 s a forwarded
-    click, S37). Only a runner whose wake.json names it alive, and through a pidfd opened before that
-    check, so a pid reused meanwhile is never signalled. Whether the signal went."""
-    try:
-        named = read_json(Path(directory) / WAKE)
-        pid = int(named["pid"])
-        fd = os.pidfd_open(pid)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False
-    try:
-        if process_identity(pid) != named:
-            return False
-        signal.pidfd_send_signal(fd, WAKE_SIGNAL)
-        return True
-    except (OSError, AttributeError):
-        return False
-    finally:
-        os.close(fd)
 
 
 class RemoteControl:
@@ -231,7 +201,7 @@ def _forward_to_live(runtime, target, event, job_id) -> bool:
     timing.mark("fwd_live")
     if directory is None:
         return False
-    write_inbox(directory, {"kind": "card_event", "event": event})
+    send_click(directory, event)
     return True
 
 
@@ -276,7 +246,7 @@ def _forward_click(runtime, target, event: dict, raw: dict) -> bool:
         directory = runner_for(runtime, target.state_dir, job_id=record.get("job_id"), key=str(record["key"]))
         timing.mark("fwd_runner")
         if directory is not None:
-            write_inbox(directory, {"kind": "card_event", "event": event})
+            send_click(directory, event)
             return True
     return False
 

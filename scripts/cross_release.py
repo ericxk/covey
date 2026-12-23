@@ -257,8 +257,11 @@ def app_module(name: str):
 
 def tree_modules() -> list:
     """The tree's modules that hold the Bridge side of the runs/ protocol, newest home first: runner_ipc and
-    runner_spawn since they were split out of detached, and detached itself (the only home in older releases)."""
-    return [module for module in map(app_module, ("runner_ipc", "runner_spawn", "detached")) if module is not None]
+    runner_spawn since they were split out of detached, and detached itself (the only home in older releases); last
+    core/run_dir.py, which writes and wakes the inbox since covey-hub does too."""
+    from covey.core import run_dir
+
+    return [*(module for module in map(app_module, ("runner_ipc", "runner_spawn", "detached")) if module is not None), run_dir]
 
 
 def tree_root(path) -> str:
@@ -990,7 +993,8 @@ PATTERNS = [(re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)?"), "<T>"),
             (re.compile(r"\b\d{19}-[0-9a-f]{8}\b"), "<OP>"), (re.compile(r"\b\d\d:\d\d(?::\d\d)?\b"), "<HM>"),
             (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b(?<!" + SID + ")"), "<UUID>"),
             # The task log's directory is named after the run's own state directory (core/local_paths.py).
-            (re.compile(r"/covey/logs/[0-9a-f]{24}/"), "/covey/logs/<STATE>/")]
+            (re.compile(r"/covey/logs/[0-9a-f]{24}/"), "/covey/logs/<STATE>/"),
+            (re.compile(re.escape(str(LOCK_ROOTS)) + r"/\S+"), "<LOCK ROOT>")]  # Named after the run (lock_root).
 TIMING_LINE = re.compile(r"(?:\[[^\]]*\] )?(?:timing|slow) ")  # "slow": the disk took over 2 s once (core/storage_watch.py).
 # Fields whose values are per run but whose presence matters: compared as present. last_activity is the task monitor's
 # words for the last thing the turn did: after a restart the new Bridge's bridge_restarted makes the runner write its

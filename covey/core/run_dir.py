@@ -3,7 +3,7 @@
 Every release's Bridge and task runner read and write these names, so they are defined here once and
 never change. The Bridge writes handoff.json (the job and its arguments), runner.json (the runner's
 process identity; a runner writes it itself only when it does not name it) and inbox/ (clicks, supplements and answers it
-forwards); the runner writes wake.json (where to signal an inbox write), acks/ (its answers to the
+forwards; covey-hub writes a stop there too, core/task_stop.py); the runner writes wake.json (where to signal an inbox write), acks/ (its answers to the
 inbox), requests/ (continuations it asks for), done.json (its job has ended, uploads may remain) and
 exit.json, and the Bridge answers its requests in replies/. Each message is one JSON file named by its
 op id, ``<time_ns>-<hex8>``, read once, oldest first: its reader renames it to ``<op id>.taking`` before it reads it
@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import time
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from covey.core.file_lock import open_lock
 from covey.core.jobs import job_path, running_job_records
 from covey.core.statuses import RUNNING
 from covey.core.process import process_identity
-from covey.core import state_router
+from covey.core import state_router, timing
 from covey.core.state import read_json, write_json
 
 _log = logging.getLogger(__name__)
@@ -72,6 +73,8 @@ RUN_LOCK = "runner.lock"
 RUN_LOCK_WAIT = 3.0
 _BUSY = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES}
 _held: dict = {}  # The run directories whose lock this process holds (absolute path -> descriptor).
+# The signal that a runner's inbox has something (wake_runner): read now, not at the next look.
+WAKE_SIGNAL = signal.SIGUSR1
 
 
 def _stem(state_dir: Path, key: str) -> str:
@@ -320,6 +323,42 @@ def await_reply(path: Path, deadline: float) -> dict | None:
         path.unlink(missing_ok=True)
         return result
     return None
+
+
+def wake_runner(directory: Path) -> bool:
+    """Have the runner read its inbox now, not at its next look (every 0.3 s: 0.25 s a forwarded
+    click, S37). Only a runner whose wake.json names it alive, and through a pidfd opened before that
+    check, so a pid reused meanwhile is never signalled. Whether the signal went."""
+    try:
+        named = read_json(Path(directory) / WAKE)
+        pid = int(named["pid"])
+        fd = os.pidfd_open(pid)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    try:
+        if process_identity(pid) != named:
+            return False
+        signal.pidfd_send_signal(fd, WAKE_SIGNAL)
+        return True
+    except (OSError, AttributeError):
+        return False
+    finally:
+        os.close(fd)
+
+
+def write_inbox(directory: Path, payload: dict) -> str:
+    """Give the runner of ``directory`` the message ``payload`` and wake it; the message's op id. The one way in, for the
+    Bridge (app/runner_ipc.py) and for covey-hub's stops (core/task_stop.py) alike."""
+    op = post(Path(directory) / INBOX, payload)
+    timing.mark("inbox")
+    wake_runner(directory)
+    timing.mark("wake")
+    return op
+
+
+def send_click(directory: Path, event: dict) -> str:
+    """``write_inbox`` of a click on one of the job's cards, which the runner takes as if it had been made there."""
+    return write_inbox(directory, {"kind": "card_event", "event": event})
 
 
 def take(folder: Path):

@@ -349,15 +349,21 @@ export function describePageOp(op: PageOpEntity, bridgeOffline = false): PageOpV
   const msg = typeof op.message === 'string' && op.message.trim() ? op.message.trim() : '';
 
   switch (op.state) {
-    case 'accepted':
+    case 'accepted': {
+      // 停在跑的任务由直连服务直接通知任务进程，不等主进程；撤回排队的消息（带 job_id）仍要等它。
+      const offlineDetail =
+        op.kind === 'stop' && op.payload?.target_job_id
+          ? '在跑的任务会直接停下，主进程恢复后收尾'
+          : '主进程离线，恢复后立即办理';
       return {
         actionLabel,
         stateLabel: '已收下',
         tone: bridgeOffline ? 'warn' : 'brand',
         canRetryNewOpId: false,
         isActive: true,
-        detail: msg || (bridgeOffline ? '主进程离线，恢复后立即办理' : '等待主进程取件办理'),
+        detail: msg || (bridgeOffline ? offlineDetail : '等待主进程取件办理'),
       };
+    }
     case 'running':
       return {
         actionLabel,
@@ -454,13 +460,13 @@ export function evaluateBridgeHealth(
       return {
         level: 'stale',
         offlineSec: ageSec,
-        message: '主进程离线已超过 10 分钟，当前画面数据可能过期。操作提交后会继续排队，也可前往旧页面核对。',
+        message: '主进程离线已超过 10 分钟，当前画面数据可能过期。在跑的任务仍能停下，其他操作提交后会继续排队，也可前往旧页面核对。',
       };
     }
     return {
       level: 'offline',
       offlineSec: ageSec,
-      message: '主进程正在重启或暂未响应，你提交的停止、发话与答题会先收下排队，恢复后立即办理。',
+      message: '主进程正在重启或暂未响应。在跑的任务仍能停下，发话与答题会先收下排队，恢复后立即办理。',
     };
   }
 

@@ -14,6 +14,7 @@ import dataclasses
 import fcntl
 import inspect
 import json
+import logging
 import os
 import signal
 import socket
@@ -334,6 +335,8 @@ async def serve_async(
     handover_wait: float = HANDOVER_WAIT,
 ) -> int:
     """Acquire the per-``data_home`` lock and run ``HubServer`` until drained or signaled."""
+    # What covey.hub's modules log, in _log_line's form: a stop sent to its task runner, say, not warnings alone.
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s covey-hub: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
     env = os.environ if environ is None else environ
     resolved_home = Path(data_home).expanduser().resolve()
     resolved_lock = lock_root or cenv.get(file_lock.LOCK_ROOT_ENV, None, env) or None

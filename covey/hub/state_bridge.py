@@ -230,9 +230,11 @@ class BotStateBridge:
         query_timeout: float = QUERY_TIMEOUT,
         backoff_min: float = BACKOFF_MIN,
         backoff_max: float = BACKOFF_MAX,
+        state_dir: Path | None = None,
     ):
         self.bot_id = str(bot_id)
         self.socket_path = Path(socket_path)
+        self.state_dir = state_dir  # The bot's own state directory, where its task runners are (page_inbox.py); None unknown.
         self.watch_wait_ms = max(0, min(int(watch_wait_ms), 30000))
         self.watch_timeout = self.watch_wait_ms / 1000.0 + WATCH_TIMEOUT_SLACK
         self.pool_size = max(POOL_MIN, min(int(pool_size), POOL_MAX))
@@ -631,6 +633,7 @@ class StateBridgeRegistry:
         auto_start: bool = True,
         watch_wait_ms: int = WATCH_WAIT_MS,
         pool_size: int = POOL_MIN,
+        state_dir: Path | None = None,
     ) -> BotStateBridge:
         """Mount one bot's ``covey-state`` socket and attach all registry listeners."""
         existing = self._bots.get(bot_id)
@@ -641,6 +644,7 @@ class StateBridgeRegistry:
             socket_path=socket_path,
             watch_wait_ms=watch_wait_ms,
             pool_size=pool_size,
+            state_dir=state_dir,
         )
         for callback in self._listeners:
             bridge.add_listener(callback)
@@ -691,7 +695,8 @@ class StateBridgeRegistry:
         self,
         service_root: Path | None = None,
         lock_root: str | None = None,
-    ) -> dict[str, Path]:
+    ) -> dict[str, tuple[Path, Path]]:
+        """Each running bot's (page state socket, state directory as its manifest writes it) by bot id."""
         if service_root is not None:
             root = Path(service_root)
         else:
@@ -700,7 +705,7 @@ class StateBridgeRegistry:
         services_dir = root / "services"
         if not services_dir.is_dir():
             return {}
-        desired: dict[str, Path] = {}
+        desired: dict[str, tuple[Path, Path]] = {}
         resolved_home = self.data_home.resolve()
         for manifest_file in sorted(services_dir.glob("*.json")):
             try:
@@ -725,16 +730,17 @@ class StateBridgeRegistry:
             except (OSError, ValueError, RuntimeError) as exc:
                 _LOG.warning("skipping state manifest %s: %s", manifest_file.name, exc)
                 continue
-            desired[bot_id] = sock
+            # Unresolved: a task runner's command line names its run directory below it so (core/run_dir.py names_alive).
+            desired[bot_id] = (sock, Path(raw_dir).expanduser())
         return desired
 
     def discover_manifests(self, service_root: Path | None = None, lock_root: str | None = None) -> list[str]:
         """Discover running bots belonging to ``self.data_home`` from Manager service manifests."""
         desired = self._scan_manifests(service_root=service_root, lock_root=lock_root)
         mounted: list[str] = []
-        for bot_id, sock in desired.items():
+        for bot_id, (sock, state_dir) in desired.items():
             try:
-                self.mount(bot_id, sock, auto_start=True)
+                self.mount(bot_id, sock, auto_start=True, state_dir=state_dir)
                 self._discovered_ids.add(bot_id)
                 mounted.append(bot_id)
             except (OSError, ValueError) as exc:
@@ -748,12 +754,12 @@ class StateBridgeRegistry:
         for bid in stale_ids:
             await self.unmount(bid)
         mounted: list[str] = []
-        for bot_id, sock in desired.items():
+        for bot_id, (sock, state_dir) in desired.items():
             existing = self._bots.get(bot_id)
             if existing is not None and existing.socket_path != sock:
                 await self.unmount(bot_id)
             try:
-                self.mount(bot_id, sock, auto_start=True)
+                self.mount(bot_id, sock, auto_start=True, state_dir=state_dir)
                 self._discovered_ids.add(bot_id)
                 mounted.append(bot_id)
             except (OSError, ValueError) as exc:

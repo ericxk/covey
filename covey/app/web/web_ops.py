@@ -131,12 +131,12 @@ from covey.app.web.web_group_ops import GroupOps
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, channel_ids, desk_state, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, state_adapter, topic_seen, triage, turn_source, waiting, web_sync
-from covey.core import autonomy_scope, avatars, butler_tracks, night_auto_advance, spaces, timing, topic_pins
+from covey.core import autonomy_scope, avatars, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, reword, split_feishu_tail, split_message_words
 from covey.app.target_resolver import FAMILY, resolve
 from covey.core.butler import (COORDINATORS, ROLE_BUTLER, ROLE_LEAD, ROLE_TOPIC, ROLE_TRACK, butler_topic_id,
-                               is_butler_root, is_butler_root_or_track, kept_role, traits_at)
+                               is_butler_root, is_butler_root_or_track, kept_role, page_family, traits_at)
 from covey.core.deliveries import delivery_path
 from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import (JOB_STOP_ACTION_KIND, as_shown, find_job_record, stamp_source_op, topic_job_records,
@@ -177,11 +177,11 @@ def stop_note(state_dir, chat, private) -> str:
     return f"{GROUP_STOP_NOTE}：{by_line.text(by_line.person(state_dir, chat), time.time())}"
 
 
-def _butler_family(topic, chat) -> tuple:
-    """The topics a page op on ``topic`` looks for its task in: the butler's page names the butler's own topic for every track
-    (app/web/web_collect.py folds them into it, core/butler_tracks.py family_ids), so a task on a parallel track is found
-    there too; any other topic is itself alone."""
-    return butler_tracks.family_ids(chat) if is_butler_root(topic, chat) else (topic,)
+def _put_away(cleared) -> list:
+    """What a stop's receipt says went with it: ``cleared``, topic_stop.Cleared."""
+    return [said for count, said in ((cleared.questions, "等你的题已收起"), (cleared.launches, "没开工的启动卡已收掉"),
+                                     (cleared.wakeups, "排着的自动重试和到点回来看已撤掉"),
+                                     (cleared.asks, "已停止该话题的协助交回")) if count]
 
 
 def _bound_turn(jobs, stage, job_id) -> tuple:
@@ -541,7 +541,7 @@ class Ops(GroupOps):
         ``allow_butler``: the butler's own topic counts too (``butler_line``). Only the ops the butler's page has take it (stop,
         withdraw and edit a queued message; an answer goes on in the topic that asked, ``answer``); the others (a browser tab,
         到点回来看, 托管, a long command…) have nothing of the butler's to act on. A parallel track's key is none the page sends (its items are the butler's, app/web/web_collect.py): an
-        op finds the track itself (``_butler_family``), and a row naming one is refused, so nothing is pushed under its key.
+        op finds the track itself (``page_family``), and a row naming one is refused, so nothing is pushed under its key.
         Each role is found by app/target_resolver.py ``resolve`` (an ordinary topic through ``Topics.target``)."""
         key = str(key or "")
         if allow_butler and is_butler_root(key, chat):
@@ -1987,7 +1987,7 @@ class Ops(GroupOps):
         """停止 on the page: the topic's task at work (``supplement_target_of``) stopped and what waits in the topic put away, as every stop of
         a topic does it (app/project/topic_stop.py). With ``job_id`` (data contract v71), withdraws only that unstarted queued task without
         stopping the running one. Failed when there is nothing to stop.
-        On the butler's page the task may be on any of its parallel tracks (``_butler_family``): the stop goes to the track that has
+        On the butler's page the task may be on any of its parallel tracks (``page_family``): the stop goes to the track that has
         it, and only that track's question, launch card and wake-ups go with it (another track's question card stays open)."""
         if payload.get("collab"):
             return self.stop_collab(state, chat, str(payload.get("collab")))
@@ -1998,57 +1998,44 @@ class Ops(GroupOps):
         from covey.app.project import topic_stop
         topic = str(row.get("topic_key") or "")
         app, ctx = self.topic(state, chat, topic, allow_butler=True)
-        filed = [(member, each) for member in _butler_family(topic, chat) for each in self.runtime.jobs.topic_jobs(member, chat)]
+        filed = [(member, each) for member in page_family(topic, chat) for each in self.runtime.jobs.topic_jobs(member, chat)]
         topic_jobs = [each for _, each in filed]
         if target_job_id is not None:
             target = next((each for each in topic_jobs if int(each.job_id) == target_job_id), None)
             if target is None or getattr(target, "cancelled_before_start", False) or job_stage(target) == "ended":
                 member, record = next(
-                    ((member, each) for member in _butler_family(topic, chat)
+                    ((member, each) for member in page_family(topic, chat)
                      for each in topic_job_records(state, member, chat_id=chat, job_id=target_job_id)),
                     (topic, None),
                 )
-                shown = as_shown(record) if record is not None else None
-                if shown is not None and shown.get("status") == "cancelled" and failure.is_owner_cancel(shown):
-                    # Redo after a restart cut the first stop off: still clear anything left waiting on that track.
-                    if member != topic:
-                        app, ctx = self.butler_line(state, chat, member)
-                    private = chat == self.runtime.access.owner_space()
-                    topic_stop.clear(self.env, app, ctx, chat, by="web",
-                                     reason="web_stop" if private else "web_stop_group",
-                                     note=stop_note(state, chat, private))
-                    return f"#{target_job_id} 已经停下"
-                other = supplement_target_of(topic_jobs, job_stage)
-                if other is not None:
-                    raise ValueError(f"那一轮（#{target_job_id}）已经结束，未停止当前任务 #{other.job_id}")
-                # Even when the targeted turn already ended on its own, still withdraw pending auto-retries,
-                # revisits and open questions unless a newer turn has already moved the topic on.
-                newer_turn = any(
-                    int(each.get("job_id") or 0) > target_job_id
-                    and str(each.get("merged_into_job_id") or "") != str(target_job_id)
-                    and not each.get("never_started")
-                    for each in topic_job_records(state, member, chat_id=chat)
-                )
-                if record is not None and not newer_turn:
-                    if member != topic:
-                        app, ctx = self.butler_line(state, chat, member)
-                    private = chat == self.runtime.access.owner_space()
-                    cleared = topic_stop.clear(self.env, app, ctx, chat, by="web",
-                                               reason="web_stop" if private else "web_stop_group",
-                                               note=stop_note(state, chat, private))
-                    if cleared != topic_stop.Cleared():
-                        self._engage_member(state, chat, member, str(row.get("op_id") or ""), "owner_spoke")
-                        parts = [f"#{target_job_id} 已结束"]
-                        if cleared.questions:
-                            parts.append("等你的题已收起")
-                        if cleared.launches:
-                            parts.append("没开工的启动卡已收掉")
-                        if cleared.wakeups:
-                            parts.append("排着的自动重试和到点回来看已撤掉")
-                        if cleared.asks:
-                            parts.append("已停止该话题的协助交回")
-                        return "；".join(parts)
-                raise ValueError(f"那一轮（#{target_job_id}）已经结束")
+                shown = as_shown(record) if record is not None else {}
+                # Stopped by him: this stop, which covey-hub took to the task runner before this Bridge did or a Bridge cut off as it
+                # was replaced had begun, or one before it.
+                stopped = shown.get("status") == "cancelled" and failure.is_owner_cancel(shown)
+                if not stopped:
+                    other = supplement_target_of(topic_jobs, job_stage)
+                    if other is not None:
+                        raise ValueError(f"那一轮（#{target_job_id}）已经结束，未停止当前任务 #{other.job_id}")
+                    # Even when the targeted turn already ended on its own, still withdraw pending auto-retries,
+                    # revisits and open questions unless a newer turn has already moved the topic on.
+                    newer_turn = any(
+                        int(each.get("job_id") or 0) > target_job_id
+                        and str(each.get("merged_into_job_id") or "") != str(target_job_id)
+                        and not each.get("never_started")
+                        for each in topic_job_records(state, member, chat_id=chat)
+                    )
+                    if record is None or newer_turn:
+                        raise ValueError(f"那一轮（#{target_job_id}）已经结束")
+                if member != topic:
+                    app, ctx = self.butler_line(state, chat, member)
+                private = chat == self.runtime.access.owner_space()
+                cleared = topic_stop.clear(self.env, app, ctx, chat, by="web",
+                                           reason="web_stop" if private else "web_stop_group",
+                                           note=stop_note(state, chat, private))
+                if not stopped and cleared == topic_stop.Cleared():
+                    raise ValueError(f"那一轮（#{target_job_id}）已经结束")
+                self._engage_member(state, chat, member, str(row.get("op_id") or ""), "owner_spoke")
+                return "；".join([f"#{target_job_id} {'已经停下' if stopped else '已结束'}", *_put_away(cleared)])
             job = target
         else:
             # The task at work, as a supplement takes it: not the newest of all, which with a message queued behind it
@@ -2065,7 +2052,7 @@ class Ops(GroupOps):
         actual = next((member for member, each in filed if each is job), topic)
         waiting = waits(actual)
         if job is None and not waiting:
-            actual = next((member for member in _butler_family(topic, chat)[1:] if waits(member)), topic)
+            actual = next((member for member in page_family(topic, chat)[1:] if waits(member)), topic)
         if actual != topic:
             app, ctx = self.butler_line(state, chat, actual)
             topic = actual
@@ -2084,14 +2071,7 @@ class Ops(GroupOps):
                         and not getattr(each, "cancelled_before_start", False))
             if later:
                 said.append(f"后面还有 {later} 条排着的消息会接着做")
-        if cleared.questions:
-            said.append("等你的题已收起")
-        if cleared.launches:
-            said.append("没开工的启动卡已收掉")
-        if cleared.wakeups:
-            said.append("排着的自动重试和到点回来看已撤掉")
-        if cleared.asks:
-            said.append("已停止该话题的协助交回")
+        said.extend(_put_away(cleared))
         from covey.app.panels import bg_commands
         from covey.core import topic_repos
         bg_note = bg_commands.remaining_stop_note(
@@ -2102,13 +2082,13 @@ class Ops(GroupOps):
 
     def cancel_queued_job(self, state, chat, row, raw_job: str) -> str:
         """Withdraw one unstarted queued task ``raw_job`` of the topic (data contract v71), leaving any running task alone. On the
-        butler's page it may be queued on any of its parallel tracks (``_butler_family``): withdrawn from the track it is on."""
+        butler's page it may be queued on any of its parallel tracks (``page_family``): withdrawn from the track it is on."""
         if not raw_job.isdigit() or int(raw_job) <= 0:
             raise ValueError("任务编号不合法")
         job_id = int(raw_job)
         topic = str(row.get("topic_key") or "")
         app, _ = self.topic(state, chat, topic, allow_butler=True)
-        family = _butler_family(topic, chat)
+        family = page_family(topic, chat)
         member, target = next(((member, each) for member in family for each in self.runtime.jobs.topic_jobs(member, chat)
                                if int(each.job_id) == job_id), (topic, None))
         if target is None:
@@ -2139,7 +2119,7 @@ class Ops(GroupOps):
 
     def queue_edit(self, state, chat, row, payload) -> str:
         """Edit the user words of one unstarted queued task in place (data contract v75), keeping order and attachments. On the
-        butler's page it may be queued on any of its parallel tracks (``_butler_family``), as for ``cancel_queued_job``. Only the
+        butler's page it may be queued on any of its parallel tracks (``page_family``), as for ``cancel_queued_job``. Only the
         owner's words are put anew: what the Bridge added around them in the model's text (a group sender's label, the attachments'
         local paths, the quoted message, the mentions, the supplements merged in) stays (``reword``). A queued turn the Bridge wrote
         the words of (web_turns.owner_queued: a 转交, a wake-up) is no bubble, and is not edited."""
@@ -2154,7 +2134,7 @@ class Ops(GroupOps):
         job_id = int(raw_job)
         topic = str(row.get("topic_key") or "")
         app, ctx = self.topic(state, chat, topic, allow_butler=True)
-        family = _butler_family(topic, chat)
+        family = page_family(topic, chat)
         member, target = next(((member, each) for member in family for each in self.runtime.jobs.topic_jobs(member, chat)
                                if int(each.job_id) == job_id), (topic, None))
         if target is None:
@@ -2287,7 +2267,7 @@ class Ops(GroupOps):
         if not traits_at(state, topic, chat).live:
             raise ValueError(SEALED_LEAD)
         # 切备用重试 of a turn on one of the butler's parallel tracks is asked on the butler's page, which shows it.
-        family = _butler_family(topic, chat) if action == BACKUP else (topic,)
+        family = page_family(topic, chat) if action == BACKUP else (topic,)
         record = next((each for member in family for each in topic_job_records(state, member, chat_id=chat)
                        if str(each.get("job_id")) == job_id), None)
         if record is None:

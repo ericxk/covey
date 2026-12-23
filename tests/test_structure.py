@@ -4234,6 +4234,89 @@ class PageDbIsolationTest(unittest.TestCase):
         self.assertEqual(sorted(sym for _, sym in hits), ["page_socket_path", "page_state_dir", "page_state_dir"])
 
 
+class RunnerInboxTest(unittest.TestCase):
+    """A task runner is told through core/run_dir.py ``write_inbox`` alone: the Bridge and covey-hub both write there, and an entry that
+    wrote it its own way (another ``kind``, no wake) told a runner that passed it over."""
+
+    HOME = "core/run_dir.py"
+
+    @staticmethod
+    def _own_ways(source: str) -> list[str]:
+        found = []
+        for node in walk(parse(source)):
+            if "SIGUSR1" in (getattr(node, "id", ""), getattr(node, "attr", "")):
+                found.append(f"{node.lineno} signals a runner")
+            elif isinstance(node, ast.Call) and (getattr(node.func, "id", "") or getattr(node.func, "attr", "")) in ("post", "write_json"):
+                if any("INBOX" in (getattr(part, "id", ""), getattr(part, "attr", "")) for arg in node.args for part in ast.walk(arg)):
+                    found.append(f"{node.lineno} writes an inbox")
+            elif isinstance(node, ast.Dict) and any(
+                    isinstance(key, ast.Constant) and key.value == "kind" and isinstance(value, ast.Constant) and value.value == "card_event"
+                    for key, value in zip(node.keys, node.values)):
+                found.append(f"{node.lineno} makes a click's message")
+        return found
+
+    def test_a_runners_inbox_is_written_in_one_place(self):
+        found = {path.relative_to(PACKAGE).as_posix(): ways for path in sorted(PACKAGE.rglob("*.py"))
+                 if (ways := self._own_ways(read(path)))}
+        self.assertEqual(sorted(found), [self.HOME], f"任务进程的收件只从 {self.HOME} 的 write_inbox、send_click 写：{found}")
+
+    def test_the_scan_finds_each_own_way(self):
+        sample = """\
+            os.kill(pid, signal.SIGUSR1)
+            run_dir.post(directory / run_dir.INBOX, {})
+            write(directory, {"kind": "card_event", "event": click})
+            post(directory / REQUESTS, {"kind": "steer"})
+            """
+        self.assertEqual([each.split(" ", 1)[0] for each in sorted(self._own_ways(textwrap.dedent(sample)))], ["1", "2", "3"])
+
+
+class ModuleNamesTest(unittest.TestCase):
+    """``module.name`` in the package is a name that module has: ``runner_ipc.send_inbox``, which never was, raised only when the owner
+    stopped a turn that ran in a task runner."""
+
+    @staticmethod
+    def _missing(source: str, has) -> list[str]:
+        """What ``source`` asks of the package's modules it imports by name that ``has(<their file>)`` lacks. A name the source also
+        assigns or takes as an argument is left out: what it is there is not known here."""
+        modules, own = {}, set()
+        for node in walk(parse(source)):
+            if isinstance(node, ast.ImportFrom) and not node.level and (node.module or "").split(".")[0] == "covey":
+                for alias in node.names:
+                    path = REPO / node.module.replace(".", "/") / f"{alias.name}.py"
+                    if path.is_file():
+                        modules.setdefault(alias.asname or alias.name, set()).add(path)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                own.add(node.id)
+            elif isinstance(node, ast.arg):
+                own.add(node.arg)
+        return [f"{node.lineno} {node.value.id}.{node.attr}" for node in walk(parse(source))
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in modules.keys() - own
+                and not node.attr.startswith("__") and not any(node.attr in has(path) for path in modules[node.value.id])]
+
+    def test_every_name_asked_of_a_module_is_there(self):
+        known: dict[Path, set] = {}
+
+        def has(path) -> set:
+            if path not in known:
+                names = known[path] = set()
+                for node in walk(parse(read(path))):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        names.add(node.name)
+                    elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                        names.add(node.id)
+                    elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                        names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+            return known[path]
+
+        found = {path.relative_to(PACKAGE).as_posix(): missing for path in sorted(PACKAGE.rglob("*.py"))
+                 if (missing := self._missing(read(path), has))}
+        self.assertEqual(found, {}, "模块里没有这个名字，跑到这一行才会报 AttributeError")
+
+    def test_a_name_that_is_not_there_is_found_and_a_shadowed_one_is_left_out(self):
+        source = "from covey.core import run_dir, jobs\nrun_dir.gone()\nrun_dir.post()\ndef f(jobs):\n    jobs.gone()\n"
+        self.assertEqual(self._missing(source, lambda path: {"post"}), ["2 run_dir.gone"])
+
+
 class BackendDefaultModelTest(unittest.TestCase):
     """Every core Harness backend must avoid hardcoded versioned or gateway-specific default model IDs."""
 

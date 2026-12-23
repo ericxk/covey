@@ -1451,10 +1451,9 @@ class HubPageApiE2ETest(unittest.TestCase):
             self.assertEqual(json.loads(resp_ok.body)["result"]["op"]["n"], 7)
 
             ctx_miss = types.SimpleNamespace(state_bridges=_FakeReg(_FakeBridge({"found": False, "row": None})))
-            resp_503 = await router.handle(req, ctx_miss)
-            assert resp_503 is not None
-            self.assertEqual(resp_503.status, 503)
-            self.assertEqual(json.loads(resp_503.body)["code"], "hub_unavailable")
+            with self.assertRaises(http_proto.HttpError) as unsaved:  # Answered as its status and code (HubServer).
+                await router.handle(req, ctx_miss)
+            self.assertEqual((unsaved.exception.status, unsaved.exception.code), (503, "hub_unavailable"))
 
             ctx_diff = types.SimpleNamespace(state_bridges=_FakeReg(_FakeBridge({
                 "found": True,
@@ -1469,10 +1468,9 @@ class HubPageApiE2ETest(unittest.TestCase):
                     "updated_at": 100.0,
                 },
             })))
-            resp_409 = await router.handle(req, ctx_diff)
-            assert resp_409 is not None
-            self.assertEqual(resp_409.status, 409)
-            self.assertEqual(json.loads(resp_409.body)["code"], "op_id_conflict")
+            with self.assertRaises(http_proto.HttpError) as other:
+                await router.handle(req, ctx_diff)
+            self.assertEqual((other.exception.status, other.exception.code), (409, "op_id_conflict"))
 
         asyncio.run(async_checks())
 
@@ -2289,6 +2287,104 @@ class HubPageApiE2ETest(unittest.TestCase):
                         self.assertEqual(mock_run.call_count, 2)
 
         asyncio.run(scenario())
+
+
+class StopFromHubTest(unittest.IsolatedAsyncioTestCase):
+    """What the hub does beside answering a stop: it hands it to the task's runner itself, whether a Bridge runs or not."""
+
+    def setUp(self):
+        self.sent = mock.Mock(return_value="")
+        patch = mock.patch.object(page_inbox.task_stop, "stop_runner", self.sent)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.router, self.state, self.turns = page_inbox.PageInboxRouter(), "accepted", [{"job_key": "web-op_run_00003", "job_id": 103}]
+        self.seen: dict[str, dict] = {}
+
+    async def _query(self, op: str, args: dict | None = None, timeout: float | None = None) -> dict:
+        assert args is not None
+        if op == "table.list":
+            self.assertEqual((args["table"], args["where"]), ("turns", {"job_id": 103}))
+            return {"rows": self.turns}
+        self.assertEqual(op, "page_op.put")
+        duplicate = args["op_id"] in self.seen
+        row = self.seen.setdefault(args["op_id"], {
+            "kind": "page_op", "wf_id": args["op_id"], "topic_id": args["topic_id"], "state": self.state, "revision": 1,
+            "payload_json": json.dumps({"n": 1, "kind": args["kind"], "req_hash": args["req_hash"], "payload": args["payload"]}),
+            "created_at": 1.0, "updated_at": 1.0})
+        return {"row": row, "duplicate": duplicate, "seq": 0 if duplicate else 5}
+
+    async def _ask(self, payload: dict, kind: str = "stop", op_id: str = "op_stop_0001") -> int:
+        """The status one operation is answered with."""
+        body = json.dumps({"kind": kind, "target": {"topic_id": "topic_main_1"}, "payload": payload}).encode("utf-8")
+        request = http_proto.HttpRequest(
+            method="POST", target=protocol.OPS_PATH, path=protocol.OPS_PATH, query=(), version="HTTP/1.1", body=body,
+            headers=(("host", "localhost:18650"), ("content-type", "application/json"), (protocol.OP_ID_HEADER.lower(), op_id)))
+        bridge = types.SimpleNamespace(bot_id="b1", generation="gen-x", state_dir=Path("/state"), query=self._query)
+        ctx = types.SimpleNamespace(state_bridges=types.SimpleNamespace(resolve=lambda _bot_id="": bridge))
+        response = await asyncio.wait_for(self.router.handle(request, ctx), timeout=3.0)
+        assert response is not None
+        return response.status
+
+    async def _settled(self) -> None:
+        while self.router.stops:
+            await asyncio.wait(self.router.stops, timeout=3.0)
+
+    async def test_the_page_is_answered_before_the_runner_is_told(self):
+        disk = threading.Event()  # The state directory's disk hangs until it is set.
+        self.sent.side_effect = lambda *_args, **_kwargs: disk.wait(3.0) and ""
+        try:
+            self.assertEqual(await self._ask({"target_job_id": "103"}), 202)
+            self.assertEqual(len(self.router.stops), 1)
+        finally:
+            disk.set()
+        with self.assertLogs(page_inbox._LOG, "INFO") as logged:
+            await self._settled()
+        self.assertIn("sent to its task runner", logged.output[0])
+        self.sent.assert_called_once_with(Path("/state"), "web-op_run_00003", 103, "topic_main_1",
+                                          event_id="web-stop-op_stop_0001-103")
+
+    async def test_the_same_stop_sent_again_is_handed_over_again(self):
+        self.assertEqual(await self._ask({"target_job_id": "103"}), 202)
+        self.assertEqual(await self._ask({"target_job_id": "103"}), 200)  # Its first answer was lost, maybe with its hub.
+        await self._settled()
+        self.assertEqual(self.sent.call_count, 2)
+
+    async def test_what_is_not_a_stop_of_a_running_task_is_the_bridges_alone(self):
+        self.assertEqual(await self._ask({"job_id": "104"}, op_id="op_back_0001"), 202)  # A queued message taken back.
+        self.assertEqual(await self._ask({"text": "停一下"}, kind="say", op_id="op_said_0001"), 202)
+        self.state = "done"  # Sent again after a Bridge did it.
+        self.assertEqual(await self._ask({"target_job_id": "103"}, op_id="op_done_0001"), 202)
+        self.assertEqual(self.router.stops, set())
+        self.sent.assert_not_called()
+
+    async def test_a_stop_it_cannot_hand_over_is_still_taken_for_the_bridge(self):
+        for case, says in (("refused", "left to the Bridge: it is not running"), ("broken", "not sent directly: OSError: disk full"),
+                           ("unknown", "left to the Bridge: the page has no such task")):
+            with self.subTest(case=case):
+                self.sent.return_value = "it is not running"
+                self.sent.side_effect = OSError("disk full") if case == "broken" else None
+                self.turns = [] if case == "unknown" else self.turns
+                with self.assertLogs(page_inbox._LOG, "INFO") as logged:
+                    self.assertEqual(await self._ask({"target_job_id": "103"}, op_id=f"op_{case}_1"), 202)
+                    await self._settled()
+                self.assertIn(says, logged.output[0])
+
+    async def test_a_hub_that_hands_over_sees_its_stops_off_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sockets = _short_lock_root(Path(tmp))
+            self.addCleanup(shutil.rmtree, sockets, ignore_errors=True)
+            hub = hub_server.HubServer(data_home=Path(tmp), cfg=hub_config.HubConfig(host="127.0.0.1", port=0),
+                                       ctrl_sock_path=sockets / "ctrl.sock", tunnel_sock_path=sockets / "tunnel.sock")
+            await hub.start()
+            told = []
+
+            async def on_its_way() -> None:
+                await asyncio.sleep(0.2)
+                told.append(True)
+
+            hub._page_inbox.stops.add(asyncio.create_task(on_its_way()))
+            await hub.stop(drain_timeout=3.0)
+            self.assertEqual(told, [True])
 
 
 class HubHeartbeatTest(unittest.TestCase):

@@ -17,8 +17,8 @@ from covey.core.butler import traits, worded
 from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
 from covey.core.jobs import BridgeReplyJob as ReplyJob
-from covey.core.jobs import (JOB_STOP_ACTION_KIND, MEMBER, RECALLED, STOP_SOURCES, SWITCHED, carry_device, context_for_job, find_job_record,
-                             job_key, owner_stopped, parse_job_stop_action_value, transition_job_record, update_job_record_if,
+from covey.core.jobs import (MEMBER, RECALLED, STOP_SOURCES, SWITCHED, carry_device, context_for_job, find_job_record, job_key,
+                             owner_stopped, parse_job_stop_action_value, transition_job_record, update_job_record_if,
                              upsert_job_record)
 from covey.core.metrics import mark
 from covey.core.model_settings import recorded_work_mode, strict_recorded_model_settings
@@ -26,6 +26,7 @@ from covey.core.model_policy import retried_line
 from covey.core.process import signal_group
 from covey.core.state import read_object, utc_now_iso
 from covey.core.history_storage import recent_history
+from covey.core.task_stop import stop_click
 from covey.core.topics import remember_topic_message, resolve_reply_target, retired_text, retired_topic, topic_file
 from covey.core.turn_words import retry_hint
 from covey.app.answers import ASK_PREFIX
@@ -37,7 +38,7 @@ from covey.cards.review import recent_user_questions
 from covey.core.saved_results import has_saved_reply, load_authorized_reply
 from covey.core.locks import LOCK, topic_lock
 from covey.core.scheduler import is_answer_continuation
-from covey.core.statuses import OPEN_QUESTIONS, retry_pending
+from covey.core.statuses import ENDED, OPEN_QUESTIONS, retry_pending
 from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.core.store import directory_store
 from covey.app import binding_switch, butler_reactions
@@ -690,20 +691,11 @@ class TaskControls(Redelivery):
         if not job_id:
             return False
         token = str(record.get("token") or "")
-        stop_value = {"kind": JOB_STOP_ACTION_KIND, "topic_id": ctx.topic_id, "job_id": str(job_id), **({"by": by} if by else {})}
-        runner = runner_ipc.runner_for(self.runtime, ctx.state_dir, job_id=job_id, key=f"answer-{token}")
-        if runner is not None:
-            try:
-                runner_ipc.send_inbox(
-                    ctx.state_dir, runner,
-                    {"kind": "card_action", "event": {"chat_id": chat, "message_id": mid, "event_id": mid,
-                                                      "operator_id": operator}, "value": stop_value},
-                    mid or f"stop-auto-{token}",
-                )
-                return True
-            except OSError as exc:
-                self.runtime.log(f"night auto-advance stop forward failed job=#{job_id}: {exc}")
-        return bool(self.cancel_reply_job_from_card(ctx, stop_value, chat, mid, operator=operator))
+        click = stop_click(ctx.state_dir, ctx.topic_id, chat, job_id, f"answer-{token}", event_id=mid or f"stop-auto-{token}",
+                           operator=operator, by=by)
+        if runner_ipc.forward_card_action(self.runtime, ctx, click, click["action_value"]):
+            return True
+        return bool(self.cancel_reply_job_from_card(ctx, click["action_value"], chat, mid, operator=operator))
 
     def stop_auto(self, ctx, chat, token, mid, operator, by=""):
         """停下来 of a card that went on by itself, on its card or the page: marked stopped (app/questions/questions.py
@@ -790,6 +782,9 @@ class TaskControls(Redelivery):
         if job_id <= 0:
             return False
         job = self.runtime.jobs.find(job_id, action.get("message_id") or "")
+        if (job is not None and job.detached_run_dir and not self.runtime.in_runner
+                and (find_job_record(ctx.state_dir, job.message_id) or {}).get("status") in ENDED):
+            job = None  # Its runner has ended it, the card too, and this Bridge has yet to notice: 正在停止 would go over 已停止.
         if job is None and action.get("silence") == "1":
             # 切备用重试 of a turn that is not run here (any more): taken back, or its page would say it is switching for good.
             update_job_record_if(ctx.state_dir, job_key(action.get("message_id") or "", job_id),

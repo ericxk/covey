@@ -150,7 +150,7 @@ def record(scratch: Path) -> dict:
                                                          "LOG", "INBOX", "ACKS", "REQUESTS", "REPLIES", "RUN_LOCK", "REPOS",
                                                          "DEVICE_TURN", "DEVICES")}
     out["names"]["OP"] = rd.OP.pattern
-    out["names"]["WAKE_SIGNAL"] = runner_ipc.WAKE_SIGNAL.name
+    out["names"]["WAKE_SIGNAL"] = rd.WAKE_SIGNAL.name
 
     # run_dir and queued_path: absolute and relative state dirs, odd keys.
     keys = ["om_abc", "", "a.b", "../x", "ü-key", "x" * 200, ".hidden", "a/b", "-", "job.json"]
@@ -364,24 +364,24 @@ def record_wake(r: Recorder, scratch: Path) -> dict:
     out = {}
     directory = scratch / "wake"
     directory.mkdir(mode=0o700)
-    previous = signal.getsignal(runner_ipc.WAKE_SIGNAL)
+    previous = signal.getsignal(rd.WAKE_SIGNAL)
     previous_fd = signal.set_wakeup_fd(-1)
     signal.set_wakeup_fd(previous_fd)
     fd = runner_ipc.accept_wake(directory)
     try:
         out["wake_accepted"] = fd is not None
         out["wake_file"] = r.files(directory)
-        out["wake_sent"] = runner_ipc.wake_runner(directory)
+        out["wake_sent"] = rd.wake_runner(directory)
         runner_ipc.await_wake(fd, 5)
         named = json.loads((directory / rd.WAKE).read_text())
         write_json(directory / rd.WAKE, {**named, "start_ticks": "1"})
-        out["wake_sent_wrong_identity"] = runner_ipc.wake_runner(directory)
+        out["wake_sent_wrong_identity"] = rd.wake_runner(directory)
         made(directory / rd.WAKE, "{")
-        out["wake_sent_torn"] = runner_ipc.wake_runner(directory)
-        out["wake_sent_missing"] = runner_ipc.wake_runner(scratch / "no-wake")
+        out["wake_sent_torn"] = rd.wake_runner(directory)
+        out["wake_sent_missing"] = rd.wake_runner(scratch / "no-wake")
     finally:
         runner_ipc.release_wake(fd)
-        signal.signal(runner_ipc.WAKE_SIGNAL, previous)
+        signal.signal(rd.WAKE_SIGNAL, previous)
         signal.set_wakeup_fd(previous_fd)
     return out
 
@@ -399,7 +399,7 @@ def record_bridge_side(r: Recorder, scratch: Path) -> dict:
                {"ok": False, "error": "旧版拒绝"}, {"ok": False, "error": "RuntimeError"}, {"ok": False}, None]
     seen = []
     thread = answer(directory / rd.INBOX, directory / rd.ACKS, replies, seen)
-    with mock.patch.object(runner_ipc, "ACK_TIMEOUT", 20.0), mock.patch.object(runner_ipc, "wake_runner", lambda d: False):
+    with mock.patch.object(runner_ipc, "ACK_TIMEOUT", 20.0), mock.patch.object(rd, "wake_runner", lambda d: False):
         results = []
         for number, reply in enumerate(replies):
             timeout = 20.0 if reply is not None else 0.3
@@ -422,7 +422,7 @@ def record_bridge_side(r: Recorder, scratch: Path) -> dict:
     thread = answer(directory / rd.INBOX, directory / rd.ACKS, replies, seen)
     results = []
     with mock.patch.object(runner_ipc, "runner_for", lambda *a, **k: directory), \
-            mock.patch.object(runner_ipc, "wake_runner", lambda d: False):
+            mock.patch.object(rd, "wake_runner", lambda d: False):
         for number, reply in enumerate(replies):
             with mock.patch.object(runner_ipc, "ANSWER_TIMEOUT", 20.0 if reply is not None else 0.3):
                 results.append([reply, r.outcome(runner_ipc.forward_answer, runtime, ctx, "oc_chat", token,
@@ -432,7 +432,7 @@ def record_bridge_side(r: Recorder, scratch: Path) -> dict:
     thread.join(5)
     thread = answer(directory / rd.INBOX, directory / rd.ACKS, [{"ok": True}], seen)
     with mock.patch.object(runner_ipc, "runner_for", lambda *a, **k: directory), \
-            mock.patch.object(runner_ipc, "wake_runner", lambda d: False), \
+            mock.patch.object(rd, "wake_runner", lambda d: False), \
             mock.patch.object(runner_ipc, "ANSWER_TIMEOUT", 20.0):
         results.append([{"ok": True}, r.outcome(runner_ipc.forward_answer, runtime, ctx, "oc_chat", token, {"q": "by"},
                                                 "ev-by", by="ou_owner", answer_by={"party": "owner", "channel": "card"})])
@@ -446,7 +446,7 @@ def record_bridge_side(r: Recorder, scratch: Path) -> dict:
     target = SimpleNamespace(state_dir=state, topic_id="t1")
     event = {"operator_id": "ou_owner", "chat_id": "oc_chat", "message_id": "om_card", "event_id": "ev-c"}
     with mock.patch.object(runner_ipc, "runner_for", lambda *a, **k: directory), \
-            mock.patch.object(runner_ipc, "wake_runner", lambda d: False):
+            mock.patch.object(rd, "wake_runner", lambda d: False):
         out["click_forwarded"] = [
             runner_ipc.forward_card_action(runtime, target, event, {"kind": "no_such_kind", "job_id": 7}),
             runner_ipc.forward_card_action(runtime, target, event, {"kind": "no_such_kind"}),

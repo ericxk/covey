@@ -24,6 +24,7 @@ from covey.core import autonomy_scope, avatars, project_library, projects
 from covey.core.jobs import job_key
 from covey.core.locks import topic_lock
 from covey.core.state import read_object
+from covey.core.task_stop import stop_click
 from covey.core.topics import (clear_topic_project, message_topic, move_topic_message, route_message, routed_topic,
                                set_topic_project, topic_file, topic_label)
 
@@ -179,33 +180,23 @@ def release(state, topic, pid) -> bool:
     return True
 
 
-STOP_ALIAS = "project-stop-"  # The Bridge's own message a forwarded stop of a project's task names: an alias of its topic.
-
-
 def stop_task(host, ctx, topic, chat, job, event_id, by="project", why="") -> None:
     """Ask ``job`` of ``topic`` to stop as a click on its card's 停止 does; ``by`` says who (core/jobs.py STOP_SOURCES),
     RECALLED: the owner recalled the message the task came from (app/steer/source_watch.py), so its card says that instead of
     a click; ``why``, what the stopper said of it, goes with the stop into the job's record (``cancel_why``). A job in a live
-    task runner is stopped there, by
-    that click forwarded to the runner (app/runner_ipc.py forward_card_action, as app/butler/butler_tracks.py and app/proxy/proxy.py
-    stop_job do): the runner owns the job, and a stop set only in this Bridge's copy of it reaches nobody (the
-    threads' commands would run on to their end). The click names an alias of the topic's own (``STOP_ALIAS``),
-    so the runner routes it to that topic whatever card the job has (a lead's quiet turn has none). Any other job (queued,
-    or in this Bridge) is stopped here."""
+    task runner is stopped there, by that click (core/task_stop.py stop_click) forwarded to the runner (app/runner_ipc.py
+    forward_card_action, as app/butler/butler_tracks.py and app/proxy/proxy.py stop_job do): the runner owns the job, and a
+    stop set only in this Bridge's copy of it reaches nobody (the threads' commands would run on to their end). Any other
+    job (queued, or in this Bridge) is stopped here."""
     from covey.app import runner_ipc
-    from covey.core.jobs import JOB_STOP_ACTION_KIND
 
     target = dataclasses.replace(ctx, topic_id=topic)
-    message = STOP_ALIAS + str(topic)
-    move_topic_message(ctx.state_dir, topic, chat, message)
-    action = {"kind": JOB_STOP_ACTION_KIND, "job_id": str(job.job_id), "message_id": job.message_id, "by": by,
-              **({"why": why} if why else {})}
-    click = {"chat_id": chat, "message_id": message, "event_id": event_id,
-             "operator_id": host.runtime.access.owner_id(), "action_value": action}
-    if runner_ipc.forward_card_action(host.runtime, target, click, action):
+    click = stop_click(ctx.state_dir, str(topic), chat, job.job_id, job.message_id, event_id=event_id,
+                       operator=host.runtime.access.owner_id(), by=by, why=why)
+    if runner_ipc.forward_card_action(host.runtime, target, click, click["action_value"]):
         host.runtime.log(f"stop ({by}) job=#{job.job_id} sent to its task runner")
         return
-    host.cancel_reply_job_from_card(target, action, chat, event_id)
+    host.cancel_reply_job_from_card(target, click["action_value"], chat, event_id)
 
 
 def stop_tasks(host, ctx, topics, chat, event_id, by="project", why="") -> int:

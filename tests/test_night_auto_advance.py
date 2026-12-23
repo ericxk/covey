@@ -31,7 +31,9 @@ from covey.core.store import directory_store
 from covey.core import state as state_module, store as store_module
 from covey.core.harness import CONSULT, TOOL_LIMIT
 from covey.core.state import write_json
+from covey.core.topics import message_topic
 from support.clock import answers_at
+from support.records import run_files, write_job
 from test_questions import QuestionFixture, text_of
 from test_web_settings import SettingsCase
 
@@ -1126,6 +1128,7 @@ class WebControlsTest(QuestionFixture, unittest.TestCase):
                  "response_kind": night.KIND, "answers": {"fmt": {"answers": ["CSV（推荐）"]}},
                  "answer_by": {"party": "bridge", "channel": "auto"}, "answered_at": NIGHT + 600,
                  "continuation_job_id": 8, "delivery_state": "running"}
+        self.fresh = saved
         write_json(self.state / "questions" / f"{self.done}.json", saved)
 
     def answer(self, op, token=None, **payload):
@@ -1186,6 +1189,24 @@ class WebControlsTest(QuestionFixture, unittest.TestCase):
         value = cancel.call_args.args[1]
         self.assertEqual((value["job_id"], "by" in value, cancel.call_args.kwargs["operator"]), ("8", False, "ou_user"))
         self.assertTrue(self.saved()[night.CONTROL]["stopped_at"])
+
+    def test_the_stop_reaches_the_task_runner_that_has_the_turn(self):
+        """As the click on 停止 of the turn's own card: anything else in its inbox the runner passes over (runner_ipc.take_inbox)."""
+        write_job(self.state, f"answer-{self.done}", job_id=8, topic_id=self.ctx_topic.topic_id, chat_id="oc_chat", status="running")
+        for op, given in (("op-run-1", {"stop_auto": True}), ("op-run-2", {"override_auto": True})):
+            with self.subTest(op=op), tempfile.TemporaryDirectory() as tmp:
+                directory = run_files(Path(tmp) / "run", folders=(run_dir.INBOX,))
+                with mock.patch("covey.app.runner_ipc.runner_for", return_value=directory), \
+                        mock.patch.object(self.app.controls, "cancel_reply_job_from_card") as here:
+                    self.answer(op, **given)
+                here.assert_not_called()
+                [told] = run_dir.take(directory / run_dir.INBOX)
+                self.assertEqual(told["kind"], "card_event")
+                self.assertEqual(told["event"]["action_value"],
+                                 {"kind": "bridge_job_stop", "job_id": "8", "message_id": f"answer-{self.done}", "by": "web"})
+                topic = message_topic(self.state, told["event"]["chat_id"], told["event"]["message_id"])
+                self.assertEqual(topic, self.ctx_topic.topic_id)  # The runner routes the click there.
+            write_json(self.state / "questions" / f"{self.done}.json", self.fresh)
 
     def test_a_card_that_did_not_go_on_by_itself_has_nothing_to_stop(self):
         for flag in ("stop_auto", "override_auto"):

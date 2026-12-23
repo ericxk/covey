@@ -19,8 +19,12 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
+from covey.core import revisits
+from covey.core.jobs import job_path, read_job_record
+from covey.core.state import write_json
 from support import REPO
 from support.checkout import local_checkout
+from support.records import write_job
 
 _spec = importlib.util.spec_from_file_location("page_e2e_script", REPO / "scripts" / "page_e2e.py")
 page_e2e = importlib.util.module_from_spec(_spec)
@@ -512,17 +516,80 @@ class V2SandboxTest(unittest.TestCase):
         with contextlib.closing(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(self.env.base + "/", timeout=10)) as resp:
             self.assertIn(b"v2 sandbox page", resp.read())
 
-    def test_stop_given_while_no_bridge_runs_is_done_by_the_next_one(self):
-        job_key, number, cli_pid = self._hold()
+    @contextlib.contextmanager
+    def _no_bridge(self):
         self.env.stop_bridge()
         try:
-            op_id = self._op("stop", {"target_job_id": number})
-            self.assertEqual(self.env.op_record(op_id)["state"], "accepted")
-            self.assertTrue(page_e2e._pid_alive(cli_pid))
+            yield
         finally:
             self.env.start_bridge()  # The other cases need one.
-        self._assert_stopped(job_key, cli_pid)
+
+    def _waiting_in_the_topic(self, last: int) -> tuple[Path, str]:
+        """What a stop of the topic puts away, in turns numbered after #``last``: a question that waits for the owner, a failed
+        turn whose retry is due and a 到点回来看 to come. The question's file and the failed turn's key."""
+        state, topic, chat, token = self.env.state_dir, self.env.topic_id, self.env.chat_id, "e2estop" + uuid.uuid4().hex[:9]
+        with self.env.as_own_environ():
+            write_job(state, f"asked-{token}", job_id=last + 1, topic_id=topic, chat_id=chat, status="waiting_user",
+                      backend="claude", message_id=f"asked-{token}")
+            question = state / "questions" / f"{token}.json"
+            write_json(question, {
+                "token": token, "chat_id": chat, "topic_id": topic, "status": "pending", "created_at": time.time(),
+                "job_id": last + 1, "job_key": f"asked-{token}",
+                "questions": [{"id": "q1", "header": "库", "question": "用哪个库？", "options": [{"label": "A", "description": ""}]}]})
+            write_job(state, f"failed-{token}", job_id=last + 2, topic_id=topic, chat_id=chat, status="failed", backend="claude",
+                      message_id=f"failed-{token}", user_text="[E2E:finish:20:again] 重试", auto_retry_state="pending",
+                      auto_retry_at=time.time(), auto_retry_attempt=1, auto_retry_kind="rate_limited")
+            revisits.change(state, topic, lambda record: revisits.armed(
+                topic, chat, {"minutes": 60, "look": "看看"}, by="k", round_=1, now=time.time()))
+        return question, f"failed-{token}"
+
+    def test_stop_given_while_no_bridge_runs_ends_the_task_and_the_next_bridge_does_the_rest(self):
+        job_key, number, cli_pid = self._hold()
+        with self._no_bridge():
+            question, failed_key = self._waiting_in_the_topic(int(number))
+            op_id = self._op("stop", {"target_job_id": number})
+            self._assert_stopped(job_key, cli_pid)  # The task and the page of it, with no Bridge at all.
+            self.assertEqual(self.env.op_record(op_id)["state"], "accepted")
+            self.assertEqual(json.loads(question.read_text(encoding="utf-8"))["status"], "pending")
+            jobs = set(os.listdir(self.env.state_dir / "jobs"))
+            again = self._op("stop", {"target_job_id": number})  # Of a task that has ended: nothing more to tell its runner.
+        for each in (op_id, again):
+            self.env.wait_op_done(each, timeout_s=20.0)
+        said = self.env.op_message(op_id)
+        self.assertEqual(said, f"#{number} 已经停下；等你的题已收起；排着的自动重试和到点回来看已撤掉")
+        put_away = json.loads(question.read_text(encoding="utf-8"))
+        self.assertEqual((put_away["status"], put_away["cancel_reason"]), ("cancelled", "web_stop"))
+        with self.env.as_own_environ():
+            self.assertEqual(read_job_record(job_path(self.env.state_dir, failed_key))["auto_retry_state"], "cancelled")
+            self.assertNotEqual(revisits.read(self.env.state_dir, self.env.topic_id).get("state"), revisits.PENDING)
+        self.assertEqual(self._turn(job_key)["status"], "cancelled")
+        self.assertEqual(set(os.listdir(self.env.state_dir / "jobs")), jobs)  # Nothing went on by itself.
+
+    def test_a_hub_handing_over_with_no_bridge_running_first_sees_its_stop_to_the_task(self):
+        job_key, number, cli_pid = self._hold()
+        with self._no_bridge():
+            self._op("stop", {"target_job_id": number})
+            first = self.env.drain_hub()
+            try:
+                self.env.start_hub()
+                self.assertEqual(first.wait(timeout=15.0), 0)
+            finally:
+                self.env.guard.stop_group(first)
+            self._assert_stopped(job_key, cli_pid)
+
+    def test_a_queued_message_taken_back_while_no_bridge_runs_waits_for_the_next(self):
+        job_key, number, cli_pid = self._hold()
+        queued = "web-" + self._op("say", {"text": "[E2E:finish:220:queued] 排队的", "delivery": "queue"})
+        behind = str(self._wait_turn(queued, "queued")["job_id"])
+        with self._no_bridge():
+            op_id = self._op("stop", {"job_id": behind})
+            time.sleep(1.0)
+            self.assertEqual(self.env.op_record(op_id)["state"], "accepted")
+            self.assertTrue(page_e2e._pid_alive(cli_pid))  # And the running one goes on.
         self.env.wait_op_done(op_id, timeout_s=20.0)
+        self._wait_turn(queued, "cancelled")
+        self._op("stop", {"target_job_id": number})
+        self._assert_stopped(job_key, cli_pid)
 
     def test_stop_outlives_the_hub_that_took_it(self):
         job_key, number, cli_pid = self._hold()
@@ -671,7 +738,8 @@ class GatesAndPerfSmokeTest(unittest.TestCase):
     @staticmethod
     def _e2e(**samples: list[float]) -> dict:
         """The buckets the gates read, 80 ms everywhere but where ``samples`` (``stop_display=[...]``) says otherwise."""
-        read = {"stop": ("display",), "say": ("enqueue", "accept"), "answer": ("accept", "converged"), "finish": ("display",)}
+        read = {"stop": ("display",), "say": ("enqueue", "accept"), "answer": ("accept", "converged"), "finish": ("display",),
+                "restart": ("stopped_while_down",)}
         return {"target": "old", **{
             name: {f"{metric}_ms": page_e2e.summarize(samples.get(f"{name}_{metric}", [80.0] * 20)) for metric in metrics}
             for name, metrics in read.items()
@@ -728,6 +796,12 @@ class GatesAndPerfSmokeTest(unittest.TestCase):
                          [("finish_display_p50_ms", None), ("finish_display_p90_ms", None)])
         host = {"commit": "abc", "loadavg": [0.0]}
         self.assertIn("no samples", page_e2e._format_summary_text({"host": host, "e2e": e2e, "gates": gates}))
+
+    def test_a_stop_with_no_bridge_is_held_to_the_same_limits_on_the_page_that_can_do_it(self):
+        slow = self._e2e(restart_stopped_while_down=[2600.0] * 20)
+        missed = [c["name"] for c in page_e2e.evaluate_gates({"e2e": {**slow, "target": "v2"}})["e2e_targets"] if not c["passed"]]
+        self.assertEqual(missed, ["offline_stop_p50_ms"])
+        self.assertNotIn("offline_stop_p50_ms", [c["name"] for c in page_e2e.evaluate_gates({"e2e": slow})["e2e_targets"]])
 
     def test_the_slowest_of_a_few_samples_is_held_to_the_p90_limit(self):
         for slow_ones, samples in (([], [80.0, 90.0, 2900.0]), (["say_enqueue_p90_ms"], [80.0, 90.0, 3100.0]), ([], [80.0] * 19 + [3100.0])):

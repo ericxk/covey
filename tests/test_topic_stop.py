@@ -132,7 +132,7 @@ class SameStopTest(UnifiedCase):
         res_a = web_ops.Ops(self.app.butler_env, self.app.web_message).run(
             {"kind": "stop", "op_id": "op-redo-a", "topic_key": self.topic, "payload": {"target_job_id": str(self.job.job_id)}}
         )
-        self.assertEqual(res_a, ("done", f"#{self.job.job_id} 已经停下"))
+        self.assertEqual(res_a, ("done", f"#{self.job.job_id} 已经停下；等你的题已收起；排着的自动重试和到点回来看已撤掉"))
         self.assertEqual(self.left(), {**self.STOPPED, "asked to stop": False})
 
         # (b) Pre-backend stop mid-state (status=cancel_requested, execution_status=cancelled) recognized via as_shown.
@@ -143,8 +143,25 @@ class SameStopTest(UnifiedCase):
         res_b = web_ops.Ops(self.app.butler_env, self.app.web_message).run(
             {"kind": "stop", "op_id": "op-redo-b", "topic_key": self.topic, "payload": {"target_job_id": "905"}}
         )
-        self.assertEqual(res_b, ("done", "#905 已经停下"))
+        self.assertEqual(res_b, ("done", "#905 已经停下；排着的自动重试和到点回来看已撤掉"))
         self.assertFalse(bool(revisits.read(self.state, self.topic)))
+
+    def test_a_task_its_runner_has_ended_is_not_drawn_as_stopping_again(self):
+        """covey-hub hands the page's stop to the task runner itself, so it can be over before this Bridge has seen it end: 正在停止
+        written then went over the card's 已停止 for good."""
+        from covey.core.jobs import upsert_job_record
+
+        self.busy()
+        self.job.detached_run_dir = self.state / "runs" / "om_1"  # Its runner has exited, the watch has yet to look.
+        upsert_job_record(self.state, "om_1", status="cancelled", cancel_requested_by="web")
+        with mock.patch.object(self.harness_app.cards, "show_stopping") as drawn, \
+                mock.patch.object(self.harness_app.cards, "update_job_streaming_reply") as body:
+            res = web_ops.Ops(self.app.butler_env, self.app.web_message).run(
+                {"kind": "stop", "op_id": "op-late", "topic_key": self.topic, "payload": {"target_job_id": "900"}})
+        self.assertEqual(res[0], "done", res[1])
+        drawn.assert_not_called()
+        body.assert_not_called()
+        self.assertEqual(self.left(), {**self.STOPPED, "asked to stop": False})
 
     def test_web_stop_empty_waiting_record_raises_instead_of_claiming_collab_stopped(self):
         # A malformed waiting_user record without 'key' leaves nothing clearable: must fail instead of falsely saying collab stopped.

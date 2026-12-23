@@ -181,7 +181,8 @@ class HubServer:
         self.auth.add_revocation_listener(self._on_device_revoked)
 
         self._api_routers: list = []
-        self._default_api_routers: tuple = (read_views.ReadViewsRouter(), page_inbox.PageInboxRouter())
+        self._page_inbox = page_inbox.PageInboxRouter()
+        self._default_api_routers: tuple = (read_views.ReadViewsRouter(), self._page_inbox)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._code_hash: str = ""
         self._code_hash_state: str = "pending"
@@ -363,6 +364,8 @@ class HubServer:
         try:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._inflight_zero.wait(), timeout=max(0.1, float(drain_timeout)))
+            if self._page_inbox.stops:  # Saved and answered already, but not yet with their task runners.
+                await asyncio.wait(self._page_inbox.stops, timeout=max(0.1, float(drain_timeout)))
             await self.ws_hub.close_all(protocol.WS_CLOSE_GOING_AWAY, f"hub restarting: {reason}")
             await self.browser_proxy.close_all(protocol.WS_CLOSE_GOING_AWAY, f"hub restarting: {reason}")
             for bg_task in (self._code_hash_task, self._bridge_liveness_task):

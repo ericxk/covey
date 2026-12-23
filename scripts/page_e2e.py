@@ -92,6 +92,7 @@ E2E_TARGETS = {
     "finish_display_p50_ms": 1000.0,
     "finish_display_p90_ms": 3000.0,
 }
+OFFLINE_STOP_TARGETS = {"offline_stop_p50_ms": 2500.0, "offline_stop_p90_ms": 5000.0}  # v2 alone: no Bridge runs at the click.
 
 
 def free_port() -> int:
@@ -1343,6 +1344,10 @@ class IsolatedEnv:
         _, _, body = _http_json(self.base, f"/api/outbox/{op_id}", headers=self.api_headers(), timeout=5.0)
         return body.get("data") if isinstance(body.get("data"), dict) else body
 
+    def op_message(self, op_id: str) -> str:
+        """What the page is told of the operation once it is settled."""
+        return str(self.op_record(op_id).get("message") or "")
+
     def wait_op_done(self, op_id: str, timeout_s: float = SHOWN_WITHIN_S) -> float:
         def _settled():
             try:
@@ -1472,6 +1477,9 @@ class V2Env(IsolatedEnv):
         found = state_client.request(self.page_socket, "table.get",
                                      {"table": "workflows", "key": {"kind": "page_op", "wf_id": op_id}})
         return found["row"] if found["found"] else {}
+
+    def op_message(self, op_id: str) -> str:
+        return str(json.loads(self.op_record(op_id)["payload_json"]).get("message") or "")
 
     def _topic_served(self) -> bool:
         status, _, _ = _http_json(self.base, f"/api/v1/topics/{self.topic_id}", headers=self.api_headers(), timeout=5.0)
@@ -1645,6 +1653,7 @@ class OldPage:
     ops_path = "/api/outbox"
     accepted_status = 201
     turns_path = "/api/topics/{}/turns"
+    stops_without_bridge = False  # Whether its server hands a stop to the task runner itself (core/task_stop.py).
 
     def __init__(self, env: IsolatedEnv, page) -> None:
         self.env, self.page = env, page
@@ -1728,6 +1737,7 @@ class V2Page(OldPage):
     ops_path = "/api/v1/ops"
     accepted_status = 202
     turns_path = "/api/v1/topics/{}/turns"
+    stops_without_bridge = True
 
     def __init__(self, env: V2Env, page) -> None:
         super().__init__(env, page)
@@ -1846,6 +1856,9 @@ class Trials:
     def job_file(self, op_id: str) -> Path:
         return self.env.state_dir / "jobs" / f"web-{op_id}.json"
 
+    def job_names(self) -> set[str]:
+        return {path.name for path in (self.env.state_dir / "jobs").glob("*.json")}
+
     def hold(self, words: str, seconds: int = 60) -> tuple[str, int]:
         """A long task sent from the page and shown running there: its job key and its CLI's pid."""
         mark = len(self.env.read_events())
@@ -1922,7 +1935,8 @@ class Trials:
         self.add("answer.converged", t_submit, self.ui.wait_question_closed())
 
     def stop_while_down(self, i: int) -> None:
-        """Task running -> Bridge gone -> Stop clicked meanwhile -> new Bridge: it has to stop and the page has to say so."""
+        """Task running -> Bridge gone -> Stop clicked meanwhile -> new Bridge: it has to stop and the page has to say so, before
+        the new Bridge is there when the page's own server tells the task runner, and the new one has to finish the operation."""
         job_key, cli_pid = self.hold(f"换版点停第 {i} 轮")
         over = threading.Event()
         reads = {"ok": 0, "err": 0}
@@ -1947,24 +1961,32 @@ class Trials:
             self.env.stop_bridge()
             time.sleep(self.gap_s)
             t_click, resp = self.ui.stop()
-            # The task runner is on its own while no Bridge runs: neither page can stop it by itself.
+            if self.ui.stops_without_bridge:
+                t_shown = self.ui.wait_stopped(job_key)
+                self.add("restart.stopped_while_down", t_click, t_shown)
+                _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="task stopped with no Bridge")
             alive = _pid_alive(cli_pid)
             state_while_down, shown_while_down = self.env.op_record(resp["op_id"])["state"], self.ui.wait_queued(resp["op_id"])
+            jobs = self.job_names()
             t_up = self.env.start_bridge()
-            self.env.wait_op_done(resp["op_id"], timeout_s=45.0)
-            t_shown = self.ui.wait_stopped(job_key)
+            t_done = self.env.wait_op_done(resp["op_id"], timeout_s=45.0)
+            if not self.ui.stops_without_bridge:
+                t_shown = self.ui.wait_stopped(job_key)
+                self.samples["restart.up_to_stopped"].append(round((t_shown - t_up) * 1000.0, 2))
             _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="runner stopped after restart")
+            if self.job_names() != jobs:
+                raise RuntimeError(f"a stopped task went on by itself: {sorted(self.job_names() - jobs)}")
         finally:
             over.set()
             reader.join(timeout=5.0)
-        self.samples["restart.up_to_stopped"].append(round((t_shown - t_up) * 1000.0, 2))
         self.restarts.append({
             "trial": i,
             "bridge_downtime_ms": self.add("restart.bridge_downtime", t_down, t_up),
             "op_accept_during_outage_ms": self.add("restart.op_accept", t_click, resp["mono"]),
             "op_state_during_outage": state_while_down,
             "op_shown_during_outage": shown_while_down,
-            "op_converged_after_restart_ms": self.add("restart.op_converged", t_click, t_shown),
+            "op_converged_after_restart_ms": self.add("restart.op_converged", t_click, max(t_shown, t_done)),
+            "op_message": self.env.op_message(resp["op_id"]),
             "runner_alive_during_outage": alive,
             "read_probes_ok": reads["ok"],
             "read_probes_err": reads["err"],
@@ -2112,7 +2134,8 @@ class V2Trials(Trials):
         self.shot("healthy-no-banner")
 
     def stop_in_long_outage(self) -> None:
-        """A Bridge gone for over 30 s: the page says so, takes the stop, says it waits, and it is done once a Bridge is back."""
+        """A Bridge gone for over 30 s: the page says so, the stop ends the task all the same, and the operation is done once a
+        Bridge is back."""
         job_key, cli_pid = self.hold("主进程离线点停", seconds=180)
         page = self.ui.page
         t_down = time.monotonic()
@@ -2121,13 +2144,12 @@ class V2Trials(Trials):
         banner.wait_for(state="visible", timeout=70000)
         t_banner = time.monotonic()
         t_click, resp = self.ui.stop()
-        line, words = self.ui.wait_queued(resp["op_id"]), " ".join(banner.inner_text().split())
-        alive = _pid_alive(cli_pid)
-        self.shot("offline-stop-queued")
-        t_up = self.env.start_bridge()
-        self.env.wait_op_done(resp["op_id"], timeout_s=45.0)
         t_shown = self.ui.wait_stopped(job_key)
-        _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="runner stopped after outage")
+        _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="task stopped with no Bridge")
+        line, words = self.ui.wait_queued(resp["op_id"]), " ".join(banner.inner_text().split())
+        self.shot("offline-stopped")
+        t_up = self.env.start_bridge()
+        t_done = self.env.wait_op_done(resp["op_id"], timeout_s=45.0)
         banner.wait_for(state="hidden", timeout=30000)
         self.shot("offline-recovered")
         self.outage = {
@@ -2135,8 +2157,9 @@ class V2Trials(Trials):
             "banner_text": words,
             "op_line_while_down": line,
             "op_accept_ms": round((resp["mono"] - t_click) * 1000.0, 2),
-            "runner_alive_while_down": alive,
-            "bridge_up_to_stopped_ms": round((t_shown - t_up) * 1000.0, 2),
+            "stopped_while_down_ms": round((t_shown - t_click) * 1000.0, 2),
+            "bridge_up_to_op_done_ms": round((t_done - t_up) * 1000.0, 2),
+            "op_message": self.env.op_message(resp["op_id"]),
         }
 
 
@@ -2223,6 +2246,7 @@ def run_e2e(build_dir: Path, out_dir: Path, *, target: str = "old", runs: int = 
                 "op_accept_during_outage_ms": summarize(samples["restart.op_accept"]),
                 "op_converged_after_restart_ms": summarize(samples["restart.op_converged"]),
                 "bridge_up_to_stopped_ms": summarize(samples["restart.up_to_stopped"]),
+                "stopped_while_down_ms": summarize(samples["restart.stopped_while_down"]),
                 "finish_blackout_ms": summarize(samples["restart.finish_blackout"]),
                 "switch_converged_ms": summarize(samples["restart.switch_converged"]),
                 "read_latency_ms": summarize(samples["restart.read_latency"]),
@@ -2895,11 +2919,16 @@ def evaluate_gates(report: dict) -> dict:
             ("finish_display_p50_ms", (e2e.get("finish") or {}).get("display_ms"), "p50"),
             ("finish_display_p90_ms", (e2e.get("finish") or {}).get("display_ms"), "p90"),
         )
+        targets = E2E_TARGETS
+        if e2e.get("target") == "v2":
+            offline = (e2e.get("restart") or {}).get("stopped_while_down_ms")
+            e2e_specs += (("offline_stop_p50_ms", offline, "p50"), ("offline_stop_p90_ms", offline, "p90"))
+            targets = {**E2E_TARGETS, **OFFLINE_STOP_TARGETS}
         for name, bucket, stat in e2e_specs:
             # A target nothing was measured for is missed. Below ten samples no rank is a p90 (of three it would be the
             # middle one), so the slowest is held to that limit.
             val = None if bucket is None else float(bucket["max" if stat == "p90" and bucket["n"] < 10 else stat])
-            limit = E2E_TARGETS[name]
+            limit = targets[name]
             e2e_checks.append({"name": name, "actual": val, "limit": limit, "unit": "ms", "passed": val is not None and val <= limit})
         if "failure" in e2e:
             checks.append({"name": "trials_completed", "actual": float(bool(e2e["failure"])), "limit": 1.0, "unit": "failed",
@@ -2958,6 +2987,7 @@ def _format_summary_text(report: dict) -> str:
             ("finish.display_ms", (e2e.get("finish") or {}).get("display_ms")),
             ("restart.downtime_ms", (e2e.get("restart") or {}).get("bridge_downtime_ms")),
             ("restart.op_converged_ms", (e2e.get("restart") or {}).get("op_converged_after_restart_ms")),
+            ("restart.stopped_while_down_ms", (e2e.get("restart") or {}).get("stopped_while_down_ms")),
             ("restart.finish_blackout_ms", (e2e.get("restart") or {}).get("finish_blackout_ms")),
             ("restart.switch_converged_ms", (e2e.get("restart") or {}).get("switch_converged_ms")),
             ("hub.downtime_ms", (e2e.get("hub") or {}).get("downtime_ms")),

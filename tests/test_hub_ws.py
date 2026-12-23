@@ -923,6 +923,7 @@ for conn_idx in range(3):
                             b1 = reg.get("bot1")
                             assert b1 is not None
                             self.assertTrue(str(b1.socket_path).startswith(str(Path(lock_override).resolve())))
+                            self.assertEqual(b1.state_dir, bot1_dir)  # Where its task runners take a stop (page_inbox.py).
                             hub.set_cursor("gen-b1", head_seq=3, min_seq=1, bot_id="bot1")
                             self.assertIn("bot1", hub.cursors_snapshot())
                             # Stop bot1 -> sync_manifests unmounts it and clears WsHub cursor automatically.

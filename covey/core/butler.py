@@ -107,6 +107,13 @@ def is_butler_root_or_track(topic_id, chat_id) -> bool:
     return butler_tracks.slot_of(topic_id, str(chat_id or "")) is not None
 
 
+def page_family(topic_id, chat_id) -> tuple:
+    """The topics a page's request on ``topic_id`` looks for its task in: the butler's page names the butler's own topic for
+    every track (app/web/web_collect.py folds them into it), so a task on a parallel track is found there too; any other topic
+    is itself alone."""
+    return butler_tracks.family_ids(chat_id) if is_butler_root(topic_id, chat_id) else (topic_id,)
+
+
 # What a row's ``role`` is (``Traits.role``): the butler's own topic (slot 0), one of its parallel tracks (slots 1..,
 # core/butler_tracks.py), a project's lead, an ordinary topic (a project's member and a group's topic too) and a 咨询通道.
 ROLE_BUTLER, ROLE_TRACK, ROLE_LEAD, ROLE_TOPIC, ROLE_CHANNEL = "butler", "butler_track", "lead", "topic", "channel"

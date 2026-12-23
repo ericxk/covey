@@ -2,7 +2,9 @@
 
 Enforces the Step-1 write whitelist (``say``, ``stop``, ``recover``, ``answer``), strict payload key
 and mutual-exclusion validation, attachment rejection and idempotent 202/200/409/503 receipts without
-waiting on the Bridge process. Standard library and ``covey.hub`` only.
+waiting on the Bridge process. A stop of a running task also goes from here straight to its task runner
+(``covey.core.task_stop``), so it takes effect while the Bridge is being replaced; the row stays ``accepted`` for the
+Bridge, which does the rest of the stop when it takes it.
 """
 from __future__ import annotations
 
@@ -10,12 +12,16 @@ import asyncio
 import dataclasses
 import hashlib
 import json
+import logging
 import re
 import time
 from collections.abc import Mapping
 
+from covey.core import task_stop
 from covey.hub import http_proto, protocol, read_views, state_bridge
 from covey.state import wire
+
+_LOG = logging.getLogger(__name__)
 
 MAX_OP_BODY_BYTES = 2 * 1024 * 1024
 SAY_TEXT_MAX_CHARS = 20_000
@@ -285,8 +291,30 @@ def _receipt_response(
     )
 
 
+async def _stop_directly(bridge: state_bridge.BotStateBridge, op: ParsedPageOp) -> None:
+    """Hand the stop ``op`` to its task's runner now, whether a Bridge runs or not. One that reaches none (the task is queued,
+    or ended) stays the Bridge's, as before: nothing here answers the page or changes the row, so it only logs."""
+    job_id = int(str(op.payload["target_job_id"]))
+    try:
+        res = await bridge.query("table.list", {"table": "turns", "where": {"job_id": job_id}, "limit": 1})
+        turn = next(iter(res.get("rows") or ()), None)
+        if turn is None:
+            left = "the page has no such task"
+        else:
+            # The Bridge's own stop of this op has the same event id (app/web/web_ops.py Ops.stop).
+            left = await asyncio.to_thread(task_stop.stop_runner, bridge.state_dir, str(turn["job_key"]), job_id, op.topic_id,
+                                           event_id=f"web-stop-{op.op_id}-{job_id}")
+    except Exception as exc:  # noqa: BLE001 - the op is saved: the Bridge still stops the task
+        _LOG.warning("stop %s of task #%d not sent directly: %s: %s", op.op_id, job_id, type(exc).__name__, exc)
+        return
+    _LOG.info("stop %s of task #%d %s", op.op_id, job_id, f"left to the Bridge: {left}" if left else "sent to its task runner")
+
+
 class PageInboxRouter:
     """Async API router handling ``POST /api/v1/ops`` against the page database."""
+
+    def __init__(self) -> None:
+        self.stops: set[asyncio.Task] = set()  # On their way to a task runner; a hub handing over waits for them (server.py).
 
     async def handle(self, request: http_proto.HttpRequest, ctx) -> http_proto.HttpResponse | None:
         if request.path != protocol.OPS_PATH:
@@ -313,21 +341,24 @@ class PageInboxRouter:
                 return http_proto.api_error_response(409, "op_id_conflict", "op_id already used with different payload")
             if exc.code == "bad_request":
                 return http_proto.api_error_response(400, "bad_request", exc.message)
-            return await self._recover_uncertain(bridge, parsed)
+            res = await self._recover_uncertain(bridge, parsed)
         except (OSError, ConnectionError, asyncio.TimeoutError, wire.TooLarge, ValueError):
-            return await self._recover_uncertain(bridge, parsed)
+            res = await self._recover_uncertain(bridge, parsed)
 
-        duplicate = bool(res.get("duplicate"))
         row = res.get("row") if isinstance(res.get("row"), Mapping) else {}
-        seq = int(res.get("seq") or 0)
-        return _receipt_response(parsed.op_id, row, bridge.generation, duplicate=duplicate, seq=seq)
+        if (parsed.kind == "stop" and "target_job_id" in parsed.payload and bridge.state_dir is not None
+                and row.get("state") in ("accepted", "running")):
+            # Beside the answer: the page hears that its stop is saved as soon as it is, whatever the state directory's disk takes.
+            task = asyncio.create_task(_stop_directly(bridge, parsed))
+            self.stops.add(task)
+            task.add_done_callback(self.stops.discard)
+        return _receipt_response(parsed.op_id, row, bridge.generation, duplicate=bool(res.get("duplicate")),
+                                 seq=int(res.get("seq") or 0))
 
-    async def _recover_uncertain(
-        self,
-        bridge: state_bridge.BotStateBridge,
-        parsed: ParsedPageOp,
-    ) -> http_proto.HttpResponse:
-        """Probe the page DB by ``op_id`` after an unanswered write before returning 503 for safe retry."""
+    async def _recover_uncertain(self, bridge: state_bridge.BotStateBridge, parsed: ParsedPageOp) -> Mapping[str, object]:
+        """What ``page_op.put`` would answer for an op whose write went unanswered, read back by ``op_id``; HttpError 503, for a
+        safe retry, when the page DB does not say it is saved."""
+        unsure = http_proto.HttpError(503, "hub_unavailable", "page state service unavailable; retry with same op_id")
         try:
             found_res = await bridge.query(
                 "table.get",
@@ -335,12 +366,10 @@ class PageInboxRouter:
                 timeout=RECOVERY_PROBE_TIMEOUT,
             )
         except (state_bridge.StateBridgeError, OSError, ConnectionError, asyncio.TimeoutError, wire.TooLarge, ValueError):
-            return http_proto.api_error_response(503, "hub_unavailable", "page state service unavailable; retry with same op_id")
-
-        if not found_res.get("found") or not isinstance(found_res.get("row"), Mapping):
-            return http_proto.api_error_response(503, "hub_unavailable", "page state service unavailable; retry with same op_id")
-        row = found_res["row"]
-        stored_doc = read_views.parse_json_dict(row.get("payload_json"))
-        if stored_doc.get("req_hash") != parsed.req_hash:
-            return http_proto.api_error_response(409, "op_id_conflict", "op_id already used with different payload")
-        return _receipt_response(parsed.op_id, row, bridge.generation, duplicate=True, seq=0)
+            raise unsure from None
+        row = found_res.get("row")
+        if not found_res.get("found") or not isinstance(row, Mapping):
+            raise unsure
+        if read_views.parse_json_dict(row.get("payload_json")).get("req_hash") != parsed.req_hash:
+            raise http_proto.HttpError(409, "op_id_conflict", "op_id already used with different payload")
+        return {"row": row, "duplicate": True, "seq": 0}

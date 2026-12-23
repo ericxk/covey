@@ -238,6 +238,11 @@ test('附录 A4 轮次状态映射、未知态原样展示、空 live_state 不�
   });
   assert.equal(describePageOp(mkOp('accepted'), false).stateLabel, '已收下');
   assert.equal(describePageOp(mkOp('accepted'), true).detail?.includes('离线'), true);
+  // 主进程离线时停在跑的任务不用等它，撤回排队的消息仍要等
+  const stopRunning = { ...mkOp('accepted'), kind: 'stop', payload: { target_job_id: '401' } };
+  const withdrawQueued = { ...mkOp('accepted'), kind: 'stop', payload: { job_id: '402' } };
+  assert.equal(describePageOp(stopRunning, true).detail, '在跑的任务会直接停下，主进程恢复后收尾');
+  assert.equal(describePageOp(withdrawQueued, true).detail, '主进程离线，恢复后立即办理');
   assert.equal(describePageOp(mkOp('running'), false).stateLabel, '在办');
   assert.equal(describePageOp(mkOp('done'), false).stateLabel, '已办完');
   assert.equal(describePageOp(mkOp('failed'), false).canRetryNewOpId, true);
