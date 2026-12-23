@@ -367,13 +367,174 @@ class CheckTest(CheckCase):
         self.assertEqual((failed, env_err), ({}, ""))
         self.assertEqual(len(cmds), 1)
         self.assertIn("--test-concurrency=1", cmds[0])
-        # Single-file invocation omits --test-concurrency.
+        # Bounded by len(files) when 1 < len(files) < WEB_TEST_JOBS.
         cmds.clear()
         with mock.patch.object(land, "WEB_TEST_JOBS", 4), mock.patch.object(land.subprocess, "run", side_effect=spy_run):
-            land.run_web_checks_detailed(page, "origin/main", only={"web_core_tests"},
+            _, failed, _, env_err, _, _, _, _ = land.run_web_checks_detailed(page, "origin/main", every=True)
+        self.assertEqual((failed, env_err), ({}, ""))
+        self.assertEqual(len(cmds), 1)
+        self.assertIn("--test-concurrency=2", cmds[0])
+        # Single-file invocation (with every=True for unregistered file) omits --test-concurrency.
+        cmds.clear()
+        with mock.patch.object(land, "WEB_TEST_JOBS", 4), mock.patch.object(land.subprocess, "run", side_effect=spy_run):
+            land.run_web_checks_detailed(page, "origin/main", only={"web_core_tests"}, every=True,
                                          files={"web_core_tests": ["scripts/extra-ok.test.mjs"]})
         self.assertEqual(len(cmds), 1)
         self.assertFalse(any(arg.startswith("--test-concurrency=") for arg in cmds[0]))
+        # H5: with every=False, files= must intersect discover_web_tests and never run an unregistered file.
+        cmds.clear()
+        with mock.patch.object(land, "WEB_TEST_JOBS", 4), mock.patch.object(land.subprocess, "run", side_effect=spy_run):
+            ran, _, _, _, _, _, _, _ = land.run_web_checks_detailed(
+                page, "origin/main", only={"web_core_tests"}, every=False,
+                files={"web_core_tests": ["scripts/extra-ok.test.mjs"]},
+            )
+        self.assertEqual((ran, cmds), ([], []))
+        # L1: multi-file failures keep --test-concurrency in narrowed repro.
+        fail_a = WEB_TEST + "test('fail a', () => { assert.fail('boom a'); });\n"
+        fail_b = WEB_TEST + "test('fail b', () => { assert.fail('boom b'); });\n"
+        page2 = self.topic("web-repro-conc", **{"web__scripts__fa.test.mjs": fail_a, "web__scripts__fb.test.mjs": fail_b})
+        with mock.patch.object(land, "WEB_TEST_JOBS", 2):
+            _, failed2, repro2, _, _, _, hit2, _ = land.run_web_checks_detailed(page2, "origin/main", every=True)
+        self.assertIn("web_core_tests", failed2)
+        self.assertEqual(sorted(hit2["web_core_tests"]), ["scripts/fa.test.mjs", "scripts/fb.test.mjs"])
+        self.assertIn("--test-concurrency=2", repro2["web_core_tests"])
+
+    def test_check_tests_rerun_flake_does_not_double_count_in_test_map_flaky(self):
+        # H1: when check_tests strips main's failures (> RETRIED modules) and reruns the branch's own module which
+        # passes, test_map.py already logged the initial fail row to CHECK_LEDGER, so flaky count must stay 1.
+        main_breaks = {f"breaks_m{i}": "" for i in range(land.RETRIED)}
+        main_tests = {f"tests__test_m{i}.py": "# m\n" for i in range(land.RETRIED)}
+        self.main_with("main already red", **main_breaks, **main_tests)
+        where = self.topic("check-rerun-flaky", flaky_own="", **{"tests__test_own.py": "# own\n"})
+        code, out = self.check(where)
+        self.assertEqual(code, 0, out)
+        tests_part = self.record(where)["parts"]["tests"]
+        self.assertEqual(tests_part["flaky"], ["test_own.C.test_y"])
+        ledger_path = land.home(self.clone) / land.CHECK_LEDGER
+        tm_spec = importlib.util.spec_from_file_location("test_map_h1_check", REPO / "scripts" / "test_map.py")
+        test_map_mod = importlib.util.module_from_spec(tm_spec)
+        tm_spec.loader.exec_module(test_map_mod)
+        with mock.patch.object(test_map_mod, "FORBIDDEN", ()), contextlib.redirect_stdout(io.StringIO()) as flaky_out:
+            self.assertEqual(test_map_mod.flaky(SimpleNamespace(ledger=str(ledger_path))), 0)
+        text = flaky_out.getvalue()
+        self.assertRegex(text, r"(?m)^\s*1\s+last\s+\S+\s+test_own\.C\.test_y\b", text)
+
+    def test_check_web_rerun_timeout_or_unparsed_crash_never_marks_first_failure_flaky(self):
+        # H2: if the rerun hits TimeoutExpired or crashes without naming failing cases/files, first-run real
+        # failures must NEVER be misclassified as flaky or appended to CHECK_LEDGER.
+        self.web_skeleton()
+        (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
+        (self.clone / "web" / "node_modules" / "fake-dep" / "ok").write_text("1\n")
+        always_bad = WEB_TEST + "test('real bug', () => { assert.fail('persistent failure'); });\n"
+        self.main_with(**{"web__scripts__bad.test.mjs": "import test from 'node:test'; test('ok', () => {});\n"})
+        page = self.topic("web-rerun-timeout", **{"web__scripts__bad.test.mjs": always_bad})
+        real_run = land.subprocess.run
+        calls = {"n": 0}
+
+        def timeout_on_second(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and cmd and cmd[0] == "node" and "--test" in cmd:
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise land.subprocess.TimeoutExpired(cmd, 300)
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(land.subprocess, "run", side_effect=timeout_on_second):
+            code, out = self.check(page)
+        self.assertEqual(code, 1, out)
+        web_part = self.record(page)["parts"]["web"]
+        self.assertEqual(web_part["flaky"], [])
+        self.assertNotIn("flaky_details", web_part)
+        self.assertNotIn("failed once and passed when run again", out)
+        ledger_path = land.home(self.clone) / land.CHECK_LEDGER
+        if ledger_path.exists():
+            rows = [json.loads(line) for line in ledger_path.read_text(encoding="utf-8").splitlines() if line.strip().startswith("{")]
+            self.assertEqual([r for r in rows if r.get("command") == "web_check"], [])
+
+        # Unparsed crash (exit 1, no ✖ lines, no matching file) on rerun must also never mark first failure flaky.
+        page2 = self.topic("web-rerun-crash", **{"web__scripts__bad.test.mjs": always_bad})
+        calls["n"] = 0
+
+        def crash_on_second(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and cmd and cmd[0] == "node" and "--test" in cmd:
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    return SimpleNamespace(returncode=137, stdout="", stderr="Killed")
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(land.subprocess, "run", side_effect=crash_on_second):
+            code2, out2 = self.check(page2)
+        self.assertEqual(code2, 1, out2)
+        self.assertEqual(self.record(page2)["parts"]["web"]["flaky"], [])
+
+    def test_check_web_partial_retry_matches_same_named_cases_by_file_and_test(self):
+        # M2: two files share the exact same test name; one is flaky and the other stays broken.
+        self.web_skeleton()
+        (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
+        (self.clone / "web" / "node_modules" / "fake-dep" / "ok").write_text("1\n")
+        marker = self.root / "same-name-flaky.flag"
+        self.env({"SAME_NAME_FLAKY_FLAG": str(marker)})
+        flaky_a = WEB_TEST + (
+            "test('shared case', () => {\n"
+            "  const flag = process.env.SAME_NAME_FLAKY_FLAG;\n"
+            "  const seen = fs.existsSync(flag);\n"
+            "  fs.writeFileSync(flag, '1');\n"
+            "  if (!seen && fs.existsSync(new URL('../DUP', import.meta.url))) {\n"
+            "    assert.fail('flaky in a');\n"
+            "  }\n"
+            "});\n"
+        )
+        broken_b = WEB_TEST + (
+            "test('shared case', () => {\n"
+            "  if (fs.existsSync(new URL('../DUP', import.meta.url))) {\n"
+            "    assert.fail('always broken in b');\n"
+            "  }\n"
+            "});\n"
+        )
+        self.main_with(**{"web__scripts__dup-a.test.mjs": flaky_a, "web__scripts__dup-b.test.mjs": broken_b})
+        page = self.topic("web-same-name", web__DUP="1\n", **{"web__page.ts": "1\n"})
+        code, out = self.check(page)
+        self.assertEqual(code, 1, out)
+        web_part = self.record(page)["parts"]["web"]
+        self.assertEqual(web_part["flaky"], ["web_core_tests: scripts/dup-a.test.mjs :: shared case"])
+        self.assertIn("flaky in a", web_part["flaky_details"][0]["error"])
+
+    def test_web_failure_details_extracts_top_level_node_crash_from_stdout_and_skips_npm_banner(self):
+        # H3: real node --test top-level ERR_MODULE_NOT_FOUND prints the real error to stdout before `✖ failing tests:`
+        # with empty stderr; web_failure_details must extract the real error instead of degrading to "test failed".
+        bad_file = self.root / "bad_top_level.test.mjs"
+        bad_file.write_text("import { x } from './missing-module-xyz.mjs';\nconsole.log(x);\n", encoding="utf-8")
+        res = land.subprocess.run(["node", "--test", str(bad_file)], capture_output=True, text=True, check=False)
+        self.assertNotEqual(res.returncode, 0)
+        details = land.web_failure_details("web_core_tests", res.stdout, res.stderr, [str(bad_file)], "test failed")
+        self.assertEqual(len(details), 1)
+        self.assertIn("ERR_MODULE_NOT_FOUND", details[0]["error"])
+        self.assertIn("Cannot find module", details[0]["error"])
+        self.assertNotEqual(details[0]["error"], "test failed")
+
+        # M3: npm echo banners (`> ...`) are skipped for web_lint / build failures, and same-named cases at
+        # distinct lines under `✖ failing tests:` are both preserved.
+        lint_stdout = (
+            "\n> covey-web@2.3.0 lint\n"
+            "> tsc --noEmit\n"
+            "client/src/demo.ts(12,5): error TS2304: Cannot find name 'oops'.\n"
+        )
+        lint_details = land.web_failure_details("web_lint", lint_stdout, "", [], "> covey-web@2.3.0 lint")
+        self.assertEqual(len(lint_details), 1)
+        self.assertIn("error TS2304", lint_details[0]["error"])
+        self.assertNotIn("> covey-web", lint_details[0]["error"])
+
+        dup_stdout = (
+            "✖ failing tests:\n\n"
+            "test at scripts/same.test.mjs:10:1\n"
+            "✖ dup name (1.0ms)\n"
+            "  AssertionError: first failure\n\n"
+            "test at scripts/same.test.mjs:25:1\n"
+            "✖ dup name (1.0ms)\n"
+            "  AssertionError: second failure\n"
+        )
+        dup_details = land.web_failure_details("web_core_tests", dup_stdout, "", ["scripts/same.test.mjs"], "")
+        self.assertEqual(len(dup_details), 2)
+        self.assertEqual([d["error"] for d in dup_details], ["AssertionError: first failure", "AssertionError: second failure"])
 
 
 class UncheckedTest(CheckCase):

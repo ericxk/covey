@@ -115,7 +115,7 @@ function naiveQuickType(snap, query) {
     if (t.kind !== 'topic') continue;
     const proj = t.project_key ? (byProj.get(t.project_key) ?? '') : '';
     const hay = `${t.title} ${t.gist?.essence ?? ''} ${t.gist?.goal ?? ''} ${t.chat?.name ?? ''} ${proj}`.toLowerCase();
-    const ok = terms.every((term) => (term.num !== null ? t.number === term.num : hay.includes(term.low)));
+    const ok = terms.every((term) => (term.number !== null ? t.number === term.number : hay.includes(term.text)));
     if (ok) hits.push(t);
   }
   hits.sort((a, b) => b.updated_at - a.updated_at);
@@ -193,16 +193,18 @@ test('1,200 话题规模下预建索引显著压低 ⌘K 打开、键入与增�
     + `incremental(1/1200)+open+type(cpu): p50=${incrAfter.p50.toFixed(3)}ms p95=${incrAfter.p95.toFixed(3)}ms`,
   );
 
-  // 功能等价核对：T514 精确命中
+  // 功能等价核对：T514 精确命中，且朴素基线函数确实命中结果（防字段名退化静默空跑）
+  assert.ok(naiveQuickType(snap, 'T514').some((it) => it.number === 514));
+  assert.ok(naiveQuickType(snap, 'covey 弹窗').length > 0);
   const t514 = runQuick(snap, 'T514').flatMap((s) => s.items);
   assert.ok(t514.some((it) => it.id === 't:topic_514'));
   const kwHits = runQuick(snap, 'covey 弹窗').flatMap((s) => s.items);
   assert.ok(kwHits.length > 0);
 
-  // 性能门槛断言（按进程 CPU 时间中位数评估，排除宿主 cgroup 限流引起的墙钟假红）
-  assert.ok(openAfter.p50 < 5, `⌘K 空态打开 CPU p50=${openAfter.p50.toFixed(3)}ms 应低于 5 ms`);
-  assert.ok(typeAfter.p50 < 15, `⌘K 4 次键入累计 CPU p50=${typeAfter.p50.toFixed(3)}ms 应低于 15 ms`);
-  assert.ok(incrAfter.p50 < 30, `增量更新后打开+键入 CPU p50=${incrAfter.p50.toFixed(3)}ms 应低于 30 ms`);
+  // 性能门槛断言（按进程 CPU 时间评估：3 条绝对预算守住 p95 尖刺，前后对照按 p50 对比）
+  assert.ok(openAfter.p95 < 5, `⌘K 空态打开 CPU p95=${openAfter.p95.toFixed(3)}ms 应低于 5 ms`);
+  assert.ok(typeAfter.p95 < 15, `⌘K 4 次键入累计 CPU p95=${typeAfter.p95.toFixed(3)}ms 应低于 15 ms`);
+  assert.ok(incrAfter.p95 < 30, `增量更新后打开+键入 CPU p95=${incrAfter.p95.toFixed(3)}ms 应低于 30 ms`);
   assert.ok(openAfter.p50 < openBefore.p50, '索引空态打开应快于无索引基线');
   assert.ok(typeAfter.p50 < typeBefore.p50, '索引键入检索应快于无索引基线');
 });

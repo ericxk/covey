@@ -77,6 +77,31 @@ if retried:
     print(f"passed the second time: {' '.join(retried)} (failed the first time: {ids})", file=sys.stderr)
 for module in failed:
     print(f"FAIL: test_y ({module}.C.test_y)", file=sys.stderr)
+if ledger:
+    if failed:
+        row = {
+            "start": "2026-12-24T00:00:00+08:00",
+            "end": "2026-12-24T00:00:01+08:00",
+            "command": "run",
+            "head": "0000000",
+            "tree": "",
+            "result": "fail",
+            "failed": [f"{module}.C.test_y" for module in failed],
+        }
+        with open(ledger, "a") as log:
+            log.write(json.dumps(row) + "\\n")
+    elif retried:
+        row = {
+            "start": "2026-12-24T00:00:00+08:00",
+            "end": "2026-12-24T00:00:01+08:00",
+            "command": "run",
+            "head": "0000000",
+            "tree": "",
+            "result": "pass",
+            "flaky": [f"{module}.C.test_y" for module in retried],
+        }
+        with open(ledger, "a") as log:
+            log.write(json.dumps(row) + "\\n")
 if not failed and ("--full" in args or args[0] == "build") and ledger:
     with open(ledger, "a") as log:
         log.write(tree + "\\n")
@@ -1000,6 +1025,160 @@ class LandTest(LandCase):
         self.assertEqual(len(web_entries), 1)
         self.assertIn("web_core_tests: scripts/batch-flaky.test.mjs :: batch race case", web_entries[0]["flaky"])
         self.assertIn("batch p95=61.2ms exceeded 15ms", web_entries[0]["flaky_details"][0]["error"])
+
+    def test_drive_bisect_flake_does_not_double_count_in_test_map_flaky(self):
+        import contextlib
+        import io
+        where = self.topic("py-bisect-flaky", flaky_baz="")
+        self.hand_in(where)
+        self.assertEqual(land.drive(cwd=self.clone), 0)
+        merged = self.result("py-bisect-flaky")
+        self.assertEqual(merged["state"], "merged")
+        self.assertEqual(merged["flaky"], ["test_baz.C.test_y"])
+        ledger_path = land.home(self.clone) / land.LEDGER
+        tm_spec = importlib.util.spec_from_file_location("test_map_h1_drive", REPO / "scripts" / "test_map.py")
+        test_map_mod = importlib.util.module_from_spec(tm_spec)
+        tm_spec.loader.exec_module(test_map_mod)
+        with mock.patch.object(test_map_mod, "FORBIDDEN", ()), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(test_map_mod.flaky(SimpleNamespace(ledger=str(ledger_path))), 0)
+        text = out.getvalue()
+        self.assertIn("1 failed runs, 1 tests named", text, text)
+        self.assertRegex(text, r"(?m)^\s*1\s+last\s+\S+\s+test_baz\.C\.test_y\b")
+
+    def test_suite_mixed_retried_and_final_failed_preserves_both_and_handles_fixtures_timeouts_diffs(self):
+        # H4: mixed output (>30 lines) where one module passed on retry and another kept failing with a new error.
+        sep = "=" * 70
+        dash = "-" * 70
+        frames = "\n".join(f'  File "tests/test_alpha.py", line {i}, in f_{i}' for i in range(1, 22))
+        mixed_out = "\n".join([
+            sep,
+            "FAIL: test_1 (test_alpha.C.test_1)",
+            dash,
+            "Traceback (most recent call last):",
+            frames,
+            "AssertionError: first-run alpha spike",
+            sep,
+            "FAIL: test_2 (test_beta.C.test_2)",
+            dash,
+            "Traceback (most recent call last):",
+            "  File \"tests/test_beta.py\", line 8, in test_2",
+            "AssertionError: first-run beta error",
+            "retrying the failed modules once: test_alpha test_beta",
+            "passed the second time: test_alpha (failed the first time: test_alpha.C.test_1)",
+            sep,
+            "FAIL: test_2 (test_beta.C.test_2)",
+            dash,
+            "Traceback (most recent call last):",
+            "\n".join(f'  File "tests/test_beta.py", line {i}, in g_{i}' for i in range(1, 25)),
+            "AssertionError: second-run beta boom",
+            "-" * 70,
+            "Ran 2 tests in 1.0s",
+            "FAILED (failures=1)",
+        ])
+        fake_res = SimpleNamespace(returncode=1, stdout="", stderr=mixed_out)
+        real_run = land.subprocess.run
+
+        def fake_suite_run(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and any("test_map.py" in str(arg) for arg in cmd):
+                return fake_res
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(land.subprocess, "run", side_effect=fake_suite_run):
+            passed, final_failed, tail = land.suite(self.clone, "mixed-test", paths=["tests/test_alpha.py"])
+        self.assertFalse(passed)
+        self.assertEqual(final_failed, {"test_beta.C.test_2"})
+        retried_names, retried_details = land.parse_python_retried(tail)
+        self.assertEqual(retried_names, ["test_alpha.C.test_1"])
+        self.assertIn("first-run alpha spike", retried_details[0]["error"])
+        beta_details = land.python_failure_details(tail, ["test_beta.C.test_2"])
+        self.assertIn("second-run beta boom", beta_details[0]["error"])
+
+        # M1 + M6: parenthesized fixture ID, child-process timeout keyed by module name, and multiline diff ending with `? ^`.
+        edge_out = "\n".join([
+            sep,
+            "ERROR: setUpClass (test_fix.Case)",
+            dash,
+            "Traceback (most recent call last):",
+            "RuntimeError: fixture port busy",
+            sep,
+            "ERROR: test_slow (timed out after 600 s)",
+            dash,
+            "test_slow: no report from its child process (timed out after 600 s in test_slow.Case.test_hang, after 600 s); its output ends:",
+            "last debug line",
+            sep,
+            "FAIL: test_diff (test_diff.Case.test_diff)",
+            dash,
+            "Traceback (most recent call last):",
+            "AssertionError: 'abc==========1' != 'abd==========1'",
+            "- abc==========1",
+            "?   ^",
+            "+ abd==========1",
+            "?   ^",
+            "retrying the failed modules once: test_fix test_slow test_diff",
+            "passed the second time: test_fix test_slow test_diff (failed the first time: setUpClass (test_fix.Case), test_slow.Case.test_hang, test_diff.Case.test_diff)",
+        ])
+        names, details = land.parse_python_retried(edge_out)
+        self.assertEqual(names, ["setUpClass (test_fix.Case)", "test_slow.Case.test_hang", "test_diff.Case.test_diff"])
+        by_id = {d["test"]: d for d in details}
+        self.assertEqual(by_id["setUpClass (test_fix.Case)"]["file"], "tests/test_fix.py")
+        self.assertIn("fixture port busy", by_id["setUpClass (test_fix.Case)"]["error"])
+        self.assertIn("timed out after 600 s", by_id["test_slow.Case.test_hang"]["error"])
+        self.assertIn("AssertionError: 'abc==========1' != 'abd==========1'", by_id["test_diff.Case.test_diff"]["error"])
+        self.assertNotEqual(by_id["test_diff.Case.test_diff"]["error"], "? ^")
+
+    def test_drive_on_main_web_respects_package_json_discovery_and_handles_renamed_broken_test(self):
+        self.web_skeleton()
+        (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
+        (self.clone / "web" / "node_modules" / "fake-dep" / "ok").write_text("1\n")
+        bad_script = (
+            "import test from 'node:test';\n"
+            "import assert from 'node:assert/strict';\n"
+            "test('always red', () => { assert.fail('broken test'); });\n"
+        )
+        # Case 1 (H5): main has an unregistered broken test file on disk. A branch registers it in package.json.
+        # drive() runs every=False, so base must NOT run the unregistered file and must kick the bad branch.
+        self.commit(self.clone, "unregistered broken file on main", **{
+            "web__scripts__unregistered-bad.test.mjs": bad_script,
+        })
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        bad_branch = self.topic("register-bad", **{
+            "web__package.json": (
+                '{"name":"w","type":"module","scripts":{"lint":"node scripts/lint.mjs",'
+                '"test:bad":"node --test scripts/unregistered-bad.test.mjs"}}\n'
+            ),
+        })
+        with mock.patch.object(land, "gate", return_value=None):
+            self.hand_in(bad_branch)
+        self.assertEqual(land.drive(cwd=self.clone), 0)
+        kicked = self.result("register-bad")
+        self.assertEqual(kicked["state"], "kicked", kicked)
+        self.assertEqual(kicked["reason"], "web")
+
+        # Case 2 (H5): main already has a registered broken test `old-bad.test.mjs`. An innocent branch renames
+        # it to `new-bad.test.mjs`. on_main_web must still recognize base was already red and merge the branch.
+        self.commit(self.clone, "register pre-existing broken test on main", **{
+            "web__package.json": (
+                '{"name":"w","type":"module","scripts":{"lint":"node scripts/lint.mjs",'
+                '"test:old-bad":"node --test scripts/old-bad.test.mjs"}}\n'
+            ),
+            "web__scripts__old-bad.test.mjs": bad_script,
+        })
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        rename_branch = self.topic("rename-old-bad")
+        (rename_branch / "web" / "scripts" / "old-bad.test.mjs").unlink()
+        (rename_branch / "web" / "scripts" / "new-bad.test.mjs").write_text(bad_script)
+        (rename_branch / "web" / "package.json").write_text(
+            '{"name":"w","type":"module","scripts":{"lint":"node scripts/lint.mjs",'
+            '"test:new-bad":"node --test scripts/new-bad.test.mjs"}}\n'
+        )
+        run("add", "-A", cwd=rename_branch)
+        run("commit", "-q", "-m", "rename broken web test", cwd=rename_branch)
+        with mock.patch.object(land, "gate", return_value=None):
+            self.hand_in(rename_branch)
+        self.assertEqual(land.drive(cwd=self.clone), 0)
+        merged = self.result("rename-old-bad")
+        self.assertEqual(merged["state"], "merged", merged)
+        self.assertEqual(merged["mains_own_web"], ["web_core_tests"])
 
 
 if __name__ == "__main__":

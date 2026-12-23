@@ -160,7 +160,7 @@ test('回执合批：同一时刻的多次 get 合成一次查询，各拿各的
   await assert.rejects(bad.get('x'), /db down/);
 });
 
-test('长轮询：睡着时不占库连接；每条通道各自限挂起数；内存不是 ok 时不挂', async () => {
+test('长轮询：睡着时不占库连接；每条通道各自限挂起数；内存不是 ok 时不挂', async (t) => {
   const db = fakeDb(2);
   setPressureForTest(() => 'ok');
   let checks = 0;
@@ -179,65 +179,98 @@ test('长轮询：睡着时不占库连接；每条通道各自限挂起数；�
   await new Promise((r) => setImmediate(r));
   assert.equal(db.st.now, 0, 'nap 期间没有在跑的查询');
   assert.equal(heldNow('inbox'), 1);
-  // 主动唤醒必须立即再查一次，而不依赖高负载下的 setTimeout 次数
+  // 主动唤醒必须立即再查一次；同时保留 checks 上限防止 nap 退化成忙轮询风暴
   wake('inbox');
   await secondDone;
   assert.equal(await p, 'timeout');
-  assert.ok(checks >= 2, `至少查过首查与唤醒各一次（实际 ${checks} 次）`);
+  assert.ok(checks >= 2 && checks <= 10, `查了 ${checks} 次（应在 2..10 之间，既确认唤醒有效又防忙轮询风暴）`);
   assert.equal(heldNow('inbox'), 0);
 
-  // 挂满 inbox 不影响 ack；满额与高压时 waited=false 且仅查 1 次立即返回（不依赖脆弱的 50ms 墙钟）
+  // 确定性虚拟时钟验证：1) 不调 wake 时必须按 stepMs 周期查库（多实例兜底轮询）；2) 满额与内存高压必须由入口守卫直接返回，绝不进入 nap
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  };
   let releaseHolds = false;
-  let entered = 0;
-  let allEntered;
-  const holdsReady = new Promise((r) => { allEntered = r; });
-  const holds = Array.from({ length: MAX_HELD.inbox }, () => waitFor(
-    'inbox',
-    5000,
-    50,
-    async () => {
-      if (releaseHolds) return 'held';
-      entered += 1;
-      if (entered === MAX_HELD.inbox) allEntered();
-      return null;
-    },
-    () => 'held',
-  ));
-  await holdsReady;
-  await new Promise((r) => setImmediate(r));
-  assert.equal(heldNow('inbox'), MAX_HELD.inbox);
-  let fullChecks = 0;
-  const fullRes = await waitForResult('inbox', 5000, 50, async () => { fullChecks += 1; return null; }, () => 'now');
-  assert.deepEqual(fullRes, { value: 'now', waited: false }, '满了马上返回且不进入等待');
-  assert.equal(fullChecks, 1);
-
-  let ackEntered;
-  const ackReady = new Promise((r) => { ackEntered = r; });
   let releaseAck = false;
-  const ackHeld = waitFor('ack', 5000, 50, async () => {
-    if (releaseAck) return 'ack-held';
-    ackEntered();
-    return null;
-  }, () => 'ack-held');
-  await ackReady;
-  await new Promise((r) => setImmediate(r));
-  assert.equal(heldNow('ack'), 1);
-  releaseAck = true;
-  wake('ack');
-  assert.equal(await ackHeld, 'ack-held');
-  releaseHolds = true;
-  wake('inbox');
-  await Promise.all(holds);
-  assert.equal(heldNow('inbox'), 0);
-
-  setPressureForTest(() => 'high');
+  let holds = [];
+  let ackHeld = null;
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   try {
+    // 1. 不调 wake，按 stepMs=40 周期触发定时查询直至 waitMs=240 到期
+    let periodicChecks = 0;
+    const periodicP = waitFor('inbox', 240, 40, async () => {
+      periodicChecks += 1;
+      return null;
+    }, () => 'timeout');
+    await flushMicrotasks();
+    assert.equal(periodicChecks, 1, '进入等待前先查一次');
+    t.mock.timers.tick(40);
+    await flushMicrotasks();
+    assert.equal(periodicChecks, 2, '无 wake 时推进一个 stepMs 必须触发周期查询');
+    t.mock.timers.tick(40);
+    await flushMicrotasks();
+    assert.equal(periodicChecks, 3, '持续按 stepMs 周期查询');
+    for (let i = 0; i < 4; i += 1) {
+      t.mock.timers.tick(40);
+      await flushMicrotasks();
+    }
+    assert.equal(await periodicP, 'timeout');
+    assert.equal(periodicChecks, 7, '240ms/40ms 窗口内首查 + 6 次周期查询共 7 次');
+    assert.equal(heldNow('inbox'), 0);
+
+    // 2. 挂满 inbox 不影响 ack；满额早退必须不推进时钟即 resolve 且不超额占槽
+    holds = Array.from({ length: MAX_HELD.inbox }, () => waitFor(
+      'inbox',
+      5000,
+      5000,
+      async () => (releaseHolds ? 'held' : null),
+      () => 'held',
+    ));
+    await flushMicrotasks();
+    assert.equal(heldNow('inbox'), MAX_HELD.inbox);
+    let fullChecks = 0;
+    let fullSettled = false;
+    const fullP = waitForResult('inbox', 5000, 5000, async () => { fullChecks += 1; return null; }, () => 'now')
+      .then((res) => { fullSettled = true; return res; });
+    await flushMicrotasks();
+    assert.equal(fullSettled, true, '通道满额必须由入口守卫直接返回，不得落入 nap 定时等待');
+    assert.equal(heldNow('inbox'), MAX_HELD.inbox, '满额早退不得超额占用槽位');
+    assert.deepEqual(await fullP, { value: 'now', waited: false }, '满了马上返回且不进入等待');
+    assert.equal(fullChecks, 1);
+
+    ackHeld = waitFor('ack', 5000, 5000, async () => (releaseAck ? 'ack-held' : null), () => 'ack-held');
+    await flushMicrotasks();
+    assert.equal(heldNow('ack'), 1);
+    releaseAck = true;
+    wake('ack');
+    assert.equal(await ackHeld, 'ack-held');
+    ackHeld = null;
+    releaseHolds = true;
+    wake('inbox');
+    await Promise.all(holds);
+    holds = [];
+    assert.equal(heldNow('inbox'), 0);
+
+    // 3. 内存高压早退必须由入口守卫直接返回，绝不占槽、绝不落入 nap
+    setPressureForTest(() => 'high');
     let highChecks = 0;
-    const highRes = await waitForResult('ack', 5000, 50, async () => { highChecks += 1; return null; }, () => 'no-hold');
-    assert.deepEqual(highRes, { value: 'no-hold', waited: false }, '内存高压时绝不挂起等待');
+    let highSettled = false;
+    const highP = waitForResult('ack', 5000, 5000, async () => { highChecks += 1; return null; }, () => 'no-hold')
+      .then((res) => { highSettled = true; return res; });
+    await flushMicrotasks();
+    assert.equal(highSettled, true, '内存高压必须由入口守卫直接返回，不得落入 nap 定时等待');
+    assert.equal(heldNow('ack'), 0, '内存高压早退不得占用通道槽位');
+    assert.deepEqual(await highP, { value: 'no-hold', waited: false }, '内存高压时绝不挂起等待');
     assert.equal(highChecks, 1);
   } finally {
+    releaseHolds = true;
+    releaseAck = true;
     setPressureForTest(() => 'ok');
+    wake('inbox');
+    wake('ack');
+    if (ackHeld) await ackHeld;
+    if (holds.length) await Promise.all(holds);
+    t.mock.timers.reset();
   }
 });
 
@@ -402,7 +435,7 @@ test('多标签压测（三档）：预取和统计排满时，发件和回执�
   let doneBeforeHi = 0;
   await inRequest(newCost('page', 0), () => gdb.execute({ ms: 1 }).then(() => { doneBeforeHi = bgDone; }));
   await Promise.all(bg);
-  assert.ok(doneBeforeHi < bg.length / 2, `交互请求插队后仅完成了 ${doneBeforeHi}/${bg.length} 条低优查询，应明显早于整批低优队列`);
+  assert.ok(doneBeforeHi < 20, `交互请求插队后仅完成了 ${doneBeforeHi}/${bg.length} 条低优查询，应明显早于整批低优队列`);
   assert.ok(db.st.max <= 6);
 });
 

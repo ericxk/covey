@@ -432,8 +432,8 @@ test('审校回归：topic:* 原房映射对齐后端、失败重发保留 targe
     await Promise.resolve();
     assert.equal(sent.length, 1, '同水位重复排程不得重置原定时器导致饿死');
   } finally {
-    t.mock.timers.reset();
     U.resetRoomReadSyncForTest();
+    t.mock.timers.reset();
   }
 
   // 关键源码防线检查
@@ -516,8 +516,8 @@ test('终审回归（重要 3-7）：maxSnapRoomAt 不用快钟、失败退避�
     const hardReleased = U.overlayPendingRoomReads(makeSnap(), Date.now() + U.OPTIMISTIC_MAX_HOLD_MS + 100);
     assert.equal(hardReleased.room_unread.butler, 2, '超过 20s 硬上限必须释放乐观压制，恢复服务端真实未读');
   } finally {
-    t.mock.timers.reset();
     U.resetRoomReadSyncForTest();
+    t.mock.timers.reset();
   }
 
   // 重要 6：全部动态「只看未读」翻出历史页后，定时轮询沿用游标增量合并，不冲掉已翻出的更早历史页
