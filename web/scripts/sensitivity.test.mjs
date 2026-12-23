@@ -781,7 +781,7 @@ test('滑动跳动 3：对话区条目不用 content-visibility；扩窗不按�
 
 test('滑动跳动 4：运行胶囊与回到最新浮钮收纳在底部统一浮层容器，显隐不改滚动区高度且互不重叠；续载条各状态同高，载到最早留同高的一条', async () => {
   const conv = read('cv/Conversation.tsx');
-  assert.match(conv, /<div className="feed-dock" data-testid="feed-bottom-dock">[\s\S]*?data-testid="to-latest"[\s\S]*?\{livePill && topic \? <LivePill topic=\{topic\} \/> : null\}\s*<\/div>/u, '回到最新/未读与运行胶囊统一收纳在 .feed-dock 垂直浮层容器里');
+  assert.match(conv, /<div className="feed-dock" data-testid="feed-bottom-dock">[\s\S]*?data-testid="to-latest"[\s\S]*?\{livePill && topic \? <LivePill topic=\{topic\}[^<>]*\/> : null\}\s*<\/div>/u, '回到最新/未读与运行胶囊统一收纳在 .feed-dock 垂直浮层容器里');
   assert.match(conv, /<div className="feedwrap">/u, '.feedwrap 不再挂废弃的 has-pill / pill-pin 位置类');
   const decl = (file, sel, prop) => {
     let v = null;

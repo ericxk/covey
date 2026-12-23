@@ -183,7 +183,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ path-observations.json        常用路径的观测记录（话题用到、你提到而没登记的路径，`core/path_ledger.py`）
 │  ├─ repos.md                     从常用路径画出来给每轮看的那份（接管已有主目录时放这里，不写进主目录）
 │  ├─ main-thread.json             管家和新话题的设置，子 Agent 的模型 `subagents`（`COVEY_BUTLER=0` 时网页设置没有它，默认 `light`：搜索用 Haiku、其余跟主模型；要连搜索也跟主模型手写 `"same"`）
-│  ├─ scheduler-failover.json      管家与专项负责人撞限流切到管家与负责人备用时的运行态（`core/scheduler_failover.py`，不进备份）
+│  ├─ scheduler-failover.json      管家与专项负责人切到备用模型的运行态、各线路的连续失败计数、“没有能用的模型”是否已通知（`core/scheduler_failover.py`，不进备份）
 │  ├─ worker-failover.json         普通话题自动备用里正在冷却的线路：话题撞限流、额度用完或上游连续出错后从哪条线路切走、冷却到几点（`core/worker_failover.py`，不进备份）
 │  └─ redaction/                   已下线的敏感词脱敏留下的词表等，不再读写、不进备份，原样留着（[已下线的功能](legacy.md)）
 ├─ 可选功能

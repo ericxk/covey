@@ -247,6 +247,39 @@
     color: var(--ui-warn-ink);
   }
 
+  .cv .wf-rule-note {
+    font-size: var(--fs-xs);
+    line-height: var(--lh-note);
+    color: var(--ui-ink-3);
+  }
+
+  /* 管家和负责人没有能接手的备用：说清原因，右侧一键补上 */
+  .cv .wf-sched {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--ui-r-ctl);
+    background: var(--ui-warn-tint);
+    font-size: var(--fs-xs);
+    line-height: var(--lh-note);
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .wf-sched-text {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 260px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .cv .wf-sched-sub {
+    color: var(--ui-ink-2);
+  }
+
   .cv .wf-rank {
     display: inline-flex;
     align-items: center;

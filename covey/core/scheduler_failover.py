@@ -26,6 +26,16 @@ RATE_STREAK_WINDOW = 600
 RATE_STREAK_THRESHOLD = 2
 SUSTAINED_RESET_SECONDS = 120
 STREAK_JOBS_KEPT = 8
+FAULT, REFUSAL = "#fault", "#refusal"  # Suffixes of a pool's streaks beside its rate limits': server faults, safety refusals.
+FAULT_STREAK = 2  # Server faults in a row on one route before anything moves off it.
+# Safety refusals of the butler's and the leads' turns on one route within REFUSAL_WINDOW before they all move off it. A refusal is
+# about what was said, so one alone moves nothing, and a turn that went well since does not say the next will.
+REFUSAL_STREAK, REFUSAL_WINDOW = 2, 3600
+REFUSALS = ("policy", "policy_refusal")  # core/failure.py failure_code of a safety refusal: Claude Code's stop, a backend's error.
+# topic.json: the move a scheduler topic made to a backup (or back), for the handoff of its next new session
+# (app/launch/switch_handoff.py). Not one of ``switches``: those make the cards of earlier turns stale, and a butler's
+# message that failed before the move may still be tried again.
+MOVE = "scheduler_move"
 
 AGY_3P_RE = re.compile(r"(?:claude|gpt|o1|o3|o4|codex|opus|sonnet|haiku)", re.I)
 AGY_GEMINI_RE = re.compile(r"gemini", re.I)
@@ -320,10 +330,9 @@ def _rate_hits_sustained(state_dir, pool_key: str, job_key: str, record: dict, n
     return note_hit(state_dir, pool_key, job_key, now) >= RATE_STREAK_THRESHOLD
 
 
-def note_hit(state_dir, streak_key: str, job_key: str, now: float) -> int:
-    """Record job ``job_key``'s failure in the streak ``streak_key`` (a pool key, or one with a ``#fault`` suffix for server
-    faults, core/worker_failover.py); how many distinct jobs it holds within RATE_STREAK_WINDOW, 0 when the file cannot be
-    read now (nothing written)."""
+def note_hit(state_dir, streak_key: str, job_key: str, now: float, window: float = RATE_STREAK_WINDOW) -> int:
+    """Record job ``job_key``'s failure in the streak ``streak_key`` (a pool key, or one with a FAULT or REFUSAL suffix); how
+    many distinct jobs it holds within ``window`` seconds, 0 when the file cannot be read now (nothing written)."""
     with resource_lock(LOCK_NAME, state_dir):
         try:
             saved = read_for_write(path(state_dir))
@@ -333,7 +342,7 @@ def note_hit(state_dir, streak_key: str, job_key: str, now: float) -> int:
         entry = streaks.get(streak_key) if isinstance(streaks.get(streak_key), dict) else {}
         hits = [
             item for item in (entry.get("hits") or ())
-            if isinstance(item, dict) and now - float(item.get("at") or 0) <= RATE_STREAK_WINDOW
+            if isinstance(item, dict) and now - float(item.get("at") or 0) <= window
         ]
         if job_key and not any(item.get("job") == job_key for item in hits):
             hits.append({"job": job_key, "at": now})
@@ -346,21 +355,77 @@ def note_hit(state_dir, streak_key: str, job_key: str, now: float) -> int:
 
 
 def clear_streak(state_dir, harness: str, model: str) -> None:
-    """Clear rate-limit streak for ``(harness, model)`` after a healthy scheduler turn."""
+    """A scheduler turn on ``(harness, model)`` went well: its pool's rate limits and server faults in a row are over (its
+    refusals are counted by their window alone, REFUSAL_WINDOW), and so is an outage the owner was told of (``claim_alert``)."""
     pool_key = pool_identity(state_dir, harness, model)["key"]
-    if not pool_key or not state_router.exists(path(state_dir)):
-        return
+    over = {pool_key, pool_key + FAULT} if pool_key else set()
     with resource_lock(LOCK_NAME, state_dir):
         try:
             saved = read_for_write(path(state_dir))
         except Unreadable:
             return
-        streaks = saved.get("streaks")
-        if not isinstance(streaks, dict) or pool_key not in streaks:
+        streaks = saved.get("streaks") if isinstance(saved.get("streaks"), dict) else {}
+        if not (over & set(streaks) or saved.get("alert")):
             return
-        next_streaks = {k: v for k, v in streaks.items() if k != pool_key}
-        saved["streaks"] = next_streaks
+        saved["streaks"] = {key: value for key, value in streaks.items() if key not in over}
+        saved.pop("alert", None)
         write_json(path(state_dir), saved, ensure_ascii=False, indent=1)
+
+
+def claim_alert(state_dir, job_key: str, now: float) -> bool:
+    """Whether the owner is to be told now that neither the primary nor any backup can run the butler and the leads: True once
+    an outage. It is over when a turn of theirs goes well (``clear_streak``) or they move to another model (``activate``,
+    ``restore``). Recorded before the send, so two turns failing at once send one."""
+    with resource_lock(LOCK_NAME, state_dir):
+        try:
+            saved = read_for_write(path(state_dir))
+        except Unreadable:
+            return False
+        if saved.get("alert"):
+            return False
+        saved.update(schema_version=SCHEMA, alert={"at": now, "job": job_key})
+        write_json(path(state_dir), saved, ensure_ascii=False, indent=1)
+    return True
+
+
+def drop_alert(state_dir, job_key: str) -> None:
+    """The notice of ``job_key``'s claim (``claim_alert``) surely did not go out: the next failure of the outage says it."""
+    with resource_lock(LOCK_NAME, state_dir):
+        try:
+            saved = read_for_write(path(state_dir))
+        except Unreadable:
+            return
+        if isinstance(saved.get("alert"), dict) and saved["alert"].get("job") == job_key:
+            saved.pop("alert")
+            write_json(path(state_dir), saved, ensure_ascii=False, indent=1)
+
+
+def lasting(state_dir, harness: str, model: str, record: dict, code: str, *, claude_snapshot=None, now=None) -> tuple[bool, str]:
+    """Whether the failed turn ``record`` (``code`` its failure's, core/failure.py failure_code) says the route ``(harness,
+    model)`` itself is out for a while, and why: its own quota spent or its limit held on, a request that hung, the second
+    server fault in a row (this turn was itself the automatic retry after one, ``auto_fault``, or the pool's streak has two),
+    or the second safety refusal within the hour. The one reading for the butler, the leads (app/turns/scheduler_failover.py)
+    and ordinary topics (core/worker_failover.py ``decide``), whatever they then move to."""
+    now = time.time() if now is None else now
+    job_key = str((record["key"] if "key" in record else record.get("message_id", "")) or "")
+    pool_key = pool_identity(state_dir, harness, model)["key"]
+    if code == "server_fault":
+        if int(record.get("auto_fault") or 0) >= 1 or note_hit(state_dir, pool_key + FAULT, job_key, now) >= FAULT_STREAK:
+            return True, "repeated_server_fault"
+        return False, "single_server_fault"
+    if code in REFUSALS:
+        held = note_hit(state_dir, pool_key + REFUSAL, job_key, now, REFUSAL_WINDOW) >= REFUSAL_STREAK
+        return (True, "repeated_refusal") if held else (False, "single_refusal")
+    if code not in ("quota_exhausted", "rate_limited", "request_hung"):
+        return False, f"unsupported_code:{code or 'none'}"
+    matched, why = error_matches_active_pool(state_dir, harness, model, record, claude_snapshot=claude_snapshot, now=now)
+    if not matched:
+        return False, why
+    if code != "rate_limited":
+        return True, code
+    if _rate_hits_sustained(state_dir, pool_key, job_key, record, now):
+        return True, "sustained_rate_limited"
+    return False, "transient_rate_limit"
 
 
 def should_failover(
@@ -373,8 +438,8 @@ def should_failover(
     claude_snapshot=None,
     now=None,
 ) -> tuple[bool, str]:
-    """Decide whether a failed scheduler turn should switch from ``(harness, model)`` to ``backup``."""
-    now = time.time() if now is None else now
+    """Decide whether a failed turn should switch from ``(harness, model)`` to ``backup``: ``backup`` is another route on
+    another pool, and the failure is a limit or a hang that lasts (``lasting``)."""
     fb = _triple(backup)
     if not fb["harness"]:
         return False, "backup_unconfigured"
@@ -382,23 +447,9 @@ def should_failover(
     if code not in ("quota_exhausted", "rate_limited", "request_hung"):
         return False, f"unsupported_code:{code or 'none'}"
     active_pool = pool_identity(state_dir, harness, model)
-    backup_pool = pool_identity(state_dir, fb["harness"], fb["model"])
-    if active_pool["key"] and active_pool["key"] == backup_pool["key"]:
+    if active_pool["key"] and active_pool["key"] == pool_identity(state_dir, fb["harness"], fb["model"])["key"]:
         return False, "same_pool_backup"
-    matched, why = error_matches_active_pool(
-        state_dir, harness, model, record, claude_snapshot=claude_snapshot, now=now,
-    )
-    if not matched:
-        return False, why
-    if code == "quota_exhausted":
-        return True, "quota_exhausted"
-    if code == "request_hung":
-        return True, "request_hung"
-    raw_key = record["key"] if "key" in record else record.get("message_id", "")
-    job_key = str(raw_key or "")
-    if _rate_hits_sustained(state_dir, active_pool["key"], job_key, record, now):
-        return True, "sustained_rate_limited"
-    return False, "transient_rate_limit"
+    return lasting(state_dir, harness, model, record, code, claude_snapshot=claude_snapshot, now=now)
 
 
 def active(state_dir, primary: dict, backup: dict | None = None, *, backups=None) -> dict | None:

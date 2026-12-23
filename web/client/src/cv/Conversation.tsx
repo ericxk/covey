@@ -2281,7 +2281,7 @@ const ConversationInner: React.FC<ConversationProps & {
               <span className="to-latest-in short"><ArrowDown /> {showQueuedBubbles && queuedJobs.length > 0 ? `回到最新 · ${queuedTotal && queuedTotal > queuedJobs.length ? queuedTotal : queuedJobs.length} 条排队` : '回到最新'}</span>
             </button>
           ) : null}
-          {livePill && topic ? <LivePill topic={topic} /> : null}
+          {livePill && topic ? <LivePill topic={topic} readOnly={Boolean(readonly)} /> : null}
         </div>
       ) : null}
       </div>

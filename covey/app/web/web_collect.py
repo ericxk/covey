@@ -22,7 +22,7 @@ from covey.app import butler_harness, topic_links
 from covey.app.butler import butler_asks
 from covey.app.butler.butler_handoff import MERGED
 from covey.app.panels import bg_commands, owner_ledger, pins, revisits as revisit_rules
-from covey.app.turns import live, worker_failover
+from covey.app.turns import live, silent_switch, worker_failover
 from covey.app.web import web_catalog, web_images, web_pairing, web_panel_slot, web_room, web_said, web_session, web_switch, web_turns
 from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
@@ -2611,6 +2611,9 @@ class Collector:
                 # Which task the progress is of: a stop asked of one task ends with it, though a queued one takes the topic
                 # over at once and the topic never stops being 在做 (the page keeps its 正在停… to the task it asked).
                 progress["job_id"] = job_id
+            silent = silent_switch.view(self.env, state, shown_live, live_activity, progress_now)
+            if silent is not None:
+                progress["silence"] = silent  # No first output for minutes: the page's 看诊断 and 切备用重试.
             if shown_live.get("status") == "cancel_requested":
                 progress["stopping"] = True  # Asked to stop, not stopped yet; the page says 正在停… where it says 在做.
         data, stamp = self.kept_json(topic_file(state, topic), readonly=True)
@@ -2985,9 +2988,11 @@ class Collector:
         if row.role == ROLE_LEAD and data.get("failover_active") is not True:
             return None  # A lead not rebound onto the backup (app/turns/scheduler_failover.py) runs on its own model still.
         apps = getattr(getattr(self.env, "topics", None), "apps", None) or {}
+        primary = butler_harness.configured(state, apps)
+        if butler_harness.active_failover(state, apps, primary) is None:
+            return None
         status = scheduler_failover.status_view(
-            state, butler_harness.configured(state, apps), backups=butler_harness.backup_candidates(state, apps),
-            titles={name: getattr(getattr(app, "spec", None), "title", name) for name, app in apps.items()},
+            state, primary, titles={name: getattr(getattr(app, "spec", None), "title", name) for name, app in apps.items()},
             restore_kind=settings_rows.BACKUP_RESTORE)
         if status is None:
             return None

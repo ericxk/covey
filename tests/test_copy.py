@@ -150,6 +150,7 @@ BUTTON_EXEMPT = (  # (where: a path or a sample's prefix, the name, why)
     ("covey/cards/proxy_resend.py", "按建议回复", "代答's resend card's button, its label in a variable"),
     ("covey/core/proxy.py", "按建议回复", "the same"),
     ("covey/app/proxy/proxy_panel.py", "加入全体成员", "代答's member card's button, its label in a variable"),
+    ("covey/service/doctor_words.py", "补上可用备用", "a button of the web page's 自动备用 settings, not of a card"),
     ("covey/service/installer.py", "创建", "a button of the Feishu open platform's page"),
     ("covey/service/installer.py", "开通并授权", "the same"),
     ("covey/service/web_selfhost.py", "高级", "the browser's certificate warning page"),

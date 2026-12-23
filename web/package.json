@@ -195,6 +195,7 @@
     "test:autonomy-contract": "node --import ./scripts/alias.mjs --test scripts/autonomy-contract.test.mjs",
     "test:outside-reply": "node --import ./scripts/alias.mjs --test scripts/outside-reply.test.mjs",
     "test:worker-failover": "node --import ./scripts/alias.mjs --test scripts/worker-failover.test.mjs",
+    "test:silence": "node --import ./scripts/alias.mjs --test scripts/silence.test.mjs",
     "test:hit-area": "node --test scripts/hit-area.test.mjs",
     "test:reading-ux": "node --import ./scripts/alias.mjs --test scripts/reading-ux.test.mjs",
     "test:archive-fetch": "node --import ./scripts/alias.mjs --test scripts/archive-fetch.test.mjs",

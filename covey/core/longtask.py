@@ -10,6 +10,7 @@ from pathlib import Path
 
 from covey.core.checkpoint import checkpoint_delivery, checkpoint_steps, clock_steps, read_checkpoint
 from covey.core.metrics import run_start
+from covey.core import first_output
 from covey.core import progress as turn_progress
 from covey.core.turn_words import START_PHASE, UNSET_PHASES
 from covey.core import turn_words
@@ -97,6 +98,9 @@ class TaskMonitor:
         # When the trace's newest step, a command, started while it still runs (core/progress.py running_command): the turn
         # waits for it, which is not being stuck; kept on the record as ``command_since`` for the readers without the trace.
         self.command, self.command_kept = None, False
+        # What the turn waits for before the backend's first output (core/first_output.py ``wait_of``), None once there is some:
+        # the record's ``model_wait``, for the web page's word on why a turn is silent.
+        self.model_wait, self.wait_kept = None, False
         # The background tasks the turn waits on once its reply is out (core/progress.py background_tasks), described.
         self.background = ()
 
@@ -124,6 +128,8 @@ class TaskMonitor:
                 return
             now = self.clock()
             facts, changed = self.facts(now)
+            self.model_wait = first_output.wait_of(self.job, output_at=self.output_at, reasoning_at=self.reasoning_at,
+                                                   requested_at=self.requested_at, starting=bool(self.starting))
             summary = status_summary(facts)
             shown = (facts.phase if facts.phase not in UNSET_PHASES else "",
                      bool(facts.waiting and facts.native_question_active))
@@ -165,6 +171,7 @@ class TaskMonitor:
                 bool(found and found.get("maybe_stuck")),
                 facts.waiting,
                 facts.native_question_active,
+                self.model_wait and self.model_wait["stage"],
             )
             if (changed or retry_changed or persist_key != self.last_persisted
                     or now - self.last_persist >= PERSIST_HEARTBEAT):
@@ -180,6 +187,7 @@ class TaskMonitor:
                        if found is not None and found["last_activity_at"] is not None else {}),
                     **self.step_fields(),
                     **self.command_fields(),
+                    **self.wait_fields(),
                     **({"estimate_seconds": self.estimate} if self.estimate is not None else {}),
                     **({"device_state": facts.device} if facts.device else {}),
                 )
@@ -209,6 +217,13 @@ class TaskMonitor:
             return {}
         self.command_kept = self.command is not None
         return {"command_since": self.command}
+
+    def wait_fields(self):
+        """The record's ``model_wait``: written while the backend has said nothing, emptied once when it has."""
+        if self.model_wait is None and not self.wait_kept:
+            return {}
+        self.wait_kept = self.model_wait is not None
+        return {first_output.WAIT: self.model_wait}
 
     def facts(self, now):
         """(Facts, whether the checkpoint changed): the checkpoint, the backend process and the trace at

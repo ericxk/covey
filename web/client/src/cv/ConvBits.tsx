@@ -21,6 +21,8 @@ import type { Group } from './collab';
 import { failReason, type FailFix } from './failedSay';
 import { outsidePendingLabel, outsideResendLabel, type OutsideTargetMeta } from './outsideReply';
 import { SayFail } from './SayFail';
+import { SilenceActions } from './SilenceBits';
+import { topicAllows } from './groups';
 
 /** 标签页现在看得见吗（大厅的已读位置只在看着的时候往前推，T992） */
 export function usePageVisible(): boolean {
@@ -42,7 +44,7 @@ export const UnreadLine: React.FC = () => (
 
 /** 输入框上沿的运行胶囊：话题在跑时与过程卡顶栏同源展示此刻阶段、首包等待/静默提醒与每秒计时；
  *  仅自身每秒刷新，不带着整段对话重画 */
-export const LivePill: React.FC<{ topic: SnapshotTopic }> = ({ topic }) => {
+export const LivePill: React.FC<{ topic: SnapshotTopic; readOnly?: boolean }> = ({ topic, readOnly }) => {
   const now: number = useTick(1000);
   const live: boolean = useSnapshotLive();
   const syncedAt: string | null = useSyncedAt(live);
@@ -68,13 +70,14 @@ export const LivePill: React.FC<{ topic: SnapshotTopic }> = ({ topic }) => {
     snapLive: live,
     syncedAt,
     snapshotUpdatedAt,
+    silence: alignedProgress?.silence,
   });
   const elapsed: number | null = startedAt ? Math.max(0, now - startedAt) : null;
   const eta = liveEtaDisplay(alignedProgress, { live, running: true });
   const stuck: boolean = live && meta.stuck;
   const text: string = meta.waitSub ? `${meta.headline} · ${meta.waitSub}` : meta.headline;
   return (
-    <div className={`livepill${stuck ? ' stuck' : ''}`} role="status" data-testid="live-pill">
+    <div className={`livepill${stuck ? ' stuck' : ''}${meta.silence ? ' has-acts' : ''}`} role="status" data-testid="live-pill">
       <Dot tone={stuck ? 'stuck' : 'running'} />
       <span className="livepill-txt">{text}</span>
       {elapsed !== null ? (
@@ -86,6 +89,14 @@ export const LivePill: React.FC<{ topic: SnapshotTopic }> = ({ topic }) => {
         <span className="livepill-eta" title={eta.tip} data-testid="live-pill-eta">
           · {eta.label}
         </span>
+      ) : null}
+      {meta.silence ? (
+        <SilenceActions
+          topicKey={topic.key}
+          silence={meta.silence}
+          now={now}
+          readOnly={readOnly || !topicAllows(topic, 'recover')}
+        />
       ) : null}
     </div>
   );

@@ -1,5 +1,5 @@
 /* 话题页（样张 A）用的纯函数：把轮次分成“你问 → 结论”，取结论第一段、第一句，概括用户那句话。 */
-import type { RunningNow, SnapshotTopic, TopicProgress, TurnAnswer, TurnFailure, TurnView } from '@shared/api.interface';
+import type { RunningNow, SnapshotTopic, TopicProgress, TopicSilence, TurnAnswer, TurnFailure, TurnView } from '@shared/api.interface';
 import { normalizeJobId } from '@shared/topicView';
 import { isRunningTone, toneOf, toneWord, type ToneKey } from './lib';
 import { shortWhen, waitText } from './format';
@@ -341,7 +341,8 @@ export function hasLiveTurnOutput(input: LiveOutputSignals): boolean {
     if (validEpoch(turn.first_output) > 0) return true;
     if (turn.has_steps === true) return true;
     if ((turn.steps?.length ?? 0) > 0 || (turn.total_steps ?? 0) > 0 || (turn.steps_count ?? 0) > 0) return true;
-    if ((turn.progress_notes?.length ?? turn.progress_notes_count ?? 0) > 0) return true;
+    // 上游重试、排队的提示也记在进展里，不是模型的输出：Covey 还说这一轮静默时不算
+    if (!progress?.silence && (turn.progress_notes?.length ?? turn.progress_notes_count ?? 0) > 0) return true;
     if (!hideBody && (turn.body || '').trim()) return true;
     if ((turn.images?.length ?? 0) > 0) return true;
     if (turn.usage || turn.speed || turn.context) return true;
@@ -384,6 +385,23 @@ export interface LiveCardPresentation {
   headline: string;
   waitSub: string;
   stuck: boolean;
+  /** 首包长静默的原因与自救：有它时运行栏画「看诊断」「切备用重试」（SilenceBits.tsx） */
+  silence?: TopicSilence;
+}
+
+export const SWITCHING_BACKUP_LABEL = '正在停下，换备用模型重试';
+
+/** 静默诊断画在运行栏上的那句：满 3 分钟才画；模型在思考、正在切备用都不标黄 */
+function silencePresentation(silence: TopicSilence, now: number): LiveCardPresentation | null {
+  if (silence.switching) return { headline: SWITCHING_BACKUP_LABEL, waitSub: '', stuck: false, silence };
+  const quietSec: number = now - silence.since;
+  if (quietSec < PRE_OUTPUT_QUIET_WARN_SEC) return null;
+  return {
+    headline: silence.label,
+    waitSub: `已静默 ${waitText(quietSec)}`,
+    stuck: silence.stage !== 'thinking',
+    silence,
+  };
 }
 
 /** 运行中过程卡顶栏、房间运行行与底栏运行胶囊统一文案推导：
@@ -401,6 +419,8 @@ export function liveCardPresentation(input: {
   syncedAt?: string | number | null;
   snapshotUpdatedAt?: number | null;
   turnStatus?: string | null;
+  /** Covey 查到的静默原因（progress.silence）；旧版没有，照本页自己数的静默时间提示 */
+  silence?: TopicSilence | null;
 }): LiveCardPresentation {
   if (input.turnStatus && input.turnStatus !== 'running') {
     return { headline: '', waitSub: '', stuck: false };
@@ -424,6 +444,10 @@ export function liveCardPresentation(input: {
       ? syncDelay.text
       : (noteText && noteText !== stepHead ? noteText : '');
     return { headline: stepHead, waitSub, stuck: !syncDelay.delayed && Boolean(input.note?.stuck) };
+  }
+  if (input.silence && input.snapLive && !syncDelay.delayed && !hasOutput) {
+    const silent: LiveCardPresentation | null = silencePresentation(input.silence, input.now);
+    if (silent) return silent;
   }
   const headline: string = noteText || phase || (hasOutput ? POST_OUTPUT_GENERATING_LABEL : PRE_OUTPUT_WAIT_LABEL);
   if (syncDelay.delayed) {

@@ -21,6 +21,7 @@ import {
   DEFAULT_MAX_CHAIN,
   activeRestingRoutes,
   chainItemIssue,
+  chainWithSuggested,
   formatChainItem,
   isPriorityFailover,
   normalizeWorkerEffort,
@@ -47,7 +48,7 @@ function failoverRuleBullets(note: string | undefined): string[] {
       .map((s: string) => `${s}。`);
   }
   return [
-    '对管家、专项负责人和普通话题统一生效；开启后按下方优先级顺位切换，自动跳过当前失败池和冷却中的线路。',
+    '开启后按下方优先级顺位切换，自动跳过当前失败池和冷却中的线路；管家和专项负责人还会跳过接不了 Bridge 工具的模型。',
     '撞上持续限流、额度用完或上游连续出错（404 / 5xx）时自动切到第一条可用模型继续处理，同一轮最多换一次。',
     '普通话题跨引擎切换且写仓有未提交改动时不自动换，只在卡上提醒核对；失败卡和安全拒答卡均提供「用备用模型接着做」。',
   ];
@@ -325,11 +326,21 @@ export const WorkerFailoverCard: React.FC<{
     saveChain(next);
   };
 
+  // 管家和负责人没有能接手的备用：说清原因，机器上找得到能用的就给一键补上
+  const scheduler = wf.scheduler?.issue ? wf.scheduler : undefined;
+  const fixedChain: WorkerFailoverChainItem[] | null = scheduler ? chainWithSuggested(chain, scheduler.suggest, maxChain) : null;
+  const replaced: number = fixedChain && fixedChain.length === chain.length ? fixedChain.findIndex((x: WorkerFailoverChainItem, i: number) => x !== chain[i]) : -1;
+  const onFixScheduler = (): void => {
+    if (!fixedChain || rulesBusy) return;
+    if (editIndex !== null) closeEditor();
+    saveChain(fixedChain);
+  };
+
   const canAdd: boolean = catalog.length > 0 && chain.length < maxChain && !rulesBusy;
   const title: string = wf.title || (priorityMode ? '自动备用' : '普通话题自动备用');
   const closedDesc: string = !shownEnabled && chain.length > 0
-    ? `对管家、负责人和普通话题统一生效 · 已存 ${chain.length} 条顺位，开启后生效`
-    : '对管家、负责人和普通话题统一生效；限流、额度用完或上游出错时按优先级切换';
+    ? `管家、负责人和普通话题共用 · 已存 ${chain.length} 条顺位，开启后生效`
+    : '管家、负责人和普通话题共用；限流、额度用完或上游出错时按优先级切换';
 
   return (
     <div data-testid="worker-failover-card">
@@ -393,6 +404,35 @@ export const WorkerFailoverCard: React.FC<{
                 />
               ) : null}
             </div>
+
+            {scheduler ? (
+              <div className="wf-sched" role="status" data-testid="wf-scheduler-issue">
+                <div className="wf-sched-text">
+                  <span>{scheduler.words}</span>
+                  {scheduler.suggest && fixedChain ? (
+                    <span className="wf-sched-sub">
+                      {replaced >= 0
+                        ? `补上后，第 ${replaced + 1} 顺位换成 ${formatChainItem(scheduler.suggest, catalog)}`
+                        : `补上后，${formatChainItem(scheduler.suggest, catalog)} 排在第 ${chain.length + 1} 顺位`}
+                    </span>
+                  ) : (
+                    <span className="wf-sched-sub">这台机器上没找到现成能用的，请先启用一个支持 Bridge 工具的 Harness 或供应商</span>
+                  )}
+                </div>
+                {fixedChain ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={rulesBusy}
+                    data-testid="wf-scheduler-fix-btn"
+                    onClick={onFixScheduler}
+                  >
+                    {rulesBusy ? '保存中…' : '补上可用备用'}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
 
             {!catalog.length ? (
               <p className="wf-muted-hint">模型目录同步中，同步完成后可配置备用优先级。</p>
@@ -504,6 +544,11 @@ export const WorkerFailoverCard: React.FC<{
                           {issue}
                         </div>
                       ) : null}
+                      {item.scheduler_why ? (
+                        <div className="wf-rule-note" data-testid={`wf-rule-scheduler-${idx}`}>
+                          管家和负责人用不上：{item.scheduler_why}
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}
@@ -515,7 +560,7 @@ export const WorkerFailoverCard: React.FC<{
             <div className="wf-sub-switch">
               <div className="st-item-t">
                 <div className="st-item-l">遇到安全拒答自动交接</div>
-                <div className="st-item-d">普通话题触发内容安全拒答时，按优先级自动交接给下一条备用模型继续</div>
+                <div className="st-item-d">普通话题拒答一次就交接给下一条备用模型；管家和负责人一小时内拒答两次才换</div>
               </div>
               <div className="st-item-c">
                 <Switch

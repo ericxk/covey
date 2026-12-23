@@ -52,7 +52,7 @@ WHEN_TOPIC = '之后新开的话题生效，已有的话题不变'
 WHEN_BUTLER, WHEN_ROLES = '管家下一轮起生效', '管家和跟随设置的负责人下一轮起生效'
 WHEN_BUTLER_HARNESS, WHEN_ROLES_HARNESS = '管家手上这一轮做完后换，开新会话', '管家和跟随设置的负责人手上这一轮做完后换，各开新会话'
 WHEN_ASSIST = '辅助模型下一次调用起生效'
-WHEN_BACKUP = '立即生效，仅管家和负责人主力模型撞额度或持续限流时启用'
+WHEN_BACKUP = '立即生效，管家和负责人的主模型撞额度、持续限流、连续出错或请求挂住时启用'
 SAVED_BACKUP = '已保存：管家与负责人备用已更新，仅在管家和负责人主力模型受限时启用。'
 # 子 Agent is bot-wide: every Claude Code turn's claude reads it when it starts (backends/claude/subagents.py), a lead's too
 # with COVEY_PROJECTS=1; a turn on another Harness has none.

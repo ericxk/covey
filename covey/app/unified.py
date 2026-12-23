@@ -31,7 +31,7 @@ from covey.app.channels.registry import ChannelRegistry
 from covey.app.channels.text_router import TextInteractionRouter
 from covey.core.plugin_inject import PluginStaticView
 from covey.app.panels import auto_upgrade, quota_return
-from covey.app.turns import auto_retry, limit_notice, live, policy_retry
+from covey.app.turns import auto_retry, limit_notice, live, policy_retry, scheduler_failover
 from covey.app.availability import watch as watch_availability
 from covey.app.card_lanes import CardLanes
 from covey.app.clicks.card_routing import INBOUND_DIR, CardRouting
@@ -1190,6 +1190,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         note = self.butler.harness_note(ctx.state_dir)
         if note:
             self.runtime.log(note)
+        scheduler_failover.note_backups(self.runtime, ctx.state_dir, self.apps)
         self._catalog_refresh_active = True
         start_catalog_refresh(self.topics)
         model_usage.start(ctx.state_dir, self.runtime.log)  # The model selects' order (app/launch/model_usage.py).

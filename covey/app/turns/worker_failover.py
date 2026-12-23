@@ -3,7 +3,8 @@
 
 - ``after_turn`` (app/turns/detached.py after_job, once the task runner has exited; never in a task runner, rule 8): with
   the pool on, an ordinary topic's turn that failed on a lasting limit of its route, or on a safety refusal with 遇到安全拒答
-  自动交接 on, moves at once, no click.
+  自动交接 on, moves at once, no click; one ended by 切备用重试 while its model had not answered (app/turns/silent_switch.py) moves
+  as clicked.
 - 用备用模型接着做 (cards/recovery.py BACKUP_KIND, ``WorkerFailover.backup_action``) moves it on a click, whether it would
   have moved by itself or not, the uncommitted changes it leaves named in the handoff.
 - 切回原模型 (``restore``: the web page's bar, through its settings row, app/web/web_settings.py) puts the topic back on the
@@ -30,7 +31,7 @@ from covey.app.turns import auto_retry, policy_retry, quota_failure
 from covey.app.turns.scheduler_failover import REFUSED, backup_usable
 from covey.cards.recovery import result_note
 from covey.core import assist as assist_records
-from covey.core import butler, butler_settings, failure, file_cache
+from covey.core import butler, butler_settings, failure, file_cache, first_output
 from covey.core import worker_failover as pool_rules
 from covey.core.jobs import find_job_record, topic_job_records, update_job_record_if, upsert_job_record
 from covey.core.locks import topic_lock
@@ -224,7 +225,10 @@ def _after_turn(gateway, app, job, ctx, now):
         return False
     code = failure.failure_code(record)
     refusal = code in pool_rules.REFUSALS
-    candidates = pool_rules.offers(pool, record, state_dir=state) if code in pool_rules.LIMITS or (refusal and pool.on_refusal) else ()
+    # 切备用重试 was clicked while the turn still waited for its model (app/turns/silent_switch.py): it ended for that.
+    asked = record.get(first_output.SWITCH) if code == pool_rules.HUNG and isinstance(record.get(first_output.SWITCH), dict) else None
+    candidates = (pool_rules.offers(pool, record, state_dir=state)
+                  if code in pool_rules.LIMITS or (refusal and pool.on_refusal) or asked else ())
     if not candidates:
         return False
     if refusal and record.get("policy_retry_state") in ("pending", "submitting", "queued"):
@@ -233,12 +237,14 @@ def _after_turn(gateway, app, job, ctx, now):
     why = pool_rules.unfit(state, record, topic)
     if why in pool_rules.ELSEWHERE:
         return False  # The butler's and a following lead's backup is handled in app/turns/scheduler_failover.py.
-    why = why or ("moved already this round" if pool_rules.switched_in_round(state, record) else "")
+    why = why or ("moved already this round" if not asked and pool_rules.switched_in_round(state, record) else "")
     if why:
         stamp(state, record, pool_rules.SKIPPED, why)
         runtime.log(f"worker failover skipped job=#{record.get('job_id')}: {why}")
         return False
-    if not refusal:
+    if asked:
+        pool_rules.rest(state, str(record.get("backend") or ""), str(record.get("model") or ""), code, None, now)
+    elif not refusal:
         snapshot = None
         if record.get("backend") == "claude" and quota_failure.own_login(ctx, "claude"):
             try:
@@ -259,12 +265,12 @@ def _after_turn(gateway, app, job, ctx, now):
         runtime.log(f"worker failover skipped job=#{record.get('job_id')}: {why}")
         return False
     trees = pool_rules.unsaved(topic)
-    if trees and target.harness != record.get("backend"):
+    if trees and target.harness != record.get("backend") and not asked:  # A click moves it, the check in the handoff.
         hold(app, ctx, record, trees)
         runtime.log(f"worker failover held job=#{record.get('job_id')}: uncommitted changes in {len(trees)} repositories")
         return False
-    went, said = go_on(topics, state, record, target, automatic=True, reason=code, trees=trees,
-                       sync=getattr(gateway, "web_sync", None))
+    went, said = go_on(topics, state, record, target, automatic=not asked, reason=code, trees=trees,
+                       operator_id=str((asked or {}).get("by") or ""), sync=getattr(gateway, "web_sync", None))
     if went is not None:
         return True
     runtime.log(f"worker failover did not go on job=#{record.get('job_id')}: {said}")

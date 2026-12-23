@@ -214,9 +214,10 @@ class Interaction:
 
     def structured_harness_event(self, ctx, job, kind, data, rpc, *, from_backend=True):
         # A note from the Bridge itself is shown like progress but is not the backend's first output; nor is the wait
-        # for a seat, before the CLI runs.
+        # for a seat, before the CLI runs, nor the news that the model's request failed and is tried again: the model said
+        # nothing yet (core/first_output.py).
         if (from_backend and kind in {'answer_snapshot', 'tool', 'progress_note', 'agent_state', 'turn_finished', 'question'}
-                and not (kind == "progress_note" and data.get("id") == QUEUE_NOTE)):
+                and not (kind == "progress_note" and (data.get("id") == QUEUE_NOTE or isinstance(data.get("retry"), dict)))):
             if mark_first_output(job) and job.execution_started:
                 upsert_job_record(ctx.state_dir, job.message_id, timings=job.timings)
         with job.trace_lock:

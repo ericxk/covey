@@ -40,7 +40,7 @@ from covey.app.binding import latest_switch_revision
 from covey.cards.switch_form import handoff_block
 from covey.cards.topic_actions import switch_panel, topic_panel
 from covey.core import gates
-from covey.core import assist, devices, worker_failover
+from covey.core import assist, devices, scheduler_failover, worker_failover
 from covey.core.defaults import work_mode_tag
 from covey.core.harness import backend_capabilities, provides
 from covey.core.jobs import find_job_record, topic_turns
@@ -71,7 +71,8 @@ REFUSED = {"policy refusal": "原会话被安全拒绝停过，" + _RAW,
            "session blocked": f"原会话已禁止续接，没有写交接摘要，改为把最近 {HANDOFF_ROUNDS} 轮原文交给新模型。"}
 # Why no summary was written, as the 交接 block on the first task card says it (cards/switch_form.py handoff_block), by
 # the reason the log line names; a backend's own outcome (超过 180 秒, 出错（…）, 回答为空) is said as it is.
-WHY_WORDS = {"no session": "原来的配置还没有会话", "not supported": "原来的 Harness 不会写交接摘要",
+WHY_WORDS = {"no session": "原来的配置还没有会话", "scheduler": "管家和负责人切换备用模型时不等摘要，直接带上最近对话和完整记录",
+             "not supported": "原来的 Harness 不会写交接摘要",
              "policy refusal": "原会话被安全拒绝停过", "policy fallback": "原会话因官方模型降级停过",
              "policy retry": "原会话是安全拒绝后的重试", "session blocked": "原会话已禁止续接",
              "rewind pending": "更换时还有一步回退没做完",
@@ -523,6 +524,21 @@ def settled(ctx, revision):
     return found
 
 
+def with_scheduler_move(ctx, topic) -> dict:
+    """``topic`` with the move of a butler or a lead to its backup model, or back (core/scheduler_failover.py ``MOVE``), as its
+    latest switch, while no turn since has finished with a session of its own on that model; else ``topic`` as it is."""
+    move = topic.get(scheduler_failover.MOVE)
+    if not isinstance(move, dict) or not isinstance(move.get("to"), dict) or not isinstance(move.get("from"), dict):
+        return topic
+    if (topic.get("harness_id"), topic.get("model")) != (move["to"].get("harness_id"), move["to"].get("model")):
+        return topic  # Changed since by the settings: that is no failover.
+    since = int(float(move.get("at") or 0))  # A record's time has whole seconds.
+    if any((epoch_seconds(str(turn.get("created_at") or "")) or 0) >= since and turn.get("session_id")
+           and turn.get("native_resume_allowed") is True for turn in topic_turns(ctx.state_dir, ctx.topic_id)):
+        return topic
+    return {**topic, "switches": [*(topic.get("switches") or []), move]}
+
+
 def refused_session(ctx, backend, session_id):
     """Why the old binding's ``session_id`` may not be forked for a summary, or '' (a key of REFUSED): when the
     latest job of that session was stopped by the policy guard, "policy refusal" or "policy fallback" after its
@@ -718,13 +734,14 @@ class SwitchHandoff:
         换引擎不断上下文 seen at a glance), while the summary is written and once handed over; none for a turn that
         will not start."""
         try:
-            topic = read_topic(ctx)
+            topic = with_scheduler_move(ctx, read_topic(ctx))
         except (OSError, ValueError, KeyError):
             return history_snapshot, ""
         switches = topic.get("switches") or []
-        if (not switches or latest_switch_revision(topic) != topic.get("binding_revision")
-                or topic.get("harness_id") != self.harness.spec.name
-                or settled(ctx, topic.get("binding_revision", 1))):
+        if not switches or topic.get("harness_id") != self.harness.spec.name:
+            return history_snapshot, ""
+        if switches[-1] is not topic.get(scheduler_failover.MOVE) and (
+                latest_switch_revision(topic) != topic.get("binding_revision") or settled(ctx, topic.get("binding_revision", 1))):
             return history_snapshot, ""
         try:
             path, rounds = write_transcript(ctx, topic)
@@ -766,7 +783,9 @@ class SwitchHandoff:
         summarize = (app.backend.handoff_summary if app is not None and app.harness.context is not None
                      and provides(app.backend, app.harness.context, gates.HANDOFF_SUMMARY) else None)
         workdir = Path(str(old.get("workdir") or ctx.workdir))
-        if not old.get("session_id"):
+        if switch.get("summary") is False:
+            why = "scheduler"  # The butler answers at once: it never waits for a summary (its history goes with it anyway).
+        elif not old.get("session_id"):
             why = "no session"
         elif not callable(summarize) or app.harness.context is None:
             why = "not supported"

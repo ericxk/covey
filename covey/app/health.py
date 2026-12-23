@@ -54,6 +54,8 @@ def bridge_snapshot(runtime, workers, state_dir=None):
     storage = storage_watch.snapshot()
     channel = live.snapshot()  # The 本机实时通道 (app/turns/live.py), only when it is on: the default snapshot is unchanged.
     agy_dropped = agy_tools.cached_left_out(state_dir) if state_dir else []
+    # The butler's and the leads' backup models, only while none of them can take over (app/turns/scheduler_failover.py).
+    backup = getattr(runtime, 'scheduler_backup_health', None)
     # The plugins' processes (app/plugins/supervisor.py), only when there are: a plugin never makes the Bridge degraded.
     manager = getattr(runtime, 'plugins', None)
     plugins = {}
@@ -73,6 +75,7 @@ def bridge_snapshot(runtime, workers, state_dir=None):
                 plugins = raw_plugins
     return {**transport, **({'storage': storage} if storage else {}), **({'live': channel} if channel else {}),
             **({'agy_tools_left_out': agy_dropped} if agy_dropped else {}),
+            **({'scheduler_backup': dict(backup)} if isinstance(backup, dict) and backup.get('issue') else {}),
             **({'plugins': plugins} if plugins else {}),
             **({'web_sync': dict(web_sync)} if isinstance(web_sync, dict) and web_sync else {}),
             **({'channels': channel_rows} if channel_rows else {}), 'schema_version': 1,

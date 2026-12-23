@@ -498,6 +498,10 @@ def parse_job_stop_action_value(raw: Any) -> dict[str, str] | None:
         # A stop of 停止本轮并切换 (app/binding_switch.py stop_jobs): a 换配置, not the owner taking a project's delegated
         # member topic over (app/clicks/task_controls.py stop_action).
         action["switch"] = "1"
+    if raw.get("silence") == "1":
+        # 切备用重试 of a turn whose model never answered (app/turns/silent_switch.py): ended by the Bridge as a hung request, not
+        # as the owner's stop, and only while there is still no answer (app/clicks/task_controls.py stop_silent).
+        action["silence"] = "1"
     return action
 
 

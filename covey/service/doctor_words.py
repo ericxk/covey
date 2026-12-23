@@ -146,6 +146,7 @@ def service_rows(row, state, root_arg) -> list:
     elif cleanup:
         rows.append((INFO, "没读出 Claude Code 保留会话几天（它默认只留 30 天）", ""))
     rows += model_overrides_rows(_dict(row.get("model_overrides")))
+    rows += scheduler_backup_rows(_dict(_dict(row.get("bridge")).get("scheduler_backup")))
     dropped = [str(line) for line in row.get("dropped_config") or ()]
     if dropped:
         rows.append((NOTE, f"有 {len(dropped)} 项配置新版本不再用：" + "；".join(dropped),
@@ -199,6 +200,15 @@ def model_overrides_rows(found) -> list:
     steps = [str(step).strip() for step in (found.get("steps") or ()) if str(step).strip()]
     next_step = " ".join(f"{idx}. {text}" for idx, text in enumerate(steps, 1)) if steps else "按设置页「模型」区指引手动解除外部覆写"
     return [(NOTE, f"{headline}：{'；'.join(parts)}", next_step)]
+
+
+def scheduler_backup_rows(found) -> list:
+    """No backup model can take over the butler's and the leads' turns (the health endpoint's ``scheduler_backup``, app/health.py:
+    there only while so); [] otherwise."""
+    if not found.get("issue"):
+        return []
+    return [(NOTE, str(found.get("words") or "管家和负责人没有能接手的备用模型"),
+             "网页「设置 → 模型」的「自动备用」里点「补上可用备用」，或自己加一个支持 Bridge 工具的模型")]
 
 
 def agy_baseline_rows(found) -> list:

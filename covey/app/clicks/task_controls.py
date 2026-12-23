@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from pathlib import Path
 
 from covey.app.project import custody
-from covey.core import agent_command, by_line, desk_state, placement, recovery, timing, topic_repos, turn_source, waiting
+from covey.core import agent_command, by_line, desk_state, first_output, placement, recovery, timing, topic_repos, turn_source, waiting
 from covey.core.butler import traits, worded
 from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
@@ -574,6 +574,7 @@ class TaskControls(Redelivery):
         owner_live = (
             by in ("", "card", "word", "web")
             and not action.get("switch")  # 停止本轮并切换's stop: only a 换配置 (app/binding_switch.py stop_jobs).
+            and not action.get("silence")  # 切备用重试: the same task goes on, on another model.
             and bool(operator)
             and self.runtime.access.is_owner(operator)
             and self._live_stop_target(ctx, chat_id, action.get("job_id"), action.get("message_id") or "")
@@ -740,6 +741,23 @@ class TaskControls(Redelivery):
             return True
         return False
 
+    def stop_silent(self, ctx, job) -> bool:
+        """切备用重试 (app/turns/silent_switch.py): the turn ends as a hung request (app/turns/worker.py ``hung_stop``), and its end
+        goes on on the backup model. One whose model answered or began to think meanwhile (or that has not started) goes on as it
+        is, the ask taken back."""
+        with job.execution_lock:
+            if job.cancel_event.is_set():
+                return True
+            if job.execution_started and not first_output.answered(job):
+                since = (job.timings or {}).get("backend_started") or time.time()
+                job.hung_stop = {"quiet": int(time.time() - since), "waiting": 0, "switch": True}
+                job.cancel_event.set()
+                self.runtime.log(f"silent turn stopped for its backup model job=#{job.job_id} quiet_s={job.hung_stop['quiet']}")
+                return True
+        upsert_job_record(ctx.state_dir, job.message_id, **{first_output.SWITCH: None})
+        self.runtime.log(f"silent switch of job=#{job.job_id} dropped: its model answered, or it runs nothing yet")
+        return True
+
     def cancel_reply_job_from_card(
         self,
         ctx: BridgeContext,
@@ -790,6 +808,12 @@ class TaskControls(Redelivery):
             self.runtime.log(f"ignored job stop action for mismatched chat job=#{job.job_id} chat={chat_id}")
             return not queued_only
         ctx = context_for_job(ctx, job)
+        if action.get("silence") == "1":
+            return self.stop_silent(ctx, job)
+        if (getattr(job, "hung_stop", None) or {}).get("switch"):
+            # 停止 after 切备用重试, before the turn is out: it ends as his stop, and nothing goes on on the backup.
+            job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
+            job.hung_stop = None
         from covey.app.access import topic_feishu_deliverable
         feishu_ok = topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat_id, job.topic_id)
         if job.cancel_event.is_set() and quiet:

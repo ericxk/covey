@@ -162,6 +162,8 @@ def stopped_text(job) -> str:
     """The stopped turn's status line and words (app/turns/worker.py)."""
     found = getattr(job, "hung_stop", None) or {}
     minutes = max(1, int(found.get("quiet", 0)) // 60)
+    if found.get("switch"):  # 切备用重试 (app/turns/silent_switch.py): its end goes on on the backup model.
+        return f"{HUNG_STATUS}（{minutes} 分钟没有动静），已按「切备用重试」停下，换备用模型接着做。"
     waiting = int(found.get("waiting") or 0)
     then = f"，好让你之后发的 {waiting} 条消息先跑" if waiting else ""
     return f"{HUNG_STATUS}（{minutes} 分钟没有动静）{then}；可以点检查并继续接着做。"

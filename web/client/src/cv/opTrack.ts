@@ -10,7 +10,7 @@
  * 单次取数一超过 300 毫秒就永远落不了地，反而慢到 11–14 秒。 */
 import { AUTONOMY_OVERRIDE_MODES, type AutonomyOverrideMode, type OutboxRequest, type OutboxStatus, type OutboxView, type PendingSwitchInfo, type QuestionView, type RoomResponse, type SnapshotProject, type SnapshotResponse, type SnapshotTopic, type TurnsResponse } from '@shared/api.interface';
 import { turnSourceOp } from '@client/src/data/pendingOps';
-import { reopenable, resolveProjectStatus } from '@shared/topicView';
+import { normalizeJobId, reopenable, resolveProjectStatus } from '@shared/topicView';
 import { OP_WAIT_MS } from './opWords';
 import { isRunningTurn } from './lib';
 import { topicAllows } from './groups';
@@ -411,6 +411,16 @@ export function expectation(
       const action: string = bodyOf(p, 'action');
       if (action === 'stop_auto_retry') return null;
       const key: string = body.topic_key ?? '';
+      if (action === 'backup') {
+        // 切备用重试：点的那一轮本来就在做，看到它在切、或跑的已经不是它才算办好；停住的那一轮（不在跑）照下面的走
+        const job: string = normalizeJobId(bodyOf(p, 'job_id'));
+        const still = (t: SnapshotTopic): boolean => Boolean(job) && normalizeJobId(t.progress?.job_id) === job && !t.progress?.silence?.switching;
+        return (v: View): boolean => {
+          const t: SnapshotTopic | undefined = v.turns ? v.turns.topic : v.snap?.topics.find((x) => x.key === key);
+          return !!t && !still(t) && (LIVE_TONES.has(t.view?.tone ?? t.tone ?? '') || t.state === '在做'
+            || !!v.turns?.turns.some((x) => !before.has(x.key)));
+        };
+      }
       return (v: View): boolean => {
         if (v.turns) return v.turns.topic.state === '在做' || v.turns.turns.some((t) => !before.has(t.key));
         const t = v.snap?.topics.find((x) => x.key === key);

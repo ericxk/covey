@@ -3370,7 +3370,7 @@ class GoneModelTest(unittest.TestCase):
         ctx = SimpleNamespace(state_dir=self.state)
         saved = settings.Settings(worker_failover=settings.WorkerFailover(enabled=True, chain=(
             settings.WorkerRoute(harness='claude', model='gonegw/claude-opus-5', effort='high'),)))
-        item = ws.worker_failover(ctx, saved)['chain'][0]
+        item = ws.worker_failover(ctx, saved, {})['chain'][0]
         self.assertIn('（已失效：它的模型网关没装、没配或已停用）', item['label'])
         self.assertIn('这个模型现在发不出去', item['notice'])
         self.assertEqual(item['provider'], '')

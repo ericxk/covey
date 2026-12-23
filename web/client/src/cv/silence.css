@@ -1,0 +1,65 @@
+/* 首包长静默的「看诊断」「切备用重试」（过程卡顶栏、输入框上沿运行胶囊）：只读 tokens.css 令牌 */
+@layer ui {
+  .cv .sil-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex: none;
+    pointer-events: auto;
+  }
+
+  /* 过程卡顶栏下面自成一行：窄屏顶栏不折行，放进去会把状态挤出屏幕 */
+  .cv .ps-notice {
+    display: flex;
+    padding: 0 var(--sp-1) var(--sp-2);
+  }
+
+  .cv .ps-head:has(+ .ps-notice) {
+    border-bottom: 0;
+  }
+
+  .cv .ps-card:not(.folded) .ps-notice {
+    border-bottom: 1px solid var(--ui-line);
+  }
+
+  /* 胶囊带按钮时窄屏折成两行：上面写状态，下面放按钮 */
+  .cv .livepill.has-acts {
+    flex-wrap: wrap;
+    row-gap: var(--sp-1);
+  }
+
+  .cv .sil-pop {
+    width: 340px;
+  }
+
+  .cv .sil-rows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    margin: 0;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-note);
+  }
+
+  .cv .sil-row {
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr);
+    gap: var(--sp-2);
+  }
+
+  .cv .sil-row dt {
+    color: var(--ui-ink-3);
+  }
+
+  .cv .sil-row dd {
+    margin: 0;
+    color: var(--ui-ink);
+    overflow-wrap: anywhere;
+  }
+
+  .cv .sil-foot {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--sp-3);
+  }
+}

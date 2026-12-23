@@ -30,6 +30,7 @@ export const WORKER_REASON_LABELS: Readonly<Record<string, string>> = {
   rate_limited: '限流',
   quota_exhausted: '额度用完',
   server_fault: '上游连续出错',
+  request_hung: '一直没有回应',
   policy: '安全拒答',
   policy_refusal: '安全拒答',
 };
@@ -449,6 +450,19 @@ export function workerChainPayload(
     effort: normalizeWorkerEffort(item.effort),
   }));
   return { what: 'row', kind, option: JSON.stringify(wire) };
+}
+
+/** 「补上可用备用」存成的列表：接在最后；已经排满就换掉最后一条管家和负责人用不上的（没有这样的条目就补不进去，返回 null） */
+export function chainWithSuggested(
+  chain: readonly WorkerFailoverChainItem[],
+  suggest: { harness: string; model: string; effort: string } | undefined,
+  maxChain: number,
+): WorkerFailoverChainItem[] | null {
+  if (!suggest) return null;
+  const added: WorkerFailoverChainItem = { harness: suggest.harness, model: suggest.model, effort: normalizeWorkerEffort(suggest.effort) };
+  if (chain.length < maxChain) return [...chain, added];
+  const idx: number = chain.map((item: WorkerFailoverChainItem) => Boolean(item.scheduler_why)).lastIndexOf(true);
+  return idx < 0 ? null : chain.map((item: WorkerFailoverChainItem, i: number) => (i === idx ? added : item));
 }
 
 /** 新增优先级条目时的默认草稿：从目录里挑第一个尚未加入列表的 (harness, provider, model) */

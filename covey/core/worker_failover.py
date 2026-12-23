@@ -40,13 +40,15 @@ FIELD = "worker_failover"  # topic.json: the move a topic is on now.
 STATE, NOTE = "worker_failover_state", "worker_failover_note"  # The failed job's record: what became of its move.
 SWITCHED, HELD, SKIPPED = "switched", "held", "skipped"
 LIMITS = ("rate_limited", "quota_exhausted", "server_fault")
-REFUSALS = ("policy", "policy_refusal")  # core/failure.py failure_code of a safety refusal: Claude Code's stop, a backend's error.
-FAULT_STREAK = 2  # Server faults in a row on one route before a topic moves off it.
+REFUSALS = scheduler_failover.REFUSALS
+# A turn whose request hung: nothing moves an ordinary topic for it by itself, a click does (用备用模型接着做, or 切备用重试 while it
+# still waited: core/first_output.py SWITCH).
+HUNG = "request_hung"
 # How long a route rests after a topic moved off it, when its limit said no reset time.
 REST_SECONDS = {"rate_limited": 15 * 60, "server_fault": 10 * 60, "request_hung": 10 * 60, "quota_exhausted": 60 * 60}
 CHAIN_STEPS = 40  # Of a round's turns (``chain``), at most these are read back.
 STATUS_SECONDS = 5  # One ``git status`` of a repository a topic writes.
-REASONS = {"rate_limited": "限流", "quota_exhausted": "额度用完", "server_fault": "上游连续出错",
+REASONS = {"rate_limited": "限流", "quota_exhausted": "额度用完", "server_fault": "上游连续出错", "request_hung": "一直没有回应",
            "policy": "安全拒答", "policy_refusal": "安全拒答"}
 
 
@@ -90,7 +92,7 @@ def offers(pool: WorkerFailover, record, state_dir=None) -> tuple:
     """All candidate backup routes for failed ``record`` in priority order (empty tuple when disabled or ineligible)."""
     if not pool.enabled or not record or record.get("retried_by"):
         return ()
-    if failure.failure_code(record) not in LIMITS + REFUSALS:
+    if failure.failure_code(record) not in (*LIMITS, *REFUSALS, HUNG):
         return ()
     if not (record.get("topic_id") and record.get("backend") and record.get("binding_revision")):
         return ()
@@ -167,8 +169,8 @@ def switched_in_round(state_dir, record) -> bool:
 
 def decide(state_dir, record, target: WorkerRoute, *, claude_snapshot=None, now=None) -> tuple[bool, str]:
     """(whether ``record``'s failure takes its topic off its route to ``target``, why): a spent quota or a lasting rate limit of
-    the route's own pool (core/scheduler_failover.py should_failover), or the route's second server fault in a row (this
-    turn was itself the automatic retry after one, ``auto_fault``, or the pool's streak has two)."""
+    the route's own pool, or the route's second server fault in a row (core/scheduler_failover.py ``should_failover``,
+    ``lasting``)."""
     now = time.time() if now is None else now
     harness, model = str(record.get("backend") or ""), str(record.get("model") or "")
     code = failure.failure_code(record)
@@ -180,10 +182,7 @@ def decide(state_dir, record, target: WorkerRoute, *, claude_snapshot=None, now=
     active = scheduler_failover.pool_identity(state_dir, harness, model)
     if active["key"] and active["key"] == scheduler_failover.pool_identity(state_dir, target.harness, target.model)["key"]:
         return False, "same_pool_backup"
-    if int(record.get("auto_fault") or 0) >= 1:
-        return True, "repeated_server_fault"
-    hits = scheduler_failover.note_hit(state_dir, f"{active['key']}#fault", str(record.get("key") or ""), now)
-    return (True, "repeated_server_fault") if hits >= FAULT_STREAK else (False, "single_server_fault")
+    return scheduler_failover.lasting(state_dir, harness, model, record, code, now=now)
 
 
 def path(state_dir) -> Path:

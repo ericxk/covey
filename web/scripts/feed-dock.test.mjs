@@ -62,7 +62,7 @@ test('底部浮层统一容器结构：回到最新/未读与运行胶囊同在 
   const dockBody = dockMatch[1];
   assert.match(dockBody, /data-testid="to-unread"/u, '未读跳转按钮必须收纳进 .feed-dock');
   assert.match(dockBody, /data-testid="to-latest"/u, '回到最新按钮必须收纳进 .feed-dock');
-  assert.match(dockBody, /<LivePill topic=\{topic\} \/>/u, '运行胶囊必须收纳进 .feed-dock');
+  assert.match(dockBody, /<LivePill topic=\{topic\}[^<>]*\/>/u, '运行胶囊必须收纳进 .feed-dock');
   assert.ok(
     dockBody.indexOf('data-testid="to-latest"') < dockBody.indexOf('<LivePill'),
     '跳转按钮排在运行胶囊上方，避免贴近输入框的运行态被遮挡',

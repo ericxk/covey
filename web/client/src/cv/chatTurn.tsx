@@ -14,6 +14,8 @@ import { aboutChars, answerBrief, routeBreaks } from './answerBrief';
 import type { ReplyRef } from './replyRef';
 import { Md } from './Md';
 import { ReplyVariantBar, useReplyVariant } from './ReplyVariant';
+import { SilenceActions } from './SilenceBits';
+import { topicAllows } from './groups';
 import { stripLegacyGreyNote } from './replyVariant';
 import { TurnCanvasCtx } from './canvasCtx';
 import { ProcessStream } from './Waterfall';
@@ -361,6 +363,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         syncedAt,
         snapshotUpdatedAt,
         turnStatus: turn.status,
+        silence: turnProgress?.silence,
       })
     : null;
   const liveHeadline: string = liveMeta?.headline ?? '正在做';
@@ -573,6 +576,14 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           liveEta={liveEta?.label || undefined}
           liveEtaTip={liveEta?.tip || undefined}
           stuck={Boolean(liveMeta?.stuck)}
+          notice={liveMeta?.silence && effectiveTopicKey ? (
+            <SilenceActions
+              topicKey={effectiveTopicKey}
+              silence={liveMeta.silence}
+              now={now}
+              readOnly={readOnly || !topicAllows(liveTopic, 'recover')}
+            />
+          ) : null}
           collapsible={true}
           onCardOpenChange={handleLiveCardOpenChange}
           onCardToggle={handleLiveCardToggle}

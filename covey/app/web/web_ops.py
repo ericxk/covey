@@ -115,7 +115,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-from covey.app.turns import auto_retry, detached, live, policy_retry, reply_docs, worker_failover
+from covey.app.turns import auto_retry, detached, live, policy_retry, reply_docs, silent_switch, worker_failover
 from covey.app.project import custody, project_clicks, project_context, project_lead, project_loop, project_members, project_tools
 from covey.app.memory import memory_collect, memory_proof
 from covey.app.answers import (ATTACHMENTS, SPOKEN, WEB, AnswerBy, AnswerIncomplete, answer_fields, delegate_fields, skip_all_fields,
@@ -2286,7 +2286,10 @@ class Ops(GroupOps):
             raise ValueError("这个话题不认识，或不在你的私聊里，或已经结束")
         if not traits_at(state, topic, chat).live:
             raise ValueError(SEALED_LEAD)
-        record = next((each for each in topic_job_records(state, topic, chat_id=chat) if str(each.get("job_id")) == job_id), None)
+        # 切备用重试 of a turn on one of the butler's parallel tracks is asked on the butler's page, which shows it.
+        family = _butler_family(topic, chat) if action == BACKUP else (topic,)
+        record = next((each for member in family for each in topic_job_records(state, member, chat_id=chat)
+                       if str(each.get("job_id")) == job_id), None)
         if record is None:
             raise ValueError(f"这个话题里没有任务 #{job_id}")
         op_id = str(row.get("op_id") or "")
@@ -2297,6 +2300,10 @@ class Ops(GroupOps):
 
         # 用备用模型接着做 (the 备用池, app/turns/worker_failover.py), as its card's button does: it runs on the backup's Harness,
         # so the one the turn ran on need not be enabled any more.
+        if action == BACKUP and record.get("status") == "running":  # 切备用重试: its model has not answered yet.
+            res = silent_switch.ask(self.env, state, record, web_turns.live_activity(record, load_trace(state, record)), op_id)
+            _mark_recovered()
+            return res
         if action == BACKUP:
             res = self.recover_backup(state, record, data)
             _mark_recovered()

@@ -19,7 +19,7 @@ import dataclasses
 from pathlib import Path
 
 from covey.core import butler as contract
-from covey.core import butler_settings, butler_tracks, devices, gates, scheduler_failover
+from covey.core import butler_settings, butler_tracks, devices, gates, scheduler_failover, worker_failover
 from covey.core.harness import backend_capabilities, backend_capability_contexts, context_for_model
 from covey.core.jobs import topic_job_records
 from covey.core.locks import LOCK, shared_file_lock
@@ -165,23 +165,71 @@ def backup_configured(state_dir, apps) -> dict:
     return {"harness": fb.harness, "model": model, "effort": effort}
 
 
-def backup_candidates(state_dir, apps) -> list[dict]:
-    """Ordered backup {harness, model, effort} candidates for butler and project leads.
+# Why a saved backup route is no backup of the butler's and the leads' (``judged`` ``why``), in the owner's words.
+OFF, NO_TOOLS, SAME_POOL = "harness_off", "no_bridge_tools", "same_pool"
+ROUTE_WHY = {OFF: "所在的 Harness 没启用", NO_TOOLS: "接不了 Bridge 工具，只能给普通话题用", SAME_POOL: "和主模型用同一份额度，会一起停"}
 
-    When unified failover (``worker_failover.enabled`` with a ``chain``) is active, returns every route of ``chain`` in
-    priority order (aligned with ordinary topics, without hardcoded Harness exclusions); otherwise falls back to the
-    legacy single ``fallback`` setting for configs written before priority chains."""
+
+def judged(state_dir, apps, routes, primary=None) -> list[dict]:
+    """``routes`` (core/butler_settings.py WorkerRoute) as backups of the butler and the leads: {harness, model, effort, why},
+    ``why`` '' when it can take their turns, else OFF (its Harness is not enabled here), NO_TOOLS (it cannot take the
+    Bridge's tools, ``takes_tools``: an ordinary topic may still move to it) or SAME_POOL (with ``primary`` given: one
+    limit with the primary's route, so it is out when that one is). The one place a saved backup is judged for these roles."""
+    main_pool = scheduler_failover.pool_identity(state_dir, primary["harness"], primary["model"])["key"] if primary else ""
+    found = []
+    for route in routes:
+        app = (apps or {}).get(route.harness)
+        model, effort = resolve_model(app, route.model, route.effort, state_dir=state_dir)
+        if app is None:
+            why = OFF
+        elif not takes_tools(app, model=model, state_dir=state_dir):
+            why = NO_TOOLS
+        elif main_pool and scheduler_failover.pool_identity(state_dir, route.harness, model)["key"] == main_pool:
+            why = SAME_POOL
+        else:
+            why = ""
+        found.append({"harness": route.harness, "model": model, "effort": effort, "why": why})
+    return found
+
+
+def backup_routes(state_dir, apps, primary=None) -> list[dict]:
+    """The backup routes set for the butler and the project leads, in priority order, each ``judged``: the 备用池's ``chain``
+    while it is on, else the single ``fallback`` of a configuration from before it."""
     settings = butler_settings.load(state_dir)
-    pool = settings.worker_failover
-    if pool.enabled and pool.chain:
-        out = []
-        for route in pool.chain:
-            app = apps.get(route.harness)
-            model, effort = resolve_model(app, route.model, route.effort, state_dir=state_dir)
-            out.append({"harness": route.harness, "model": model, "effort": effort})
-        return out
-    legacy = backup_configured(state_dir, apps)
-    return [legacy] if legacy else []
+    pool, single = settings.worker_failover, settings.fallback
+    routes = pool.chain if pool.enabled and pool.chain else (single,) if single.harness else ()
+    return judged(state_dir, apps, routes, primary)
+
+
+def backup_candidates(state_dir, apps) -> list[dict]:
+    """The backup {harness, model, effort} choices a butler's or a lead's turn may move to, in priority order: the saved
+    routes (``backup_routes``) whose Harness is enabled and takes the Bridge's tools. One on the primary's own pool stays:
+    a chain that lists the primary goes back to it so (app/turns/scheduler_failover.py)."""
+    return [{key: route[key] for key in ("harness", "model", "effort")}
+            for route in backup_routes(state_dir, apps) if not route["why"]]
+
+
+def backup_report(state_dir, apps) -> dict:
+    """What the butler and the leads can fall back on now: ``ready`` (how many routes can take over), ``issue`` and ``words``.
+    ``issue``: '' (one can take over, or no backup was asked for), "empty" (自动备用 is on with no route) or "none_ready" (none
+    of the routes can: the primary's limit would stop them all)."""
+    routes = backup_routes(state_dir, apps, configured(state_dir, apps))
+    ready = sum(not route["why"] for route in routes)
+    if ready:
+        return {"ready": ready, "issue": "", "words": f"管家和负责人有 {ready} 个可用备用"}
+    if routes:
+        return {"ready": 0, "issue": "none_ready", "words": "主模型受限时，管家和负责人没有备用能接手：" + "；".join(
+            f"{worker_failover.route_words(route['harness'], route['model'])} {ROUTE_WHY[route['why']]}" for route in routes)}
+    if butler_settings.load(state_dir).worker_failover.enabled:
+        return {"ready": 0, "issue": "empty", "words": "自动备用开着，但管家和负责人一个备用模型都没有，主模型受限时会停下"}
+    return {"ready": 0, "issue": "", "words": ""}
+
+
+def active_failover(state_dir, apps, primary) -> dict | None:
+    """The scheduler's move to a backup that is on now (core/scheduler_failover.py ``active``), None when none is. The
+    backups are judged only while one is on record: every settings page, topic list and turn start asks this."""
+    moved = scheduler_failover.active(state_dir, primary) if primary else None
+    return moved if moved is not None and moved["backup"] in backup_candidates(state_dir, apps) else None
 
 
 def effective(state_dir, apps) -> dict:
@@ -193,15 +241,10 @@ def effective(state_dir, apps) -> dict:
     primary = configured(state_dir, apps)
     if not primary:
         return {}
-    backups = backup_candidates(state_dir, apps)
-    failover = scheduler_failover.active(state_dir, primary, backups=backups)
+    failover = active_failover(state_dir, apps, primary)
     if failover is not None:
-        fb = failover.get("backup") if isinstance(failover.get("backup"), dict) else {}
-        fb_harness = str(fb.get("harness") or "").strip()
-        fb_app = apps.get(fb_harness)
-        model, effort = resolve_model(fb_app, fb.get("model") or "", fb.get("effort") or "", state_dir=state_dir)
-        if takes_tools(fb_app, model=model, state_dir=state_dir):
-            return {"harness": fb_harness, "model": model, "effort": effort, "backup": True}
+        # One of ``backup_candidates``, resolved and able to take the tools.
+        return {**{key: failover["backup"][key] for key in ("harness", "model", "effort")}, "backup": True}
     return {**primary, "backup": False}
 
 

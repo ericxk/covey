@@ -2,9 +2,12 @@
 
 Runs only inside the Bridge process (never inside a detached task runner, keeping rule 8 intact):
 - Strictly limited to scheduler roles (butler root/tracks and project leads); ordinary working topics never auto-switch.
-- On quota exhaustion or sustained rate limiting verified against the active model's subpool, activates
-  ``<state>/scheduler-failover.json``, rebinds the scheduler topic to the optional backup model, and immediately
-  re-enqueues the failed turn on the backup Harness so conversation/voice handling keeps moving.
+- When the active route is out for a while (core/scheduler_failover.py ``lasting``: its quota spent or its limit held on, a hung
+  request, server faults in a row, or, with 遇到安全拒答自动交接 on, two refusals within the hour), activates
+  ``<state>/scheduler-failover.json``, rebinds the scheduler topic to the next backup able to run it
+  (app/butler_harness.py ``backup_candidates``), and immediately re-enqueues the failed turn there with a handoff
+  (``MOVE``) so conversation/voice handling keeps moving. Within one round each route is tried once at most.
+- With no backup able to take over, tells the owner once an outage (``tell_stuck``).
 - Provides one-click ``restore_primary`` to switch idle scheduler topics back to the owner's configured primary model.
 """
 from __future__ import annotations
@@ -14,15 +17,22 @@ import time
 from pathlib import Path
 
 from covey.app import availability, butler_harness
+from covey.app.binding import native_transcript, run_mode_of
+from covey.app.channels.plain_presenter import deliver_system_notice
 from covey.app.turns import auto_retry, quota_failure
+from covey.core import assist as assist_records
 from covey.core import butler, butler_settings, butler_tracks, collab, failure, model_config_scope
 from covey.core import scheduler_failover as core_failover
 from covey.core import worker_failover as pool_rules
 from covey.core.jobs import find_job_record, owner_stopped
 from covey.core.locks import LOCK
+from covey.core.menu_choice import bridge_tool_choices, explicit, harness_of
+from covey.core.roster import BUTLER_ORDER
 from covey.core.session_state import capture_session_state, compare_and_set_session
 from covey.core.state import Unreadable, read_for_write, read_object, write_json
 from covey.core.topics import load_topic, topic_file, topic_files
+from covey.feishu.messenger import unsent_outcome
+from covey.feishu.transport import NOT_SENT, SENT
 
 
 def is_scheduler_topic(state_dir, topic_id: str, chat_id: str) -> tuple[bool, str]:
@@ -84,10 +94,29 @@ def _clear_session_pointer(topic_dir: Path, app, runtime) -> None:
             compare_and_set_session(pointer, app.spec.session_pattern, rev, sid, None)
 
 
+def _outgoing(state_dir: Path, topic_id: str, apps) -> dict:
+    """The binding a scheduler topic is about to leave, in the shape app/binding.py ``switch_topic`` records one: what the
+    handoff of its next session says it came from (app/launch/switch_handoff.py), its native session's file among it."""
+    topic = read_object(topic_file(state_dir, topic_id))
+    name = str(topic.get("harness_id") or "")
+    app = (apps or {}).get(name)
+    session = transcript = ""
+    if app is not None:
+        session = app.sessions.read_session_id(topic_file(state_dir, topic_id).parent / app.spec.session_filename) or ""
+        transcript = native_transcript(app, Path(str(topic.get("workdir") or "")), session) or ""
+    return {"harness_id": name, "title": app.spec.title if app is not None else name, "model": str(topic.get("model") or ""),
+            "effort": str(topic.get("effort") or ""), "work_mode": "", "session_id": session, "transcript": str(transcript),
+            "workspace": str(topic.get("workspace_name") or ""), "workdir": str(topic.get("workdir") or ""),
+            "run_mode": run_mode_of(topic.get("workdir") or "")}
+
+
 def _rebind_topic(state_dir: Path, topic_id: str, target_app, choice: dict, runtime, *, failover_flag: bool,
-                  skip_busy: bool = False) -> dict | None:
-    """Update a scheduler topic's ``topic.json`` to ``choice`` under LOCK and clear the target session pointer."""
+                  skip_busy: bool = False, apps=None, reason: str = "") -> dict | None:
+    """Update a scheduler topic's ``topic.json`` to ``choice`` under LOCK and clear the target session pointer: its next turn
+    opens a new session, which the move on record (``MOVE``, with ``reason``, the failure's code, '' when the owner went
+    back to the primary) hands the conversation to."""
     path = topic_file(state_dir, topic_id)
+    outgoing = _outgoing(state_dir, topic_id, apps)  # Looks for a file on the network disk: outside LOCK.
     with LOCK:
         try:
             saved = read_for_write(path)
@@ -111,6 +140,12 @@ def _rebind_topic(state_dir: Path, topic_id: str, target_app, choice: dict, runt
         if moved_harness:
             updated["binding_revision"] = int(saved.get("binding_revision") or 1) + 1
             updated.pop("work_mode", None)
+        if moved_harness or str(saved.get("model") or "") != choice["model"]:
+            updated[core_failover.MOVE] = {
+                "at": time.time(), "from": outgoing, "summary": False,
+                "to": {**outgoing, "harness_id": choice["harness"], "title": target_app.spec.title, "model": choice["model"],
+                       "effort": choice["effort"], "session_id": "", "transcript": ""},
+                **({"failover": {"reason": reason, "auto": True, "check": []}} if reason else {})}
         if failover_flag:
             updated["failover_active"] = True
         else:
@@ -182,6 +217,123 @@ def _wake_web(gateway, topic_id: str = "", chat_id: str = "") -> None:
     )
 
 
+# Why no backup took over, in the words of the owner's notice (``tell_stuck``); a route's own refusal by its error code, as
+# app/turns/worker_failover.py says it on a card.
+STUCK_WHY = {**butler_harness.ROUTE_WHY, "backup_no_bridge_tools": butler_harness.ROUTE_WHY[butler_harness.NO_TOOLS],
+             "backup_resting": "刚出过限流或故障，还在冷却", "backup_model_unavailable": "网关没装好或供应商已下线",
+             "backup_gateway_not_ready": "网关还没准备好", "backup_quota_held": "网关额度用完了",
+             "backup_unavailable": "刚失败过或没登录", "tried": "先前已经停下"}
+
+
+def stuck_text(apps, primary: dict, running: dict, routes: list, code: str, tried: dict, reset_at=None) -> str:
+    """The owner's notice that neither the primary nor any backup can run the butler and the leads: which route stopped and
+    why, every other one (``routes``: ``backup_routes``) and why it cannot take over (``tried``: (harness, model) to the
+    reason this failure's look gave), and what to do."""
+    why = pool_rules.REASONS.get(code, "出错")
+    until = f"（预计 {failure.clock(reset_at)} 恢复）" if reset_at else ""
+    lines = ["**管家和负责人暂时没有能用的模型**", f"- 正在用的 {_label_of(running, apps)}：{why}{until}"]
+    said = {(running["harness"], running["model"])}
+    for name, route in (("主模型", primary), *(("备用", row) for row in routes)):
+        if (route["harness"], route["model"]) in said:
+            continue
+        said.add((route["harness"], route["model"]))
+        reason = tried.get((route["harness"], route["model"]), "tried")
+        words = assist_records.words(reason[len(REFUSED):]) if reason.startswith(REFUSED) else STUCK_WHY.get(reason, "现在用不了")
+        lines.append(f"- {name} {_label_of(route, apps)}：{words}")
+    lines.append("没做完的那条消息还在原处，可以稍后重试。要马上恢复：在网页设置「模型」里换个主模型，或在「自动备用」里补一个能接 Bridge 工具的模型。")
+    return "\n".join(lines)
+
+
+def note_backups(runtime, state_dir, apps) -> dict:
+    """The butler's and the leads' backups judged (app/butler_harness.py ``backup_report``) where they may have changed: as the
+    Bridge starts and as the settings are saved. Kept for the health endpoint (app/health.py, which ``covey_doctor.py`` reads)
+    and said in the log while none can take over; the report. Never raises: it is a note of what is saved already, and neither
+    the start nor the save fails for it."""
+    try:
+        report = butler_harness.backup_report(state_dir, apps)
+    except Exception as exc:  # noqa: BLE001 - said in the log; the backups are judged again when one is needed
+        runtime.log(f"scheduler backup not judged: {type(exc).__name__}: {exc}")
+        report = {"ready": 0, "issue": "", "words": ""}
+    runtime.scheduler_backup_health = report
+    if report["issue"]:
+        runtime.log(f"scheduler backup: {report['issue']}: {report['words']}")
+    return report
+
+
+def next_backup(state_dir, apps, primary: dict, running: dict, on_backup: bool, *, runtime=None, ran=(), now=None) -> tuple:
+    """The backup {harness, model, effort} the butler's and the leads' turns move to from ``running`` (the primary, or with
+    ``on_backup`` a backup already), None when none can take over; and why each route looked at cannot ({(harness, model): a key of
+    STUCK_WHY, or a backend's refusal}). The saved routes in order (app/butler_harness.py ``backup_routes``), past those that
+    ran already (``ran``: "tried"), on ``running``'s own pool, resting after a failure, or refused by ``backup_usable`` now.
+    Off a backup of the 备用池, the primary is what is left after them, once it no longer rests."""
+    pool = butler_settings.load(state_dir).worker_failover
+    unified = bool(pool.enabled and pool.chain)
+    order = butler_harness.backup_routes(state_dir, apps)
+    if unified and on_backup and all((row["harness"], row["model"]) != (primary["harness"], primary["model"]) for row in order):
+        order.append({**primary, "why": ""})
+    here = (running["harness"], running["model"])
+    here_pool = core_failover.pool_identity(state_dir, *here)["key"]
+    found = dict.fromkeys(ran, "tried")
+    for row in order:
+        route = (row["harness"], row["model"])
+        if route == here or route in found:
+            continue
+        if row["why"]:
+            why = row["why"]
+        elif here_pool and core_failover.pool_identity(state_dir, *route)["key"] == here_pool:
+            why = butler_harness.SAME_POOL
+        elif unified and pool_rules.resting(state_dir, *route, now):
+            why = "backup_resting"
+        else:
+            usable, why = backup_usable(state_dir, apps[row["harness"]], row, runtime=runtime,
+                                        other=row["harness"] != running["harness"], now=now)
+            if usable:
+                return {key: row[key] for key in ("harness", "model", "effort")}, found
+        found[route] = why
+    return None, found
+
+
+def suggested_backup(state_dir, apps, choices, runtime=None) -> dict | None:
+    """A backup {harness, model, effort} the owner could add for the butler and the leads when none can take over: the first
+    model of the menu (``choices``), the Harnesses in the butler's order, that takes the Bridge's tools on another pool than
+    the primary's and can start now; None when this machine has none. Only offered: nothing is switched to it unsaved."""
+    primary = butler_harness.configured(state_dir, apps)
+    if not primary:
+        return None
+    offered = explicit(bridge_tool_choices(choices))
+    ranks = {name: rank for rank, name in enumerate(BUTLER_ORDER)}
+    seen = {core_failover.pool_identity(state_dir, primary["harness"], primary["model"])["key"]}
+    for key in sorted(offered, key=lambda key: ranks.get(harness_of(key, offered[key]), len(ranks))):  # Stable: the menu's order.
+        found = {"harness": harness_of(key, offered[key]), "model": key.partition(":")[2], "effort": ""}
+        pool = core_failover.pool_identity(state_dir, found["harness"], found["model"])["key"]
+        if pool in seen:
+            continue
+        seen.add(pool)  # One model asked of each pool: the others stand or fall with it.
+        if found["harness"] in apps and backup_usable(state_dir, apps[found["harness"]], found, runtime=runtime, other=True)[0]:
+            return found
+    return None
+
+
+def tell_stuck(gateway, ctx, job_key: str, text: str, now: float) -> None:
+    """Tell the owner once an outage (core/scheduler_failover.py ``claim_alert``) that no model can run the butler and the
+    leads. Never raises: the failed turn's own card stands whatever becomes of it."""
+    runtime = gateway.runtime
+    try:
+        chat, key = runtime.access.owner_space(), gateway.voice.safe_key(f"scheduler-stuck-{job_key}")
+        if not chat or not core_failover.claim_alert(ctx.state_dir, job_key, now):
+            return
+        channel, delivered = deliver_system_notice(runtime, f"scheduler-stuck:{job_key}", text, key)
+        how = SENT if delivered else NOT_SENT
+        if channel == "feishu":
+            sent = gateway.messenger.send_message(ctx.profile, chat, text, key, voice=gateway.voice)
+            how = SENT if sent else unsent_outcome(gateway.messenger)
+        if how == NOT_SENT:
+            core_failover.drop_alert(ctx.state_dir, job_key)
+        runtime.log(f"scheduler failover told the owner no model is left: {how}")
+    except Exception as exc:  # noqa: BLE001 - said in the log; the turn's card says what failed
+        runtime.log(f"scheduler failover notice failed: {type(exc).__name__}: {exc}")
+
+
 def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
     """Inspect a finished turn in the Bridge process and fail over scheduler roles when eligible.
 
@@ -211,26 +363,27 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
         if rec_harness:
             core_failover.clear_streak(state_dir, rec_harness, rec_model)
         return False
-    if record.get("status") != "failed" or record.get("retried_by") or owner_stopped(record):
+    code = failure.failure_code(record)
+    refusal = code in core_failover.REFUSALS
+    if owner_stopped(record) or (not refusal and (record.get("status") != "failed" or record.get("retried_by"))):
+        return False
+    pool = butler_settings.load(state_dir).worker_failover
+    if refusal and not (pool.enabled and pool.on_refusal):
         return False
     primary = butler_harness.configured(state_dir, apps)
-    candidates = butler_harness.backup_candidates(state_dir, apps)
-    if not primary or not candidates:
+    routes = butler_harness.backup_routes(state_dir, apps)
+    if not primary or not routes:
         return False
-    settings = butler_settings.load(state_dir)
-    unified_chain = bool(settings.worker_failover.enabled and settings.worker_failover.chain)
-    active_state = core_failover.active(state_dir, primary, backups=candidates)
-    if active_state is not None and not unified_chain:
-        return False  # Legacy single-backup mode: already on backup; never ping-pong.
-    if active_state is not None and record.get("retry_of"):
-        return False  # Already switched within this retried round; never ping-pong.
-    running = active_state.get("backup") if active_state is not None and isinstance(active_state.get("backup"), dict) else primary
+    unified_chain = bool(pool.enabled and pool.chain)
+    active_state = butler_harness.active_failover(state_dir, apps, primary)
+    running = active_state["backup"] if active_state is not None else primary
     active_harness = str(running.get("harness") or primary["harness"]).strip()
     active_model = str(running.get("model") or primary["model"]).strip()
     # A lead configured differently from the current scheduler setting never triggers global failover.
     if rec_harness and rec_harness != active_harness:
         return False
-    if rec_model and active_model and rec_model != active_model:
+    # The retry on an older model after a refusal (app/turns/policy_retry.py) ran for the active one.
+    if rec_model and active_model and rec_model != active_model and not record.get("policy_retry"):
         return False
     if role == "lead" and active_state is None:
         topic_model = str(topic_data.get("model") or "").strip()
@@ -243,60 +396,34 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
             return False
     now_ts = time.time() if now is None else now
     claude_snap = None
-    if active_harness == "claude" and quota_failure.own_login(ctx, "claude"):
+    if active_harness == "claude" and not refusal and quota_failure.own_login(ctx, "claude"):
         try:
             claude_snap = quota_failure.snapshot(ctx, now_ts)
         except Exception as exc:  # noqa: BLE001 - best-effort snapshot lookup
             runtime.log(f"scheduler failover snapshot lookup failed: {type(exc).__name__}")
-    active_pool = core_failover.pool_identity(state_dir, active_harness, active_model)["key"]
-    eligible = [
-        cand for cand in candidates
-        if not (active_pool and core_failover.pool_identity(state_dir, cand["harness"], cand["model"])["key"] == active_pool)
-        and (cand["harness"], cand["model"]) != (active_harness, active_model)
-    ]
-    if not eligible:
-        runtime.log(f"scheduler failover skipped role={role} job=#{job.job_id}: same_pool_backup")
-        return False
-    code = failure.failure_code(record)
-    if unified_chain and code == "server_fault":
-        first = butler_settings.WorkerRoute(eligible[0]["harness"], eligible[0]["model"], eligible[0].get("effort", ""))
-        ok, why = pool_rules.decide(state_dir, record, first, claude_snapshot=claude_snap, now=now_ts)
-    else:
-        ok, why = core_failover.should_failover(
-            state_dir,
-            active_harness,
-            active_model,
-            record,
-            eligible[0],
-            claude_snapshot=claude_snap,
-            now=now_ts,
-        )
-    if not ok:
-        if why not in ("unsupported_code:none", "backup_unconfigured"):
+    lasts, why = core_failover.lasting(state_dir, active_harness, active_model, record, code,
+                                       claude_snapshot=claude_snap, now=now_ts)
+    if not lasts:
+        if why != "unsupported_code:none":
             runtime.log(f"scheduler failover skipped role={role} job=#{job.job_id}: {why}")
         return False
+    if refusal and (record.get("retried_by") or record.get("policy_retry_state") in ("pending", "submitting", "queued")):
+        return False  # Counted; the built-in retry on an older model goes first, and its own refusal moves the role.
     reset_at = record.get("auto_retry_reset_at")
     if reset_at is None and isinstance(record.get("limit"), dict):
         reset_at = record["limit"].get("reset_at")
-    if unified_chain:
+    if unified_chain and not refusal:
         pool_rules.rest(state_dir, active_harness, active_model, code, reset_at, now_ts)
-    backup, target_app, last_why = None, None, ""
-    for cand in eligible:
-        cand_app = apps.get(cand["harness"])
-        if cand_app is None:
-            last_why = last_why or "backup_harness_off"
-            continue
-        if unified_chain and pool_rules.resting(state_dir, cand["harness"], cand["model"], now_ts):
-            last_why = last_why or "backup_resting"
-            continue
-        usable, unusable_why = backup_usable(state_dir, cand_app, cand, runtime=runtime,
-                                             other=cand["harness"] != active_harness, now=now_ts)
-        if usable:
-            backup, target_app = cand, cand_app
-            break
-        last_why = last_why or unusable_why
+    active_pool = core_failover.pool_identity(state_dir, active_harness, active_model)["key"]
+    # The routes this round ran on already: each is tried once at most, so a round walks the chain down and never back.
+    ran = {(str(turn.get("backend") or ""), str(turn.get("model") or "")) for turn in pool_rules.chain(state_dir, record)}
+    backup, tried = next_backup(state_dir, apps, primary, running, active_state is not None, runtime=runtime, ran=ran, now=now_ts)
+    target_app = apps.get(backup["harness"]) if backup is not None else None
     if backup is None or target_app is None:
-        runtime.log(f"scheduler failover backup unusable role={role} job=#{job.job_id}: {last_why}")
+        runtime.log(f"scheduler failover backup unusable role={role} job=#{job.job_id} ({why}): "
+                    + ", ".join(f"{harness}:{model}={said}" for (harness, model), said in tried.items()))
+        tell_stuck(gateway, ctx, str(record.get("key") or job.message_id),
+                   stuck_text(apps, primary, running, routes, code, tried, reset_at), now_ts)
         return False
     # Cancel any pending auto-retry on the exhausted primary model before switching.
     if getattr(app, "controls", None) is not None:
@@ -304,7 +431,6 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
             auto_retry.cancel(app.controls, ctx, record, "failover")
         except Exception as exc:  # noqa: BLE001 - best-effort cancel of old retry
             runtime.log(f"scheduler failover auto-retry cancel failed job=#{job.job_id}: {type(exc).__name__}")
-    pool_key = core_failover.pool_identity(state_dir, active_harness, active_model)["key"]
     returning_primary = (backup["harness"], backup["model"]) == (primary["harness"], primary["model"])
     if returning_primary:
         core_failover.restore(state_dir, reason="chain_returned_primary", now=now_ts)
@@ -314,10 +440,10 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
             state_dir,
             primary=primary,
             backup=backup,
-            reason_code=str(record.get("failure_code") or ""),
-            reason_detail=str(record.get("failure_detail") or ""),
+            reason_code=code,
+            reason_detail=str(record.get("failure_detail") or "") or pool_rules.REASONS.get(code, ""),
             reset_at=reset_at,
-            pool_key=pool_key,
+            pool_key=active_pool,
             triggered_by_job=str(record.get("key") or job.message_id),
             triggered_role=role,
             now=now_ts,
@@ -326,15 +452,17 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
             runtime.log(f"scheduler failover state unreadable, skipped job=#{job.job_id}")
             return False
         target_choice = backup
-    updated_topic = _rebind_topic(state_dir, topic_id, target_app, target_choice, runtime, failover_flag=not returning_primary)
+    updated_topic = _rebind_topic(state_dir, topic_id, target_app, target_choice, runtime, failover_flag=not returning_primary,
+                                  apps=apps, reason=code)
     if updated_topic is None:
         runtime.log(f"scheduler failover could not rebind topic={topic_id[:12]}")
         return False
     target_ctx = _target_context(target_app, state_dir, updated_topic, record)
     backup_label = _label_of(target_choice, apps)
-    note = (f"备用模型受限，已自动切回原主模型（{backup_label}）继续处理" if returning_primary
-            else f"主模型受限，已自动切到备用模型（{backup_label}）继续处理" if unified_chain
-            else f"主模型受限，已自动切到管家与负责人备用（{backup_label}）继续处理")
+    said = pool_rules.REASONS.get(code, "受限")
+    note = (f"备用模型{said}，已自动切回原主模型（{backup_label}）继续处理" if returning_primary
+            else f"{'备用' if active_state is not None else '主'}模型{said}，已自动切到备用模型（{backup_label}）继续处理" if unified_chain
+            else f"主模型{said}，已自动切到管家与负责人备用（{backup_label}）继续处理")
     retry_mid = f"{record.get('message_id') or job.message_id}-failover"
     try:
         target_app.controls.requeue(
@@ -380,7 +508,7 @@ def rebind_failover_topics(state_dir, apps, primary: dict, *, runtime=None) -> i
         if ((jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
                 or (chat_id and butler_harness.waits(state, tid, chat_id))):
             continue
-        if _rebind_topic(state, tid, primary_app, primary, runtime, failover_flag=False, skip_busy=True) is not None:
+        if _rebind_topic(state, tid, primary_app, primary, runtime, failover_flag=False, skip_busy=True, apps=apps) is not None:
             count += 1
     return count
 

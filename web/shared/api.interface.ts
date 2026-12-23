@@ -1286,6 +1286,35 @@ export interface TopicGist {
   changed?: string;
   updated_at?: number;
 }
+/** 首包长静默停在哪一步（Bridge core/first_output.py）：准备环境、排队、上游重试、后端启动、请求已发没返回、模型在思考 */
+export const SILENCE_STAGES = ['preparing', 'queued', 'retrying', 'starting', 'waiting', 'thinking'] as const;
+export type SilenceStage = (typeof SILENCE_STAGES)[number];
+/** 首包长静默的原因与自救（可选）：在跑的一轮快满或已满 3 分钟没有任何输出时才有，页面到 since 起满 3 分钟才画 */
+export interface TopicSilence {
+  job_id: number | null;
+  /** 从几时起没有动静（秒）；重试、排队按它们开始的时刻算 */
+  since: number;
+  stage: SilenceStage;
+  /** 运行栏上的短句，如“上游报错，重试中” */
+  label: string;
+  /** 看诊断里的整句 */
+  words: string;
+  /** 这一步换个模型帮不帮得上；准备环境、模型在思考时为 false */
+  switchable: boolean;
+  /** 重试了几次和上游原话，或前面还排着几个 */
+  detail?: string;
+  /** 这条线路最近一次报错：错误码、人话、时刻（HH:MM） */
+  code?: string;
+  code_words?: string;
+  code_at?: string;
+  /** 这一轮跑的线路（Harness · 模型） */
+  route?: string;
+  /** 点「切备用重试」会切到的模型；没有可切的时是 backup_why */
+  backup?: string;
+  backup_why?: string;
+  /** 已经点过「切备用重试」，正在停下这一轮 */
+  switching?: boolean;
+}
 export interface TopicProgress {
   /** 当前运行任务号（正整数或 null；旧版 Bridge 缺此字段时为 undefined） */
   job_id?: number | null;
@@ -1314,6 +1343,8 @@ export interface TopicProgress {
   waiting?: string;
   /** v58：已请求停止、任务还没停下（记录是 cancel_requested）：网页把“在做”写成“正在停…”；停下后这一轮不再推 progress */
   stopping?: boolean;
+  /** 首包长静默的原因与自救；有输出、没到时候或旧版 Covey 时没有 */
+  silence?: TopicSilence;
 }
 export interface TopicSlowStep {
   number: number;
@@ -3354,6 +3385,17 @@ export interface WorkerFailoverChainItem {
   label?: string;
   /** 这条备用模型已经跑不了时的说明（label 也已标“（已失效：原因）”，provider 为空）；能用时不推 */
   notice?: string;
+  /** 管家和专项负责人用不上这一条的原因（接不了 Bridge 工具、Harness 没启用、和主模型同一份额度）；用得上时不推 */
+  scheduler_why?: string;
+}
+
+/** 管家和专项负责人现在有没有能接手的备用：ready 条数；issue 为空就是没问题，empty 开着但一条没设，none_ready 设了都用不上 */
+export interface WorkerFailoverScheduler {
+  ready: number;
+  issue: '' | 'empty' | 'none_ready';
+  words: string;
+  /** 有问题时，这台机器上可以补进去的一个模型；找不到就没有 */
+  suggest?: { harness: string; model: string; effort: string; label: string };
 }
 
 /** 干活话题备用池单条规则（旧版映射表兼容：from.model 空表示该 Harness 的全部模型；to.effort 空表示模型默认） */
@@ -3392,6 +3434,8 @@ export interface SettingsWorkerFailover {
   max_rules: number;
   kinds: WorkerFailoverKinds;
   resting: WorkerFailoverResting[];
+  /** 管家和专项负责人的备用够不够用；旧版 Covey 没有 */
+  scheduler?: WorkerFailoverScheduler;
 }
 
 export interface SettingsConfigPage {

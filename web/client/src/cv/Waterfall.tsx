@@ -262,6 +262,8 @@ export interface ProcessStreamProps {
   /** 你手动点开、收起运行中的过程卡时回传：这一轮跑完换成做完的过程块时照你最后的选择开着或收着 */
   onCardToggle?: (open: boolean) => void;
   footer?: React.ReactNode;
+  /** 顶栏下面自成一行的提示与按钮（首包长静默的看诊断、切备用重试） */
+  notice?: React.ReactNode;
 }
 
 /**
@@ -293,6 +295,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   onCardOpenChange,
   onCardToggle,
   footer,
+  notice,
 }) => {
   const qc = useQueryClient();
   const desktop: boolean = useIsDesktop();
@@ -787,6 +790,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
           </div>
         ) : null}
       </div>
+      {notice ? <div className="ps-notice">{notice}</div> : null}
 
       {canExpandBody ? (
         <Fold open={cardOpen} className="ps-body-fold">

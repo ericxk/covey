@@ -67,8 +67,9 @@ WORKER_BACKUP_RESTORE = 'bridge_worker_backup_restore'
 WORKER_KINDS = frozenset({WORKER_BACKUP, WORKER_BACKUP_REFUSAL, WORKER_BACKUP_RULES, WORKER_BACKUP_RESTORE})
 WORKER_TITLE = '自动备用'
 WORKER_NOTE = ('默认关，对管家、专项负责人和普通话题统一生效。开启后，撞上持续限流、额度用完或上游连续出错（404、5xx）时，'
-               '按优先级顺位自动切到第一条可用的备用模型接着做这一轮；同一轮最多换一次，跨引擎且写仓有未提交改动时不自动换，'
-               '只在卡上提醒核对。开启后，失败卡和安全拒答卡会提供「用备用模型接着做」按钮。')
+               '按优先级顺位自动切到第一条可用的备用模型接着做这一轮。管家和负责人只用支持 Bridge 工具的备用，按顺位逐个试；'
+               '普通话题同一轮最多换一次，跨引擎且写仓有未提交改动时不自动换，只在卡上提醒核对。'
+               '开启后，失败卡和安全拒答卡会提供「用备用模型接着做」按钮。')
 # Retired (docs/legacy.md 直接开工): a page drawn before that still names one changes nothing (app/web/web_rules.py changes).
 START = 'bridge_main_start'
 START_ROW = 'bridge_main_start_row'

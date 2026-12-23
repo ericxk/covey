@@ -3409,6 +3409,8 @@ class AvailabilityEntryTest(unittest.TestCase):
         # 只拿来显示：健康接口、欢迎卡；runtime.py 是这份记录放的地方。
         "covey/app/health.py::bridge_snapshot::availability_health": 1,
         "covey/app/panels/welcome.py::harnesses::availability_health": 1,
+        # 只拿来显示：首包长静默的「看诊断」写这条线路最近一次报错；能切到哪个备用另问 evaluate。
+        "covey/app/turns/silent_switch.py::view::availability_health": 1,
         "covey/app/runtime.py::Runtime.__init__::availability_health": 1,
     }
 

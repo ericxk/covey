@@ -52,7 +52,7 @@ from covey.app.prompts import (ask_words, first_turn_message, butler_message, bu
 from covey.core import butler as contract
 from covey.core import butler_tracks, role_rules
 from covey.core import board_read, butler_opened, inbound_ledger, butler_settings, placement, projects, timing, turn_words
-from covey.core import gates, state_router, turn_source
+from covey.core import gates, scheduler_failover, state_router, turn_source
 from covey.core import progress as turn_progress
 from covey.core.board_read import ended_at, topic_label as topic_words
 from covey.core.attachments import message_words
@@ -498,9 +498,10 @@ class Butler:
             root = read_object(root_path)
             if not root.get("workdir"):
                 raise ValueError("the main thread's topic.json cannot be read")
-            data = {**{key: value for key, value in root.items() if key not in ("topic_id", "track")},
+            data = {**{key: value for key, value in root.items() if key not in ("topic_id", "track", scheduler_failover.MOVE)},
                     "topic_id": topic_id, "track": slot}
-            for key in ("workdir", "workspace_name", "harness_id", "binding_revision"):  # ``write_topic`` moves these.
+            # ``write_topic`` moves the first four; the move to a backup is of the topic whose turn made it.
+            for key in ("workdir", "workspace_name", "harness_id", "binding_revision", scheduler_failover.MOVE):
                 if saved and key in saved:
                     data[key] = saved[key]
             return data

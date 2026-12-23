@@ -398,7 +398,7 @@ class CrossEntryRouteConsistencyTest(unittest.TestCase):
                 )
             )
             ws = web_settings.WebSettings(SimpleNamespace(settings=None))
-            panel = ws.worker_failover(SimpleNamespace(state_dir=self.root), saved)
+            panel = ws.worker_failover(SimpleNamespace(state_dir=self.root), saved, choices={})
             self.assertEqual(panel["chain"][0]["provider"], "")
 
     def test_claude_turn_relay_uses_route_for_prefix_and_skips_other_gateways(self):
@@ -605,7 +605,7 @@ class ReviewRegressionTest(unittest.TestCase):
                 )
             )
             ws = web_settings.WebSettings(SimpleNamespace(settings=None))
-            panel = ws.worker_failover(SimpleNamespace(state_dir=self.root), saved)
+            panel = ws.worker_failover(SimpleNamespace(state_dir=self.root), saved, choices={})
             self.assertEqual(panel["chain"][0]["provider"], "anthropic")
 
         r_acp_empty = resolve_route("acp", "")
@@ -701,7 +701,7 @@ class ReviewRegressionTest(unittest.TestCase):
             )
         )
         ws = web_settings.WebSettings(SimpleNamespace(settings=None))
-        panel = ws.worker_failover(SimpleNamespace(state_dir=self.root), saved)
+        panel = ws.worker_failover(SimpleNamespace(state_dir=self.root), saved, choices={})
         self.assertEqual(panel["chain"][0]["provider"], "anthropic")
 
     def test_compact_session_and_agy_run_guard_missing_and_retired_gateway(self):

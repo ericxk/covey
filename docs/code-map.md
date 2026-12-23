@@ -322,6 +322,7 @@
 | `app/turns/scheduler_failover.py` | Bridge-side scheduler failover orchestration for butler and project-lead roles |
 | `app/turns/scope_turn.py` | The skills and instruction files a turn keeps, put together from its 专项 and its repositories |
 | `app/turns/sessions.py` | Sessions: one Harness's native-session pointer of a topic |
+| `app/turns/silent_switch.py` | 切备用重试 of a turn whose model never answered, and the 看诊断 beside it |
 | `app/turns/stuck_check.py` | 看看: a read-only look at a turn that may be stuck, from the button under its task card's status line, answered … |
 | `app/turns/subagent_recovery.py` | What a failed or interrupted Claude turn's subagents delivered, for the next turn |
 | `app/turns/tool_limits.py` | What a turn may do beyond the Bridge's words, held where its Harness can |
@@ -516,6 +517,7 @@
 | `core/file_cache.py` | The Bridge's copy of the small files its web page and boards look at on every pass (the page's config … |
 | `core/file_lock.py` | Explicit host-local lock files |
 | `core/first_import.py` | 首次导入, its first part (no model, nothing sent to Feishu) |
+| `core/first_output.py` | 首包长静默: a running turn whose model has not answered anything yet, which stage it is held at, and why |
 | `core/gates.py` | What a topic may do on its Harness |
 | `core/gateways.py` | 模型网关的配置：一个网关是按协议面描述的 HTTP 模型上游（OpenAI Responses / Anthropic Messages / Gemini GenAI），可以有多个。 |
 | `core/git_guard.py` | 仓库出口检查's commit guard |

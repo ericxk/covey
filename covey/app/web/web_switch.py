@@ -282,9 +282,9 @@ def switch_butler(env, op_id, chat, payload) -> str:
     if ((asked_workspace and asked_workspace != current["workspace"])
             or (asked_run_mode and asked_run_mode != current["run_mode"])):
         raise ValueError(BUTLER_PLACE)
-    old_primary = butler_harness.configured(state, env.topics.apps)
-    old_backup = butler_harness.backup_configured(state, env.topics.apps)
-    was_failover = core_failover.active(state, old_primary, backup=old_backup) is not None
+    # On whichever backup of the chain the butler runs now: choosing the primary again leaves it.
+    was_failover = butler_harness.active_failover(
+        state, env.topics.apps, butler_harness.configured(state, env.topics.apps)) is not None
     model = key.partition(":")[2]
     effort = budget_effort(choice, budget) if budget else ""
     shown_budget = plain_budget(choice, budget)
@@ -302,14 +302,13 @@ def switch_butler(env, op_id, chat, payload) -> str:
         butler_settings.revise(state, lambda _saved: fields)
     except Unreadable:
         raise ValueError(butler_settings.UNREADABLE) from None
-    primary = butler_harness.configured(state, env.topics.apps)
-    backup = butler_harness.backup_configured(state, env.topics.apps)
     if was_failover:
-        cleared = core_failover.clear_if_primary_changed(state, primary, backup=backup)
-        if not cleared:
+        primary = butler_harness.configured(state, env.topics.apps)
+        if not core_failover.clear_if_primary_changed(state, primary):
             core_failover.restore(state, reason="manual")
         turn_failover.rebind_failover_topics(state, env.topics.apps, primary, runtime=env.runtime)
     butler_harness.sync_topic_binding(state, env.topics.apps, chat, runtime=env.runtime)
+    turn_failover.note_backups(env.runtime, state, env.topics.apps)  # A backup on the new primary's own account is none.
     label = str(choice.get("label") or f"{harness} · {model or '默认模型'}")
     scope = "管家和跟随设置的负责人" if projects.enabled() else "管家"
     harness_changed = bool(old_harness and old_harness != harness)

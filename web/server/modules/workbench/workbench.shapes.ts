@@ -3,6 +3,7 @@
  * 只留认得的字段、按上限截断，形状不对就当没有（返回 undefined），页面拿不到就不画那一块。
  * 发件 payload 的形状校验不在这里，在 workbench.outbox-check.ts。 */
 import {
+  SILENCE_STAGES,
   ACTION_STATES,
   ARTIFACT_FALLBACK_REASONS,
   ARTIFACT_KEY_RE,
@@ -108,7 +109,9 @@ import {
   type TopicChat,
   type TopicGist,
   type TopicOutside,
+  type SilenceStage,
   type TopicProgress,
+  type TopicSilence,
   type TopicRepo,
   type TurnHandover,
   type TurnHandoverPhase,
@@ -494,6 +497,31 @@ export function gistOf(v: unknown): TopicGist | undefined {
   return Object.keys(g).length ? g : undefined;
 }
 
+/** 首包长静默的原因与自救（progress.silence）；不认识的阶段或缺时刻、短句就当没有 */
+export function silenceOf(v: unknown): TopicSilence | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const stage: SilenceStage | undefined = SILENCE_STAGES.find((each: SilenceStage) => each === d.stage);
+  const since: number | undefined = finite(d.since);
+  const label: string = clip(d.label, 40);
+  if (!stage || since === undefined || since <= 0 || !label) return undefined;
+  const jid: string = normalizeJobId(d.job_id);
+  const out: TopicSilence = {
+    job_id: jid ? Number(jid) : null,
+    since,
+    stage,
+    label,
+    words: clip(d.words, 120) || label,
+    switchable: d.switchable === true,
+  };
+  for (const [k, n] of [['detail', 240], ['code', 40], ['code_words', 80], ['code_at', 20], ['route', 120], ['backup', 120], ['backup_why', 600]] as const) {
+    const s: string = clip(d[k], n);
+    if (s) out[k] = s;
+  }
+  if (d.switching === true) out.switching = true;
+  return out;
+}
+
 export function progressOf(v: unknown): TopicProgress | undefined {
   if (!isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);
@@ -533,6 +561,8 @@ export function progressOf(v: unknown): TopicProgress | undefined {
   if (waiting) p.waiting = waiting;
   // v58：已请求停止、还没停下
   if (d.stopping === true) p.stopping = true;
+  const silence: TopicSilence | undefined = silenceOf(d.silence);
+  if (silence) p.silence = silence;
   return Object.keys(p).length ? p : undefined;
 }
 

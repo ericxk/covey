@@ -1289,7 +1289,7 @@ class WebSettings:
                              **({"note": settings_rows.ROLES_NOTE} if leads else {})}
             found["backup"] = self.backup(ctx, settings, choices)
         try:  # 干活话题备用池: whether the butler is on or not (it is topics' own).
-            found["worker_failover"] = self.worker_failover(ctx, settings)
+            found["worker_failover"] = self.worker_failover(ctx, settings, choices)
         except Exception as exc:  # noqa: BLE001 - the rest of 配置 goes on
             self.env.runtime.log(f"web settings worker failover unreadable: {type(exc).__name__}")
         try:  # 辅助模型: whether the butler is on or not (the background calls run without it).
@@ -1422,11 +1422,10 @@ class WebSettings:
         if state_router.exists(core_failover.path(ctx.state_dir)):
             apps = self.apps()
             primary = butler_harness.configured(ctx.state_dir, apps)
-            backups = butler_harness.backup_candidates(ctx.state_dir, apps)
-            titles = {name: getattr(getattr(app, "spec", None), "title", name) for name, app in apps.items()}
-            status = core_failover.status_view(
-                ctx.state_dir, primary, backups=backups, titles=titles, restore_kind=settings_rows.BACKUP_RESTORE,
-            )
+            if butler_harness.active_failover(ctx.state_dir, apps, primary) is not None:
+                titles = {name: getattr(getattr(app, "spec", None), "title", name) for name, app in apps.items()}
+                status = core_failover.status_view(ctx.state_dir, primary, titles=titles,
+                                                   restore_kind=settings_rows.BACKUP_RESTORE)
         own = settings_rows.backup_setting_list(settings, choices, LIMIT, ctx.state_dir)
         return {
             "title": settings_rows.BACKUP_TITLE,
@@ -1436,12 +1435,14 @@ class WebSettings:
             **({"status": status} if status is not None else {}),
         }
 
-    def worker_failover(self, ctx, settings) -> dict:
+    def worker_failover(self, ctx, settings, choices) -> dict:
         """配置's 受限自动备用 (core/butler_settings.py WorkerFailover; unified priority chain for butler, leads and
         ordinary topics): switches (``enabled``, ``on_refusal``), ordered ``chain`` ({harness, provider, model, effort,
-        label}; one no route takes now says so in its ``label`` and ``notice``, its ``provider`` ''), up to
-        ``max_chain``, legacy ``rules`` kept for older web pages, row ``kinds``, and routes ``resting`` now via
-        ``rests()`` so split ACP family keys stay merged."""
+        label}; one no route takes now says so in its ``label`` and ``notice``, its ``provider`` ''; one that cannot take over
+        the butler's and the leads' turns says why in ``scheduler_why``), up to ``max_chain``, legacy ``rules`` kept for older web
+        pages, row ``kinds``, routes ``resting`` now via ``rests()`` so split ACP family keys stay merged, and ``scheduler``:
+        whether the butler and the leads have a backup (app/butler_harness.py ``backup_report``), with a model of this machine
+        to add when they have none (``suggest``)."""
         from covey.core import gateways, model_route, plugin_gateways, providers as core_providers
 
         pool = settings.worker_failover
@@ -1449,8 +1450,10 @@ class WebSettings:
         all_gws = gateways.all_gateways()
         claude_relays = plugin_gateways.turn_relays()
         chain_routes = butler_settings.failover_chain_of(settings)
+        apps = self.apps()
+        judged = butler_harness.judged(ctx.state_dir, apps, chain_routes, butler_harness.configured(ctx.state_dir, apps))
         chain = []
-        for route in chain_routes:
+        for route, verdict in zip(chain_routes, judged):
             resolved = model_route.resolve_route(
                 route.harness, route.model,
                 state_dir=ctx.state_dir if route.harness == "claude" else None,
@@ -1465,7 +1468,13 @@ class WebSettings:
             if resolved.unavailable:  # Saved before its gateway or provider went: said so, never shown as if it ran.
                 item["label"] += f"（{GONE_MODEL}：{gone_reason(resolved)}）"
                 item["notice"] = gone_notice(resolved)
+            if verdict["why"]:
+                item["scheduler_why"] = butler_harness.ROUTE_WHY[verdict["why"]]
             chain.append(item)
+        report = butler_harness.backup_report(ctx.state_dir, apps)
+        suggest = turn_failover.suggested_backup(ctx.state_dir, apps, choices, self.env.runtime) if report["issue"] else None
+        if suggest is not None:
+            suggest["label"] = worker_failover.label_of(suggest)
         rules = [{side: {**route, "label": worker_failover.label_of(route)} for side, route in rule.items()}
                  for rule in butler_settings.worker_rules_json(pool.rules)]
         now = time.time()
@@ -1479,7 +1488,7 @@ class WebSettings:
                 "rules": rules, "max_rules": butler_settings.WORKER_RULES_MAX,
                 "kinds": {"enabled": settings_rows.WORKER_BACKUP, "on_refusal": settings_rows.WORKER_BACKUP_REFUSAL,
                           "rules": settings_rows.WORKER_BACKUP_RULES, "restore": settings_rows.WORKER_BACKUP_RESTORE},
-                "resting": resting}
+                "resting": resting, "scheduler": {**report, **({"suggest": suggest} if suggest is not None else {})}}
 
     def _legacy_fallback_for(self, enabled: bool, chain: tuple) -> butler_settings.FallbackChoice:
         """Conservative legacy ``fallback`` mirror for rollback safety: first route whose Harness takes Bridge tools
@@ -1542,7 +1551,11 @@ class WebSettings:
             after = butler_settings.revise(ctx.state_dir, decide)
         except Unreadable:
             raise ValueError(butler_settings.UNREADABLE) from None
-        return "没有变化" if after is None else "已保存，下一次受限时按新的备用优先级处理"
+        # Judged as it is saved: an ordinary topic may use a backup the butler and the leads cannot, so it is kept, and said.
+        report = turn_failover.note_backups(self.env.runtime, ctx.state_dir, self.apps())
+        if after is None:
+            return "没有变化"
+        return f"已保存。注意：{report['words']}" if report["issue"] else "已保存，下一次受限时按新的备用优先级处理"
 
     def check_worker_chain(self, ctx, chain) -> tuple:
         """Validate every priority-chain route against enabled Harnesses, available catalog models and effort levels; a
@@ -1854,6 +1867,7 @@ class WebSettings:
                 chat = self.env.runtime.access.owner_space()
                 if chat:
                     butler_harness.sync_topic_binding(ctx.state_dir, apps, chat, runtime=self.env.runtime)
+            turn_failover.note_backups(self.env.runtime, ctx.state_dir, apps)
         return receipt
 
     def change_untrust(self, ctx, payload) -> str:

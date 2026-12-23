@@ -20,6 +20,8 @@ import { fmtDur, shortWhen } from './format';
 import { turnStats } from './lib';
 import { Md } from './Md';
 import { ReplyVariantBar, useReplyVariant } from './ReplyVariant';
+import { SilenceActions } from './SilenceBits';
+import { topicAllows } from './groups';
 import { RoleAvatar } from './RoomBits';
 import { TopicBadge } from './RoleAvatar';
 import { TopicChip, TopicText, isInteractiveClickTarget } from './TopicChip';
@@ -506,6 +508,7 @@ export const ActRow = React.memo(function ActRow({
           syncedAt,
           snapshotUpdatedAt,
           turnStatus: t.status,
+          silence: turnProgress?.silence,
         })
       : null;
     const livePreview: string = liveMeta
@@ -608,6 +611,14 @@ export const ActRow = React.memo(function ActRow({
                 liveEtaTip={liveEta?.tip || undefined}
                 stuck={Boolean(liveMeta?.stuck)}
                 collapsible={false}
+                notice={liveMeta?.silence && effectiveTopicKey ? (
+                  <SilenceActions
+                    topicKey={effectiveTopicKey}
+                    silence={liveMeta.silence}
+                    now={liveNow}
+                    readOnly={!topicAllows(topic, 'recover')}
+                  />
+                ) : null}
                 onStepsLoaded={onStepsLoaded}
               />
             ) : (
