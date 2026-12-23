@@ -19,6 +19,35 @@ function offsetIn(el: HTMLElement, scroller: HTMLElement): number {
   return el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
 }
 
+/** 读取滚动容器当前纵向位置供 useVirtualizer.initialOffset 使用：
+ *  @tanstack/virtual-core 挂载进已滚动容器时若未给 initialOffset（默认 0），会直接调用 scrollTo({ top: 0 }) 把外层列表拉回顶。 */
+export function currentScrollOffset(el: { scrollTop?: number } | null | undefined): number {
+  return typeof el?.scrollTop === 'number' && Number.isFinite(el.scrollTop) ? el.scrollTop : 0;
+}
+
+/** 在普通列表与虚拟列表之间翻转时保住外层滚动位置，避免卸载旧行瞬间高度塌陷被浏览器夹回顶部 */
+export function usePreserveScrollOnSwitch(
+  scroller: React.RefObject<HTMLElement | null> | null,
+  mode: boolean,
+): void {
+  const prevMode = useRef<boolean>(mode);
+  const savedTop = useRef<number | null>(null);
+  if (prevMode.current !== mode) {
+    const sc: HTMLElement | null = scroller?.current ?? null;
+    if (sc && shown(sc)) savedTop.current = sc.scrollTop;
+    prevMode.current = mode;
+  }
+  useLayoutEffect(() => {
+    const top: number | null = savedTop.current;
+    if (top === null) return;
+    savedTop.current = null;
+    const sc: HTMLElement | null = scroller?.current ?? null;
+    if (sc && shown(sc) && Math.abs(sc.scrollTop - top) >= 1) {
+      sc.scrollTop = top;
+    }
+  }, [mode]);
+}
+
 export function VirtualRows<T>({
   items, scroller, estimate, keyOf, row, min = 40, overscan = 8, gap = 0, id, className, style, onVirtualizer,
 }: {
@@ -38,6 +67,7 @@ export function VirtualRows<T>({
   onVirtualizer?: (v: Virtualizer<HTMLElement, Element> | null) => void;
 }): React.ReactElement {
   const on: boolean = items.length >= min;
+  usePreserveScrollOnSwitch(scroller, on);
   if (!on) {
     return (
       <div id={id} className={className} style={style}>
@@ -65,6 +95,10 @@ function Virtual<T>({
 }): React.ReactElement {
   const box = useRef<HTMLDivElement>(null);
   const [margin, setMargin] = useState<number>(0);
+  const mountTop = useRef<number | null>(null);
+  if (mountTop.current === null) {
+    mountTop.current = currentScrollOffset(scroller.current);
+  }
   const v = useVirtualizer<HTMLElement, Element>({
     count: items.length,
     getScrollElement: () => scroller.current,
@@ -73,6 +107,7 @@ function Virtual<T>({
     overscan,
     gap,
     scrollMargin: margin,
+    initialOffset: () => mountTop.current ?? currentScrollOffset(scroller.current),
     initialRect: { width: 0, height: typeof window === 'undefined' ? 800 : window.innerHeight },
     // 保活池藏起来的页里不量尺寸（virtualHidden.ts）：量出来全是 0，虚拟器会连着几十轮重画，手机上 React #185 白屏
     measureElement: measureShown,
@@ -141,6 +176,15 @@ function Virtual<T>({
     watch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items.length]);
+  useLayoutEffect(() => {
+    // 挂载阶段若浏览器在 DOM 切换瞬间短暂夹小 scrollTop，或未量好 scrollMargin 前首测微调了偏移，绘制前还原回挂载前位置
+    const top: number = mountTop.current ?? 0;
+    const sc: HTMLElement | null = scroller.current;
+    if (top > 0 && sc && shown(sc) && Math.abs(sc.scrollTop - top) >= 1) {
+      sc.scrollTop = top;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(watch, []);
   useEffect(() => () => {
     if (roRaf.current) {

@@ -147,6 +147,7 @@ export function LeftTree({
     getScrollElement: () => treeScrollRef.current,
     estimateSize: () => rowHeight,
     scrollMargin,
+    initialOffset: () => treeScrollRef.current?.scrollTop ?? 0,
     overscan: 8,
   });
 

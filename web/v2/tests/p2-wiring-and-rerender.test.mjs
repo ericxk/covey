@@ -43,7 +43,7 @@ const [
   { FeatureWorkspaceProvider },
   { TopicPage },
   { topicDraftStore },
-  { AppShell, AppearancePopover },
+  { AppShell, AppearancePopover, LeftTree },
 ] = await Promise.all([
   viteServer.ssrLoadModule('/v2/src/store/index.ts'),
   viteServer.ssrLoadModule('/v2/src/features/runtime/WorkspaceContext.tsx'),
@@ -671,4 +671,86 @@ test('顺手修 4：真实 TopicPage 内 100 轮长列表直接按 Fiber 计数�
     0,
     `真实 TopicPage 内 99 条历史轮次在 50 步流式与 10 次末轮正文更新中必须严格 0 次重渲染（实际 ${historyFiberRenders}）`,
   );
+});
+
+test('2.0 LeftTree 滚动稳定性：点击左侧任务列表项 scrollTop 保持原位零跳动，外部跳转视口外话题正常定位', async () => {
+  mobileMatch = false;
+  tabletMatch = false;
+  installMatchMediaStub();
+
+  const store = new EntityStore('light', { initialThemePreference: 'light', initialDensity: 'comfortable' });
+  const deskTopics = Array.from({ length: 50 }, (_, i) => ({
+    id: `t_v2_${i + 1}`,
+    number: 3000 - i,
+    title: `二期侧栏话题 ${i + 1}`,
+    tone: i < 2 ? 'running' : 'done',
+    project_id: 'p1',
+    custody: 'lead',
+    pinned_at: null,
+    unread: false,
+    dismissed: false,
+    updated_at: NOW - i * 60,
+    rev: 1,
+  }));
+  store.applyBootstrap({
+    bot_id: 'bot_v2_tree',
+    generation: 'gen-v2-tree',
+    head_seq: 1,
+    min_seq: 1,
+    bridge: { online: true, at: NOW, copy_ok_at: NOW },
+    desk_topics: deskTopics,
+    projects_summary: [
+      { id: 'p1', title: 'Covey 产品与体验', mode: 'project', status: 'active', tone: 'running', pending_count: 0, running_count: 2, updated_at: NOW, rev: 1 },
+    ],
+    active_runs: [],
+    accounts: [],
+    page_ops: [],
+  });
+  store.flush();
+
+  const origClientH = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get() { return 600; },
+  });
+  try {
+    const { container } = render(
+      React.createElement(
+        StoreProvider,
+        { store },
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: ['/topics/t_v2_1'] },
+          React.createElement(LeftTree, null),
+        ),
+      ),
+    );
+
+    const scroller = container.querySelector('aside[aria-label="主导航"] div.overflow-y-auto');
+    assert.ok(scroller, '应找到 2.0 LeftTree 主滚动容器');
+    const scrollToCalls = [];
+    scroller.scrollTo = (opts) => {
+      const top = typeof opts === 'object' ? opts.top : opts;
+      scrollToCalls.push(top);
+      scroller.scrollTop = top;
+    };
+    scroller.scrollTop = 480;
+    fireEvent.scroll(scroller);
+
+    await waitFor(() => {
+      const btns = scroller.querySelectorAll('section[aria-label="任务导航"] button');
+      assert.ok(btns.length >= 3, `2.0 LeftTree 应渲染可见任务按钮（实际 ${btns.length}）`);
+    });
+    const buttons = [...scroller.querySelectorAll('section[aria-label="任务导航"] button')];
+
+    for (const btn of buttons.slice(0, 3)) {
+      scrollToCalls.length = 0;
+      fireEvent.click(btn);
+      assert.equal(scroller.scrollTop, 480, '点击 2.0 左侧任务列表项后 scrollTop 必须保持 480 不跳动');
+      assert.equal(scrollToCalls.includes(0), false, '点击 2.0 左侧任务列表项不得触发 scrollTo(0)');
+    }
+  } finally {
+    if (origClientH) Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientH);
+    else delete HTMLElement.prototype.clientHeight;
+  }
 });

@@ -15,7 +15,7 @@ import { useTopicIndexStore } from '@client/src/lib/topicIndex';
 import { rememberTopicHint } from './archiveFetchState';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { getMergedBrowserSession, useBrowserNeedHumanSig, useBrowserTopicControl } from '@client/src/hooks/use-browser';
-import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
+import { usePreserveScrollOnSwitch, VirtualRows, type RowProps } from '@client/src/lib/virtual';
 import { intentProps, navigateViaShell, useNavOn } from '@client/src/lib/navIntent';
 import { isEditableElement, isInModalOverlay, isMacPlatform, isSettingsPath, isShortcutBlockedByIme, makeWorkTab } from './workTabs';
 import { focusedPaneOf, getPaneLayout, markPendingPreview, openBrowserTabBeside, openWorkTabPermanent, paneTargetPath, parsePaneTarget, rootSplitDirOf, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForSplit, usePaneLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
@@ -1210,8 +1210,39 @@ const GroupTopicList = React.memo(function GroupTopicList({
   allowVirtual?: boolean;
 }) {
   const scroller: React.RefObject<HTMLDivElement | null> | null = useContext(SideScrollerCtx);
+  // 锁定本次展开前已经露出的保底键：展开后在窗口内点选任意话题不再改写展开窗口长度或把分割线挤走
+  const prevExtraRef = useRef<number>(extraShown);
+  const expandAnchorRef = useRef<ReadonlySet<string>>(EMPTY_STRING_SET);
+  if (extraShown > 0 && prevExtraRef.current === 0) {
+    const keys = new Set<string>();
+    if (activeTopicKey) keys.add(activeTopicKey);
+    if (retainedKeys) {
+      for (const k of retainedKeys) keys.add(k);
+    }
+    expandAnchorRef.current = keys.size > 0 ? keys : EMPTY_STRING_SET;
+  } else if (extraShown === 0 && expandAnchorRef.current.size > 0) {
+    expandAnchorRef.current = EMPTY_STRING_SET;
+  }
+  prevExtraRef.current = extraShown;
+  const sel = filtering
+    ? null
+    : selectGroupTopics({
+        ordered,
+        hotKeys,
+        activeKey: activeTopicKey,
+        retainKeys: retainedKeys,
+        expandAnchorKeys: extraShown > 0 ? expandAnchorRef.current : undefined,
+        extraShown,
+        activeOnly: activeOnly && !revealCalm,
+      });
+  const useVirtual: boolean = Boolean(
+    allowVirtual
+    && scroller
+    && (filtering ? ordered.length : (sel?.shown.length ?? 0)) >= SIDE_TOPIC_VIRTUAL_MIN,
+  );
+  usePreserveScrollOnSwitch(scroller, useVirtual);
   if (filtering) {
-    if (allowVirtual && scroller && ordered.length >= SIDE_TOPIC_VIRTUAL_MIN) {
+    if (useVirtual && scroller) {
       return (
         <VirtualRows
           items={ordered}
@@ -1252,18 +1283,10 @@ const GroupTopicList = React.memo(function GroupTopicList({
       </>
     );
   }
-  const sel = selectGroupTopics({
-    ordered,
-    hotKeys,
-    activeKey: activeTopicKey,
-    retainKeys: retainedKeys,
-    extraShown,
-    activeOnly: activeOnly && !revealCalm,
-  });
+  if (!sel) return null;
   const morePrefix: string = ascending ? '其余' : '更早的';
   const divPrefix: string = ascending ? '已原地展开' : '更早 · 已原地展开';
   const hasCalmInGroup: boolean = ordered.some((t: SnapshotTopic) => !hotKeys.has(t.key));
-  const useVirtual: boolean = Boolean(allowVirtual && scroller && sel.shown.length >= SIDE_TOPIC_VIRTUAL_MIN);
   const renderDivider = (): React.ReactNode => (
     <div className="a-exp-div" data-testid="side-group-divider">
       <span>{divPrefix} {sel.expandedCount} 条</span>
@@ -1289,7 +1312,7 @@ const GroupTopicList = React.memo(function GroupTopicList({
           min={SIDE_TOPIC_VIRTUAL_MIN}
           overscan={8}
           gap={1}
-          estimate={(t: SnapshotTopic) => (sel.expandedDividerKey && t.key === sel.expandedDividerKey ? 68 : 32)}
+          estimate={(t: SnapshotTopic) => (sel.expandedDividerKey && t.key === sel.expandedDividerKey ? 74 : 32)}
           keyOf={(t: SnapshotTopic) => t.key}
           row={(t: SnapshotTopic, _i: number, p: RowProps | null) => {
             if (sel.expandedDividerKey && t.key === sel.expandedDividerKey) {

@@ -39,6 +39,7 @@ import type {
   ArtifactFetchText,
 } from '@shared/api.interface';
 import { copyText } from '@client/src/lib/clipboard';
+import { currentScrollOffset } from '@client/src/lib/virtual';
 import { observeRectShown, shown } from '@client/src/lib/virtualHidden';
 import { fileSize } from './artifactList';
 import {
@@ -114,6 +115,7 @@ function VirtualFixedLines<T>({
     getItemKey: (i: number) => keyOf(items[i], i),
     overscan: 24,
     scrollMargin: margin,
+    initialOffset: () => currentScrollOffset(scrollRef.current),
     initialRect: { width: 0, height: typeof window === 'undefined' ? 800 : window.innerHeight },
     observeElementRect: observeRectShown,
   });
@@ -648,6 +650,7 @@ const VirtualizedDiffBody: React.FC<{
     getItemKey: (i: number) => rows[i].id,
     overscan: 24,
     scrollMargin: margin,
+    initialOffset: () => currentScrollOffset(scrollRef.current),
     initialRect: { width: 0, height: typeof window === 'undefined' ? 800 : window.innerHeight },
     observeElementRect: observeRectShown,
   });

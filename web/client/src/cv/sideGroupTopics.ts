@@ -47,6 +47,9 @@ export interface SelectGroupTopicsInput {
   activeKey?: string;
   /** 鼠标停在侧栏内时暂留不隐藏的话题键集合（含刚离开的静默话题与待切入的未看失败话题） */
   retainKeys?: ReadonlySet<string>;
+  /** 本组从折叠态点击「更早 / 显示」展开那一刻已经保底露出的话题键集合；
+   *  传入后展开窗口与分割线以此锚点锁定，后续点击已展开窗口内的话题不再挤出新行或挪动分割线 */
+  expandAnchorKeys?: ReadonlySet<string>;
   extraShown?: number;
   activeOnly?: boolean;
   calmDefault?: number;
@@ -403,6 +406,18 @@ export function selectGroupTopics(input: SelectGroupTopicsInput): GroupTopicsSel
   const calmList: SnapshotTopic[] = ordered.filter((t: SnapshotTopic) => !hotKeys.has(t.key));
   const hotCount: number = ordered.length - calmList.length;
   const defaultCalmQuota: number = Math.max(0, calmDefault - hotCount);
+  const isBaseKept = (key: string): boolean => (
+    extra > 0 && input.expandAnchorKeys !== undefined
+      ? input.expandAnchorKeys.has(key)
+      : isKept(key)
+  );
+  const countTailBaseKept = (quota: number): number => {
+    let n = 0;
+    for (let i = quota; i < calmList.length; i += 1) {
+      if (isBaseKept(calmList[i].key)) n += 1;
+    }
+    return n;
+  };
   const countTailKept = (quota: number): number => {
     let n = 0;
     for (let i = quota; i < calmList.length; i += 1) {
@@ -413,15 +428,16 @@ export function selectGroupTopics(input: SelectGroupTopicsInput): GroupTopicsSel
 
   // 先算默认折叠态下实际会露出多少条已完结话题：总名额 max(calmDefault, hotCount)，并含「绝不折 1 条」吸收
   let baseSeq: number = Math.min(calmList.length, defaultCalmQuota);
-  if (calmList.length - baseSeq - countTailKept(baseSeq) === 1) {
+  if (calmList.length - baseSeq - countTailBaseKept(baseSeq) === 1) {
     baseSeq = calmList.length;
   }
 
   // 再算叠加上 extra 后的目标已完结条数（同样遵守「绝不折 1 条」）：
-  // extra 只数新露出的条数，当前打开和悬停暂留的已经露着，跨过它们不占展开步长
+  // extra 只数新露出的条数，展开前已露出的保底条目（isBaseKept）跨过不占展开步长；
+  // 展开后点选窗口内已露出的静默话题不再触发 seqQuota 顺延或挪动分割线。
   let seqQuota: number = baseSeq;
   for (let need = defaultCalmQuota + extra - baseSeq; need > 0 && seqQuota < calmList.length; seqQuota += 1) {
-    if (!isKept(calmList[seqQuota].key)) need -= 1;
+    if (!isBaseKept(calmList[seqQuota].key)) need -= 1;
   }
   if (calmList.length - seqQuota - countTailKept(seqQuota) === 1) {
     seqQuota = calmList.length;
@@ -429,7 +445,7 @@ export function selectGroupTopics(input: SelectGroupTopicsInput): GroupTopicsSel
 
   const basePicked = new Set<string>();
   for (const t of ordered) {
-    if (hotKeys.has(t.key) || isKept(t.key)) basePicked.add(t.key);
+    if (hotKeys.has(t.key) || isBaseKept(t.key)) basePicked.add(t.key);
   }
   for (let i = 0; i < baseSeq; i += 1) {
     basePicked.add(calmList[i].key);
@@ -439,13 +455,22 @@ export function selectGroupTopics(input: SelectGroupTopicsInput): GroupTopicsSel
   for (let i = baseSeq; i < seqQuota; i += 1) {
     picked.add(calmList[i].key);
   }
+  for (const t of ordered) {
+    if (isKept(t.key)) picked.add(t.key);
+  }
 
   const shown: SnapshotTopic[] = ordered.filter((t: SnapshotTopic) => picked.has(t.key));
   const hiddenCount: number = Math.max(0, ordered.length - shown.length);
-  const firstNew: SnapshotTopic | undefined = extra > 0
-    ? shown.find((t: SnapshotTopic) => !basePicked.has(t.key))
-    : undefined;
-  const expandedCount: number = extra > 0 ? Math.max(0, shown.length - basePicked.size) : 0;
+  let firstNew: SnapshotTopic | undefined;
+  let expandedCount = 0;
+  if (extra > 0) {
+    for (let i = baseSeq; i < seqQuota; i += 1) {
+      const t: SnapshotTopic = calmList[i];
+      if (basePicked.has(t.key)) continue;
+      if (!firstNew) firstNew = t;
+      expandedCount += 1;
+    }
+  }
   const isExpanded: boolean = expandedCount > 0;
   const expandedDividerKey: string | null = isExpanded ? (firstNew?.key ?? null) : null;
 

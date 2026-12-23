@@ -153,6 +153,7 @@ function VirtualizedTopicsList({ topicIds }: { topicIds: readonly string[] }): R
     count: topicIds.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 64,
+    initialOffset: () => scrollRef.current?.scrollTop ?? 0,
     overscan: 8,
   });
 

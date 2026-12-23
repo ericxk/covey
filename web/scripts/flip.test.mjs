@@ -420,3 +420,73 @@ test('侧栏 FLIP 选择器完整性与窄侧栏静默提示行样式守卫', as
   assert.equal(footDone['white-space'], 'nowrap');
   assert.equal(footDone['text-overflow'], 'ellipsis');
 });
+
+test('selectGroupTopics 展开态锚定（expandAnchorKeys）：点击展开窗口内任意行零增删、不挪分割线，非侧栏跳到窗口外话题仍保底露出', async () => {
+  const { createRetainController, selectGroupTopics } = await import('../client/src/cv/sideGroupTopics.ts');
+  const mk = (key, number) => ({
+    key, kind: 'topic', number, title: key, updated_at: 1000 + number, state: '做完', tone: 'done', unseen: false,
+  });
+  // 4 个活话题 + 30 个静默话题：点击一次「更早的」展开 25 条后共 29 条（恰好低于虚拟化阈值 30）
+  const ordered = Array.from({ length: 34 }, (_, i) => mk(`t-${3400 - i}`, 3400 - i));
+  const hotKeys = new Set(ordered.slice(0, 4).map((t) => t.key));
+  const calmFirst = ordered[4].key;   // t-3396（分割线紧挨的首条已展开静默话题）
+  const calmMid = ordered[9].key;     // t-3391（窗口中段话题）
+  const calmMid2 = ordered[12].key;   // t-3388
+  const calmOutside = ordered[32].key; // t-3368（在展开 25 条窗口之外的老话题）
+
+  const retain = createRetainController(() => {});
+  const emptyAnchor = new Set();
+
+  // 1. 展开前未选中本组话题 -> 展开 25 条后共 29 条，分割线在 t-3396 上方
+  const initSel = selectGroupTopics({
+    ordered, hotKeys, activeKey: '', retainKeys: new Set(), expandAnchorKeys: emptyAnchor, extraShown: 25,
+  });
+  assert.equal(initSel.shown.length, 29);
+  assert.equal(initSel.expandedCount, 25);
+  assert.equal(initSel.expandedDividerKey, calmFirst);
+
+  // 2. 依次点击分割线首行 t-3396、中段 t-3391、t-3388（含悬停暂留），条数、序列与分割线必须 100% 不变
+  for (const [key, ts] of [[calmFirst, 100], [calmMid, 200], [calmMid2, 300]]) {
+    const rKeys = retain.sync(key, true, ts);
+    const sel = selectGroupTopics({
+      ordered, hotKeys, activeKey: key, retainKeys: rKeys, expandAnchorKeys: emptyAnchor, extraShown: 25,
+    });
+    assert.deepEqual(
+      sel.shown.map((t) => t.key),
+      initSel.shown.map((t) => t.key),
+      `点击已展开话题 ${key} 后展示序列必须完全不变（不跨 29->30 阈值）`,
+    );
+    assert.equal(sel.expandedDividerKey, calmFirst, `点击 ${key} 后分割线不得挪位`);
+    assert.equal(sel.expandedCount, 25, `点击 ${key} 后已展开条数不得跳变`);
+  }
+
+  // 3. 鼠标移出侧栏释放暂留后，展示序列仍 100% 不变（不导致下方分组上跳）
+  retain.release();
+  const afterLeave = selectGroupTopics({
+    ordered, hotKeys, activeKey: calmMid2, retainKeys: retain.current(), expandAnchorKeys: emptyAnchor, extraShown: 25,
+  });
+  assert.deepEqual(afterLeave.shown.map((t) => t.key), initSel.shown.map((t) => t.key));
+  assert.equal(afterLeave.expandedDividerKey, calmFirst);
+
+  // 4. 非侧栏入口（搜索 / 快捷键 / 链接）跳到展开窗口外的老话题 t-3368 时，仍保底露出且不破坏分割线
+  const jumpOutside = selectGroupTopics({
+    ordered, hotKeys, activeKey: calmOutside, retainKeys: new Set(), expandAnchorKeys: emptyAnchor, extraShown: 25,
+  });
+  assert.ok(jumpOutside.shown.some((t) => t.key === calmOutside), '非侧栏跳到窗口外话题须保底在侧栏露出');
+  assert.equal(jumpOutside.expandedDividerKey, calmFirst, '跳到窗口外话题时展开分割线仍停在原处');
+  assert.equal(jumpOutside.expandedCount, 25);
+
+  // 5. 展开前本就停在 t-3396（折叠态保底露出）时，展开锚定在 {'t-3396'}：分割线落在 t-3395，再点 t-3395/t-3391 仍不挪位
+  const preAnchor = new Set([calmFirst]);
+  const calmSecond = ordered[5].key;
+  const anchored = selectGroupTopics({
+    ordered, hotKeys, activeKey: calmFirst, retainKeys: new Set(), expandAnchorKeys: preAnchor, extraShown: 25,
+  });
+  assert.equal(anchored.expandedDividerKey, calmSecond);
+  assert.equal(anchored.expandedCount, 25);
+  const anchoredClickNext = selectGroupTopics({
+    ordered, hotKeys, activeKey: calmSecond, retainKeys: new Set([calmFirst]), expandAnchorKeys: preAnchor, extraShown: 25,
+  });
+  assert.deepEqual(anchoredClickNext.shown.map((t) => t.key), anchored.shown.map((t) => t.key));
+  assert.equal(anchoredClickNext.expandedDividerKey, calmSecond);
+});
