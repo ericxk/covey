@@ -30,10 +30,11 @@ def _pick_member_ask(cp: dict) -> tuple[dict | None, bool]:
     return None, False
 
 
-def _build_receipt_text(state: Path, project_id: str, label: str, ask: dict, words: str, *, full_file: str, back: bool,
-                        items: list) -> str:
-    """The receipt of a member topic's ask in the lead's inbox, the owner's words last: whatever gives way to the receipt's
-    size is the end of them (``full_file`` has them whole), never why he asked, the files or where the result goes."""
+def _build_receipt_text(state: Path, project_id: str, label: str, ask: dict, words: str, *, name: str,
+                        full_file: str | None, back: bool, items: list) -> str:
+    """The receipt of a member topic's ask in the lead's inbox, the owner's words last: what gives way to the receipt's size is
+    the end of them, before why he asked, the files or where the result goes. ``full_file`` has them whole; None: no file yet,
+    one is written as ``name`` when they do not fit; '': writing it failed, which is not tried again."""
     parts = [f"{label} 收到用户在场协作请求，请你直接接手：{ask['ask']}"]
     if ask.get("why"):
         parts.append(f"原因：{ask['why']}")
@@ -47,7 +48,7 @@ def _build_receipt_text(state: Path, project_id: str, label: str, ask: dict, wor
                      "你答完再转）")
     said = butler_asks.summarize_words(words, None)
     return project_lead.receipt_words(state, project_id, said, before="；".join(parts) + ("；用户原话：" if said else ""),
-                                      path=full_file)
+                                      name=name, path=full_file)
 
 
 def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict, *, redirected: bool = False) -> bool:
@@ -115,8 +116,10 @@ def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict, *, redi
         said = model_words(words)  # What he wrote, apart from what came with it (a forward's messages, the message he quoted).
         items = butler_asks.carried(state, record, chat)
         digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
-        full_file = projects.save_request_words(state, pid, f"member-{digest}", full_owner)
-        receipt_text = _build_receipt_text(state, pid, label, ask, words, full_file=full_file, back=want_back, items=items)
+        full_name = f"member-{digest}"
+        full_file = projects.save_request_words(state, pid, full_name, full_owner)
+        receipt_text = _build_receipt_text(state, pid, label, ask, words, name=full_name, full_file=full_file, back=want_back,
+                                           items=items)
         mine = {
             "job_key": key, "job_id": record.get("job_id"), "topic_id": topic, "chat_id": chat,
             "message_id": mid, "ask": ask["ask"], "why": ask["why"],

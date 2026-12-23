@@ -63,13 +63,13 @@ from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, deli
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 from covey.core import limits
-from covey.core.history_storage import save_full_text
+from covey.core.history_storage import full_text_file, save_full_text
 from covey.core.jobs import (job_file, job_key, newest_turn, owner_stopped, read_job_record, records_dir, topic_job_records, topic_turns,
                              upsert_job_record)
 from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json, write_private_text
 from covey.core.statuses import ENDED, RUNNING, retry_pending
-from covey.core.text import cut, kept_lines, last_line, stamp
+from covey.core.text import cut, cut_middle, kept_lines, last_line, stamp
 from covey.core.topics import topic_file, topic_label, topic_title
 from covey.core.turn_words import RESULTS, UNSET_PHASES
 from covey.core.channel_ids import DIRECT_MESSAGE_PREFIXES, is_owner_direct_message_id
@@ -360,22 +360,36 @@ def clip_receipt(text, limit=RECEIPT_CHARS) -> str:
     return body[:max(1, limit - 1)].rstrip() + "…"
 
 
-RECEIPT_WORDS_MIN = 80  # Characters of the owner's words a receipt keeps at least when what is around them is long.
+RECEIPT_WORDS_MIN = 80  # Characters of the owner's words a receipt keeps when what is around them is long.
+WORDS_UNSAVED = "（原话只有开头，全文没能存下）"  # The end of a receipt whose words were cut with no file to name.
 
 
-def receipt_words(state_dir, project_id, words, *, before="", after="", name="", path="") -> str:
-    """A receipt's text with the owner's ``words`` between ``before`` and ``after``: all of them when the receipt fits
-    RECEIPT_CHARS so, else the start of them and where the whole is (``clip_receipt`` keeps that end). ``path``: a file that
-    has them whole already, always named; without one the words that do not fit are saved here as ``name``
-    (core/projects.py save_request_words)."""
+def receipt_words(state_dir, project_id, words, *, before="", after="", name="", path=None) -> str:
+    """A receipt's text with the owner's ``words`` between ``before`` and ``after``, at most RECEIPT_CHARS of it: all of them when
+    they fit, else the start of them and where the whole is (``clip_receipt`` then has nothing left to cut). ``path``: a file
+    that has them whole, always named; None: no file yet, so words that do not fit are saved here as ``name``
+    (core/projects.py save_request_words); '': saving them failed, which is said and not tried again. When what is around
+    them leaves them fewer than RECEIPT_WORDS_MIN, its middle gives way with how much is left out, never its end: that is where
+    a caller says what could not be read."""
     words = str(words or "").strip()
     tail = FULL_WORDS_AT.format(path=path) if path else ""
-    if len(before) + len(words) + len(after) + len(tail) > RECEIPT_CHARS:
-        path = path or projects.save_request_words(state_dir, project_id, name, words)
-        tail = FULL_WORDS_AT.format(path=path) if path else ""
-        room = RECEIPT_CHARS - len(before) - len(after) - len(tail)
-        words = cut(words, max(RECEIPT_WORDS_MIN, room))
-    return before + words + after + tail
+    if len(before) + len(words) + len(after) + len(tail) <= RECEIPT_CHARS:
+        return before + words + after + tail
+    whole = len(words) <= RECEIPT_WORDS_MIN  # They stay as they are: only what is around them gives way.
+    if path is None and not whole:
+        path = projects.save_request_words(state_dir, project_id, name, words)
+    tail = FULL_WORDS_AT.format(path=path) if path else "" if whole else WORDS_UNSAVED
+    around = RECEIPT_CHARS - len(tail) - min(len(words), RECEIPT_WORDS_MIN)
+    if len(before) + len(after) > around:  # The longer of the two first, both alike when each is past its half.
+        half = around // 2
+        before, after = _squeezed(before, max(half, around - len(after))), _squeezed(after, max(half, around - len(before)))
+    return before + cut(words, RECEIPT_CHARS - len(tail) - len(before) - len(after)) + after + tail
+
+
+def _squeezed(text, limit) -> str:
+    """``text`` in ``limit`` characters, its start and its end kept and how much of the middle is left out said."""
+    kept = limit - 20  # cut_middle's mark is no part of its limit: 11 characters and the count.
+    return text if len(text) <= limit else cut_middle(text, kept, kept // 2)
 
 
 def receipt_order(item) -> tuple[float, str]:
@@ -1473,12 +1487,12 @@ def owner_message(record) -> bool:
     return is_owner_direct_message_id(record.get("message_id")) and turn_source.behavior(record).owner_words
 
 
-def owner_word_lines(state_dir, record) -> list:
+def owner_word_lines(state_dir, record, readonly=False) -> list:
     """The owner's own words in the lead's topic, and those the butler handed the lead (the project record's ``relayed``,
     app/butler/butler_projects.py project_send, WAVE12 C2: his message in the butler's chat, his words), the newest first,
     each naming itself as project_answer's evidence does: msg:<message id>. Nothing is left out unsaid: words longer than
     OWNER_WORDS_TEXT name the file that has them whole, and past OWNER_WORDS_SHOWN a last line says how many more there are
-    and where."""
+    and where. ``readonly``: no such file is written, and words that have none name the history they are in."""
     lead = str(record.get("lead_topic_id") or "")
     jobs = topic_job_records(state_dir, lead) if lead else []
     owners = [job for job in jobs if owner_message(job)]
@@ -1497,7 +1511,11 @@ def owner_word_lines(state_dir, record) -> list:
     lines = []
     for at, message, text, via, path in rows[:OWNER_WORDS_SHOWN]:
         if lead and not path and len(" ".join(str(text or "").split())) > OWNER_WORDS_TEXT:
-            path = save_full_text(history, message, text)
+            if not readonly:
+                path = save_full_text(history, message, text)
+            else:
+                saved = full_text_file(history, message, text)
+                path = str(saved if saved.is_file() else history)
         lines.append(f"- msg:{message} · {stamp(at)} · {via}{cut(text, OWNER_WORDS_TEXT)}" + (f"（完整原文见 {path}）" if path else ""))
     older = len(rows) - len(lines)
     if older:
@@ -2193,7 +2211,8 @@ def _trim_foldable_blocks(blocks: list[tuple[str, str]], budget_bytes: int) -> l
 
 def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=None, keep=None,
                words="", budget=None) -> str:
-    """The pack at the head of the lead's turn ``key``. ``full``: the whole of it (a new session); else the parts that
+    """The pack at the head of the lead's turn ``key`` ('': of no turn of the lead's, ``read_only_pack``, so nothing is written
+    for it). ``full``: the whole of it (a new session); else the parts that
     change between turns (members, memory, style, inbox, decisions), the goal being in the session already.
     ``receipts``: the inbox's items when the caller has taken them. The memory is the store's 规矩 and 决定 in the lead's own
     room and the 资料 the questions handed to it and ``words`` (the owner's words of the turn) find (``store_memory``, T908
@@ -2272,7 +2291,7 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     rules_text, memory_text = "\n".join(rules), "\n".join(decided)
     recalled_text = "\n".join(recalled) if recalled else ""
     notes_text = "\n".join(notes) if notes else ""
-    owner_words = owner_word_lines(state_dir, record) if triage.enabled() else []  # Grounds project_answer may name (W0-2).
+    owner_words = owner_word_lines(state_dir, record, readonly=not key) if triage.enabled() else []  # Grounds project_answer may name (W0-2).
     owner_words_text = (OWNER_WORDS_HEAD + "\n" + "\n".join(owner_words)) if owner_words else ""
     origin_text = ""
     struck_text = ""
@@ -2680,5 +2699,5 @@ def peek_receipts(state_dir, project_id, limit=INBOX_ROWS) -> Taken:
 
 def read_only_pack(state_dir, record) -> str:
     """The lead's state pack (``state_pack``, whole) as a 协作 consult of the lead reads it: its receipts peeked
-    (``peek_receipts``), never taken, so the lead's next turn reads them all the same."""
+    (``peek_receipts``), never taken, so the lead's next turn reads them all the same; nothing is written for it."""
     return state_pack(state_dir, record, "", full=True, receipts=peek_receipts(state_dir, record["id"]))

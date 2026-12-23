@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from support import make_context
@@ -20,13 +21,19 @@ from support.state_db import db_home, file_home
 from test_butler import BUTLER, CHAT, ButlerUnifiedCase, Control
 
 from covey.app.artifacts import Artifacts, artifact_key
+from covey.app.butler import butler_handoff
 from covey.app.turns import runner_spawn, saved_send
-from covey.app.web import web_said
-from covey.core import state_router
+from covey.app.web import web_collect, web_images, web_said
+from covey.cards.review import question_display_text, recent_user_questions
+from covey.cards.steer_receipts import receipt_card
+from covey.core import page_copy, state_router
+from covey.core.attachments import message_words
+from covey.core.deliveries import shown_preview
 from covey.core.jobs import find_job_record, record_bridge_job_state, upsert_job_record
 from covey.core.state import read_json
 from covey.feishu import delivery, transport
-from covey.feishu.forward import MAX_MERGE_FORWARD_ITEMS, ORIGINAL_HEAD
+from covey.feishu.forward import (MAX_MERGE_FORWARD_ITEMS, ORIGINAL_HEAD, ORIGINAL_PARTLY, ORIGINAL_WITHOUT, keep_original,
+                                  new_forward_state)
 from covey.feishu.media import enrich_incoming_event
 from covey.feishu.messenger import Messenger, Voice
 
@@ -44,6 +51,24 @@ def child(number, kind="text", content=None, **fields):
 
 def detail(count):
     return {"ok": True, "data": {"items": [child(number) for number in range(1, count + 1)]}}
+
+
+def forwards(*numbers):
+    """What Feishu returns for a forward of a message and of the forwards ``numbers``, each to be asked for apart."""
+    return {"ok": True, "data": {"items": [child(1), *(child(number, "merge_forward", "Merged") for number in numbers)]}}
+
+
+def layered(layers):
+    """A forward ``layers`` deep as Feishu returns it at once: each layer's message, then the next forward."""
+    items, above = [], "om_fwd"
+    for number in range(1, layers + 1):
+        items += [child(number, content={"text": f"第 {number} 层的话"}, upper_message_id=above),
+                  child(100 + number, "merge_forward", "Merged", upper_message_id=above)]
+        above = f"om_child_{100 + number}"
+    return {"ok": True, "data": {"items": items[:-1]}}
+
+
+REFUSED = {"ok": False, "error": {"message": "无权查看"}}
 
 
 class ForwardOriginalTest(unittest.TestCase):
@@ -96,15 +121,66 @@ class ForwardOriginalTest(unittest.TestCase):
         self.assertIn("里层原话", said.text)
         self.assertEqual(self.kept()["nested_details"], {"om_child_2": inner})
 
+    def test_the_line_says_whether_the_file_has_what_was_left_out(self):
+        path = self.topic / "messages" / "om_fwd-forward.json"
+        inside = self.read(layered(6))  # Past the depth, but Feishu gave every layer at once.
+        self.assertNotIn("第 6 层的话", inside.text)
+        self.assertIn(f"{ORIGINAL_HEAD}`{path}`", inside.text)
+        self.assertIn("第 6 层的话", path.read_text(encoding="utf-8"))
+        path.unlink()
+        hidden = detail(2)
+        hidden["data"]["items"][1] = child(2, content={"text": "转发层数过多"})
+        for name, answers in (("refused", {"om_fwd": forwards(2), "om_child_2": REFUSED}), ("hidden by Feishu", {"om_fwd": hidden})):
+            with self.subTest(name):
+                said = self.read(answers)
+                self.assertIn(f"{ORIGINAL_WITHOUT}`{path}`", said.text)
+                self.assertNotIn("含上面省略的部分", said.text)  # The file has no more of it than the text.
+                path.unlink()
+        many = {"ok": True, "data": {"items": [child(1), child(2, "merge_forward", "Merged"),
+                                              *(child(number) for number in range(3, 504))]}}
+        said = self.read({"om_fwd": many, "om_child_2": REFUSED})  # The rest past 500 is there, the refused forward is not.
+        self.assertIn(f"{ORIGINAL_PARTLY.format(count=1)}`{path}`", said.text)
+
+    def test_a_damaged_original_is_written_anew_by_a_reading_that_got_the_messages(self):
+        path = self.topic / "messages" / "om_fwd-forward.json"
+        path.parent.mkdir()
+        for damaged in ("{corrupt", "[]", '{"message_id": "om_fwd"}'):
+            with self.subTest(damaged):
+                path.write_text(damaged, encoding="utf-8")
+                with self.assertLogs("covey.feishu.forward", "WARNING"):
+                    self.assertNotIn(ORIGINAL_HEAD, self.read(REFUSED).text)
+                self.assertEqual(path.read_text(encoding="utf-8"), damaged)  # Nothing better to put there.
+                with self.assertLogs("covey.feishu.forward", "WARNING"):
+                    self.assertIn(f"{ORIGINAL_HEAD}`{path}`", self.read(detail(501)).text)
+                self.assertEqual(self.kept()["detail"], detail(501))
+
+    def test_two_readings_that_missed_different_nested_forwards_make_one_whole(self):
+        inner = {f"om_child_{number}": {"ok": True, "data": {"items": [child(10 + number, content={"text": f"里层 {number}"})]}}
+                 for number in (2, 3)}
+        self.read({"om_fwd": forwards(2, 3), "om_child_2": inner["om_child_2"], "om_child_3": REFUSED})
+        self.assertEqual(self.kept()["failed"], ["om_child_3"])
+        said = self.read({"om_fwd": forwards(2, 3), "om_child_2": REFUSED, "om_child_3": inner["om_child_3"]})
+        self.assertEqual((self.kept()["nested_details"], self.kept()["failed"]), (inner, []))
+        self.assertIn(ORIGINAL_HEAD, said.text)  # What this reading was refused, the first one had put there.
+        self.read(detail(1))  # Fewer messages: what is kept stays.
+        self.assertEqual((self.kept()["detail"], self.kept()["nested_details"]), (forwards(2, 3), inner))
+        self.read(detail(9))
+        self.assertEqual((self.kept()["detail"], self.kept()["total_children"], self.kept()["nested_details"]), (detail(9), 9, inner))
+
+    def test_no_message_id_leads_out_of_the_folder(self):
+        for message in ("../escaped", "a/b", "..", ".hidden", ""):
+            with self.subTest(message):
+                self.assertEqual(keep_original(self.media, message, detail(1), new_forward_state()), "")
+        self.assertEqual([each for each in self.topic.parent.rglob("*.json")], [])
+
     def test_a_later_reading_replaces_the_original_only_when_it_got_more(self):
-        refused = {"ok": False, "error": {"message": "无权查看"}}
-        said = self.read(refused)
+        said = self.read(REFUSED)
         self.assertIn("展开失败：无权查看", said.text)
         self.assertNotIn(ORIGINAL_HEAD, said.text)  # The file has nothing the text does not say.
         self.assertEqual(self.kept()["failed"], ["om_fwd"])
         self.read(detail(3))
         self.assertEqual((self.kept()["failed"], self.kept()["total_children"]), ([], 3))
-        self.read(refused)
+        self.read(REFUSED)
         self.assertEqual((self.kept()["failed"], self.kept()["total_children"]), ([], 3))
 
     def test_the_original_of_a_quoted_forward_is_kept_under_its_own_id(self):
@@ -130,6 +206,45 @@ class ForwardOriginalTest(unittest.TestCase):
             said = self.read(detail(501))
         self.assertIn("第 500 条原话", said.text)
         self.assertNotIn(ORIGINAL_HEAD, said.text)  # No file: no path is promised.
+
+    def test_nobody_is_shown_the_local_path_with_or_without_a_text_to_show(self):
+        """An owner line of before ``display_content``, a supplement's: every place that shows it leaves the file's name out."""
+        quoted = {"ok": True, "data": {"items": [{**child(0, "merge_forward", "Merged"), "message_id": "om_fwd"},
+                                                *detail(501)["data"]["items"]]}}
+        asked = {"message_id": "om_ask", "message_type": "text", "parent_id": "om_fwd", "content": json.dumps({"text": "看看这段"})}
+        quote = enrich_incoming_event(asked, self.media, fetch_message_details=True,
+                                      message_detail_fetcher=lambda mid, *_, **__: {"om_fwd": quoted, "om_ask": {
+                                          "ok": True, "data": {"items": [child(0, content={"text": "看看这段"}, message_id="om_ask",
+                                                                               parent_id="om_fwd")]}}}[mid])
+        deep, refused = self.read(layered(6)), self.read({"om_fwd": forwards(2), "om_child_2": REFUSED})
+        state = self.topic.parent.parent
+        collector = web_collect.Collector(SimpleNamespace(state_dir=state))
+
+        def page(row):
+            return [data for _, data, _ in collector.entries([row], [], topic="t1", state=state)]
+        ways = {
+            "page": lambda text: page({"role": "user", "content": text, "message_id": "om_s", "time": 1}),
+            "page, a text to show": lambda text: page({"role": "user", "content": text, "display_content": "看看", "message_id": "om_s",
+                                                       "time": 1}),
+            "page's words": web_images.scrub,
+            "page copy": page_copy._scrub_text,
+            "task card": lambda text: recent_user_questions([{"role": "user", "content": text}], "别的"),
+            "question": lambda text: [question_display_text({"content": text}), question_display_text({"display_content": text})],
+            "his words": message_words,
+            "latest supplement": lambda text: shown_preview({"text": text}),
+            "receipt": lambda text: receipt_card({"status": "sent", "job_id": 7, "text": text}),
+            "hand-on's record": lambda text: butler_handoff.build_handoff(
+                "topic_send", by="butler", task_text=text, owner=butler_handoff.Asked(said=((text, 1.0),), full=(text,))),
+        }
+        for name, text in (("quoted", quote.text), ("deep", deep.text), ("refused", refused.text)):
+            self.assertIn(str(self.topic), text)
+            for way, shown in ways.items():
+                with self.subTest(message=name, way=way):
+                    shown = json.dumps(shown(text), ensure_ascii=False)
+                    self.assertNotIn("-forward.json", shown)
+                    self.assertNotIn("合并转发原始记录", shown)
+        self.assertIn("第 1 层的话", json.dumps(ways["page"](deep.text), ensure_ascii=False))  # The rest of it is all there.
+        self.assertIn(str(self.topic), butler_handoff.model_words(deep.text))  # The model it is handed to can still find it.
 
     def test_the_page_does_not_show_the_local_path(self):
         said = self.read(detail(501))
@@ -169,6 +284,18 @@ class AnchorTest(ButlerUnifiedCase):
         line = self.history()[-1]
         self.assertEqual({name: line.get(name) for name in ("message_id", "parent_id", "root_id", "thread_id")},
                          {"message_id": "om_2", "parent_id": "om_1", "root_id": "om_1", "thread_id": "omt_1"})
+        self.assertNotIn("display_content", line)  # The model read what he wrote: nothing else to show.
+
+    def test_a_supplement_the_model_reads_more_of_keeps_what_is_shown_of_it(self):
+        self.send("om_1")
+        job = self.job_of("om_1")
+        job.execution_started, job.backend_control = True, Control()
+        read = f"合并转发消息，共 505 条记录。\n[1] 第一条\n\n{ORIGINAL_HEAD}`{self.state}/topics/t/messages/om_2-forward.json`"
+        self.send("om_2", "[合并转发 500 条；未完整展开：超过 500 条]", model_text=read)
+        self.assertEqual(job.backend_control.sent, [(read, "om_2")])
+        line = self.history()[-1]
+        self.assertEqual((line["content"], line["display_content"]), (read, "[合并转发 500 条；未完整展开：超过 500 条]"))
+        self.assertEqual(question_display_text(line), "[合并转发 500 条；未完整展开：超过 500 条]")
 
 
 class AnswerMessagesTest(unittest.TestCase):

@@ -945,11 +945,18 @@ def read_full_text_file(path) -> str | None:
         return None
 
 
+_WORDS_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")  # One file of requests/: no folder of its own, never hidden.
+
+
 def save_request_words(state_dir, project_id, name, words) -> str:
     """The owner's ``words`` whole in ``projects/<id>/requests/<name>.md``, for a record or a receipt that keeps only the start of
-    them; the file's path, '' for no words or when it could not be written (logged)."""
+    them; the file's path, '' for no words, or when it could not be written or ``project_id`` or ``name`` is no name of such a
+    file (logged)."""
     cleaned = str(words or "").strip()
     if not cleaned:
+        return ""
+    if not valid_id(project_id) or not isinstance(name, str) or not _WORDS_NAME.fullmatch(name):
+        logger.warning("project full text refused project=%.60r name=%.60r", project_id, name)
         return ""
     target = folder(state_dir) / str(project_id) / "requests" / f"{name}.md"
     try:

@@ -15,6 +15,7 @@ from support.processes import leftover_check
 from support.records import write_job
 from support.state_db import db_home, file_home
 import test_butler_asks
+import test_dispatch_cards
 import test_project_lead
 import test_project_peers
 import test_project_upgrade
@@ -22,7 +23,7 @@ from test_project_lead import CHAT, LEAD, PID
 
 from covey.app.butler import butler_asks, butler_handoff, butler_projects, butler_tools
 from covey.app.project import member_asks, project_lead, project_loop, projects as upgrades
-from covey.core import butler, project_library, projects
+from covey.core import butler, project_library, projects, turn_source
 from covey.core.attachments import ATTACHMENTS_HEADER
 from covey.core.butler_requests import Request
 from covey.core.jobs import find_job_record, upsert_job_record
@@ -67,6 +68,62 @@ class ReceiptTest(test_project_lead.Case):
                 self.assertLessEqual(len(text), project_lead.RECEIPT_CHARS)
                 self.assertEqual(named_file(text).strip(), LONG)
                 self.assertIn("按方案一做", told(self.state, {**record, "goal": "按方案一做"}))
+
+
+    def test_what_is_around_his_words_never_takes_the_receipt_past_its_size(self):
+        topics = "；".join(f"T{number}「迁移账单第 {number} 批」在做" for number in range(1, 80))
+        ends = "；收尾说明在最后"
+        for name, around in (("after", {"after": topics + ends}), ("before", {"before": "开头说明；" + topics}),
+                             ("both", {"before": "开头说明；" + topics, "after": topics + ends})):
+            for words in (LONG, "按方案一做"):
+                with self.subTest(name, words=words[:5]):
+                    text = project_lead.receipt_words(self.state, PID, words, name="around", **around)
+                    self.assertLessEqual(len(text), project_lead.RECEIPT_CHARS)
+                    self.assertEqual(project_lead.clip_receipt(text), text)  # Nothing is left for the inbox to cut unsaid.
+                    self.assertRegex(text, r"…（中间省略 \d+ 字）…")
+                    self.assertIn("开头说明" if "before" in around else "T1「", text)
+                    if "after" in around:
+                        self.assertIn(ends, text)
+                    self.assertIn(words[:60], text)
+                    if words is LONG:
+                        self.assertEqual(named_file(text).strip(), LONG)
+                    else:
+                        self.assertNotIn("原话全文见", text)  # They are all here.
+
+    def test_a_request_file_that_cannot_be_read_is_said_whatever_the_goal_takes(self):
+        gone = "/nonexistent/kickoff.md"
+        many = [f"{number:032x}" for number in range(1, 46)]
+        for number, topic in enumerate(many, 1):
+            self.thread(topic, f"迁移账单第 {number} 批", number)
+        kept = projects.read_record(self.state, PID)
+        record = {**kept, "goal": LONG, "threads": many,
+                  "origin": {"kind": "upgrade", "topic_id": many[0], "request_file": gone, "text": LONG[:900], "topics": many}}
+        for told in (upgrades.Projects.handover, upgrades.Projects.started):
+            with self.subTest(told.__name__):
+                text = told(self.state, record)
+                self.assertLessEqual(len(text), project_lead.RECEIPT_CHARS)
+                self.assertIn(projects.unreadable_full_text_notice(gone), text)
+                self.assertEqual(project_lead.clip_receipt(text), text)
+        text = upgrades.Projects.gathered(self.state, record)
+        self.assertLessEqual(len(text), project_lead.RECEIPT_CHARS)
+        self.assertIn(upgrades.GATHERED_NOTE, text)
+        self.assertEqual(named_file(text).strip(), LONG)
+
+
+class WordsFileTest(unittest.TestCase):
+    """``projects/<id>/requests/``: a file of its own for each, never elsewhere and never hidden."""
+
+    def test_a_name_or_an_id_that_leads_elsewhere_is_refused(self):
+        for mode, make in MODES:
+            state = make(self).state
+            projects.create(state, projects.new_record(chat_id=CHAT, name="迁移账单", goal="对账一致", project_id=PID))
+            before = set(state.rglob("*.md"))
+            for pid, name in ((PID, ""), (PID, "../../escaped"), (PID, "a/b"), (PID, ".."), (PID, ".hidden"), (PID, "x" * 97),
+                              (PID, "said\n"), (PID, None), ("../" + PID, "goal"), ("", "goal"), (None, "goal")):
+                with self.subTest(mode=mode, pid=pid, name=name), self.assertLogs(projects.logger, "WARNING"):
+                    self.assertEqual(projects.save_request_words(state, pid, name, "原话"), "")
+            self.assertEqual(set(state.rglob("*.md")), before)
+            self.assertTrue(projects.save_request_words(state, PID, "said-0a1b", "原话").endswith(f"/{PID}/requests/said-0a1b.md"))
 
 
 class RelayedTest(unittest.TestCase):
@@ -127,6 +184,20 @@ class StatePackTest(test_project_lead.Case):
         self.assertEqual(named_file(lines[0]).strip(), LONG)
         self.assertRegex(lines[-1], r"更早的至少还有 3 条没列出：原文在 .*history\.jsonl")
 
+    def test_a_reader_that_is_not_the_lead_writes_nothing(self):
+        self.owner_turns("短的一句", LONG)
+        record = projects.read_record(self.state, PID)
+        kept = self.state / "topics" / LEAD / "messages" / "om_o2.md"
+
+        def files():
+            return {path: path.stat().st_mtime_ns for path in self.state.rglob("*") if path.is_file() and path.suffix != ".lock"}
+        before = files()
+        pack = project_lead.read_only_pack(self.state, record)
+        self.assertEqual(files(), before)
+        self.assertRegex(pack, r"msg:om_o2 .*…（完整原文见 .*history\.jsonl）")
+        project_lead.owner_word_lines(self.state, record)  # The lead's own turn keeps them; then every reader is told where.
+        self.assertIn(str(kept), project_lead.read_only_pack(self.state, record))
+
     def test_a_small_budget_drops_other_blocks_before_his_words_and_the_mainline(self):
         said = [f"第 {number} 条要求：" + "账单要逐条对，" * 12 + f"第 {number} 条到此为止" for number in range(1, project_lead.OWNER_WORDS_SHOWN + 1)]
         self.owner_turns(*said)
@@ -154,11 +225,20 @@ class AskTest(test_butler_asks.Case):
     def test_an_ask_to_the_lead_keeps_all_he_said_beside_the_receipt(self):
         pid = "b" * 12
         projects.create(self.state, projects.new_record(chat_id=CHAT, name="迁移订单库", goal="迁完", project_id=pid))
-        text = member_asks._build_receipt_text(self.state, pid, "T12", {"ask": "请安排审查", "why": "同专项"}, LONG,
-                                               full_file="", back=False, items=[])
-        self.assertIn("请安排审查", text)
-        self.assertLessEqual(len(text), project_lead.RECEIPT_CHARS)
+        requests = projects.folder(self.state) / pid / "requests"
+
+        def receipt(full_file):
+            text = member_asks._build_receipt_text(self.state, pid, "T12", {"ask": "请安排审查", "why": "同专项"}, LONG,
+                                                   name="member-1", full_file=full_file, back=False, items=[])
+            self.assertIn("请安排审查", text)
+            self.assertLessEqual(len(text), project_lead.RECEIPT_CHARS)
+            return text
+        failed = receipt("")  # The disk refused them a moment ago: said, not tried again.
+        self.assertTrue(failed.endswith(project_lead.WORDS_UNSAVED))
+        self.assertFalse(requests.exists())
+        text = receipt(None)
         self.assertEqual(named_file(text).strip(), LONG)
+        self.assertEqual([path.name for path in requests.iterdir()], ["member-1.md"])
 
 
 class HandOnWordsTest(unittest.TestCase):
@@ -199,6 +279,18 @@ class PeerWordsTest(test_project_peers.PeerCase):
         self.assertNotIn("那一轮的原话", away["prompt_text"])
         self.assertIn("用户不在场", away["prompt_text"])
         self.assertFalse(away["handoff"]["cross_project_ask"]["owner_present"])
+
+    def test_the_first_turn_of_a_project_he_opened_quotes_what_he_opened_it_with(self):
+        upsert_job_record(self.state, "main-job", user_text=LONG, prompt_text=LONG)
+        started = turn_source.stamp(turn_source.WAKE, origin={"message_id": test_dispatch_cards.OWNER})
+        key = self.wake_turn(1, user_text=project_loop.WAKE_TEXT, prompt_text=project_loop.WAKE_TEXT, turn_source=started)
+        with mock.patch.object(butler_asks, "owner_words", side_effect=AssertionError("a wake-up's own text is the Bridge's")):
+            there = find_job_record(self.state, self.peer(key, ask="上限多少", back=True)["data"]["job_key"])["prompt_text"]
+        self.assertIn("那一轮的原话（全文", there)
+        self.assertIn(LAST, there)
+        self.assertNotIn("[Bridge 唤醒]", there)
+        self.assertNotIn(project_loop.WAKE_TEXT.split("\n", 1)[0], there)
+
 
 
 if __name__ == "__main__":

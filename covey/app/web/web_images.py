@@ -37,7 +37,7 @@ from covey.app.turns.turn_images import wanted
 from covey.app.web.web_push_client import SmoothPacer
 from covey.core import shown_images, web_sync
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, attachment_summary,
-                                    listed_attachments, strip_topic_root)
+                                    listed_attachments, strip_topic_root, without_original)
 from covey.core.checkpoint import read_checkpoint
 from covey.core.state import read_object, write_json
 from covey.feishu.message_parts import (is_card_fallback_image_file, is_card_fallback_image_id,
@@ -103,13 +103,14 @@ class BadImage(ValueError):
 def scrub(text) -> str:
     """``text`` without local paths of received files: each "收到的附件" block becomes its "附件：…" line (none when the line before
     already is one, as a display text's is), a "附件下载失败" block the count of what failed, any other path to a received file
-    IMAGE_WORD. The same words give the same line: kept (TEXTS_KEPT)."""
+    IMAGE_WORD; the line that names a merged forward's kept original is left out. The same words give the same line: kept
+    (TEXTS_KEPT)."""
     return _scrubbed(str(text or ""))
 
 
 @functools.lru_cache(maxsize=TEXTS_KEPT)
 def _scrubbed(text: str) -> str:
-    lines = text.split("\n")
+    lines = without_original(text).split("\n")
     out, i = [], 0
     while i < len(lines):
         line = lines[i]

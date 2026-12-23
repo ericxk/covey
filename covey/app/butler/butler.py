@@ -564,7 +564,8 @@ class Butler:
         router saw no live task, the usual path): a turn that is live now came after it, and ``late()``, a track of its
         own, is the answer, except when concurrent bare messages (such as back-to-back voice notes delayed by media
         rate limits) meet a held joinable bare job on slot 0, in which case they merge into it instead of splitting.
-        ``anchor``: where the message stands in Feishu (core/jobs.py ANCHOR_FIELDS), kept on its history line.
+        ``anchor``: where the message stands in Feishu (core/jobs.py ANCHOR_FIELDS), kept on its history line with the words
+        people are shown of it (``content``), as a turn's own line has them.
         All None: as ever."""
         steering = app.steering
         # Serialize back-to-back bare messages (e.g. burst voice notes) through slot-0 creation so two concurrent
@@ -610,9 +611,10 @@ class Butler:
         # once this one has ended. The fate is noted as soon as they went in, before anything else can raise.
         inbound_ledger.note(ctx.state_dir, message, supplement_topic=job.topic_id)
         requeue = {"text": content or prompt, "prompt": prompt, **({"sender_id": sender} if sender else {})}
+        shown = {"display_content": content} if content and content != prompt else {}
         try:
             saved = steering.deliver_steer(ctx, job, prompt, message, asked="" if bare else message_words(prompt),
-                                           requeue=requeue, spoken=spoken, history_extra=anchor)
+                                           requeue=requeue, spoken=spoken, history_extra={**(anchor or {}), **shown})
         except SteerUncertain:
             self.runtime.log(f"main thread supplement uncertain job=#{job.job_id} message={message[-10:]}")
             inbound_ledger.note(ctx.state_dir, message, "supplement", topic_id=job.topic_id, job_id=job.job_id)

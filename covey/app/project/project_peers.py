@@ -117,12 +117,13 @@ def send(env, request, pid, record, *, owner) -> dict:
     to = f"话题 {topic_label(state, member) or member[:8]}" if member else f"专项「{own}」负责人"
     parts = [HEAD.format(name=own, pid=pid) + (BACK_WORDS.format(to=to) if back else HANDOVER_WORDS)
              + ("" if owner else AWAY_WORDS), "对方负责人的说明：\n" + ask]
-    heard = steered
-    if owner and not heard.said:
-        # A wake-up's supplements are not all his (the butler writes into one too), so none is quoted from it unless
-        # ``steered_in`` told it is his: only a turn on his own words is read whole here.
-        if not projects.wake_turn(job):
-            heard = butler_topics.lead_heard(state, request.job_key)
+    heard = Asked()
+    if owner and projects.wake_turn(job):
+        # Its text is the Bridge's and its supplements are not all his (the butler writes into one too): only what woke it,
+        # when that was his (he opened the project, he asked for the lead in a member topic), and what ``steered_in`` told is his.
+        heard = butler_topics.wake_heard(state, request.job_key, steered)
+    elif owner:
+        heard = butler_topics.lead_heard(state, request.job_key)
         words = butler_asks.owner_words(state, topic, said, request.job_key) if said and not heard.said else ""
         heard = Asked(said=((words, 0),)) if words else heard
     if heard.said:

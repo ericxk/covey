@@ -53,6 +53,7 @@ from covey.core.attachments import (
     ATTACHMENTS_HINT,
     FAILED_HEADER,
     attachment_summary,
+    without_original,
 )
 from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS
 from covey.state import client, place, wire
@@ -167,7 +168,7 @@ def _scrub_text(raw: str) -> str:
     """Remove local attachment paths and machine paths while keeping attachment summaries intact."""
     if not raw:
         return ""
-    lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    lines = without_original(raw.replace("\r\n", "\n").replace("\r", "\n")).split("\n")
     out: list[str] = []
     idx = 0
     while idx < len(lines):

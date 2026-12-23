@@ -188,14 +188,18 @@ class PeerSendTest(PeerCase):
         self.assertNotIn("[Bridge 唤醒]", prompt)
         self.assertNotIn("用户不在场", prompt)  # He is there: the other lead is not told he is not.
 
-        self.lead_turn("om_said", user_text="评测要并发跑三组，问问配额")
-        stamped = self.wake_turn(22, turn_source=turn_source.stamp(turn_source.WAKE, origin={"message_id": "om_said"}))
-        with mock.patch.object(butler_asks, "owner_words", return_value="评测要并发跑三组，问问配额") as words:
+        # The project's first turn, which his message opened: that message, not the turn's own lines.
+        upsert_job_record(self.state, "main-job", user_text="评测要并发跑三组，问问配额", prompt_text="评测要并发跑三组，问问配额")
+        stamped = self.wake_turn(22, user_text=project_loop.WAKE_TEXT,
+                                 turn_source=turn_source.stamp(turn_source.WAKE, origin={"message_id": "om_said"}))
+        with mock.patch.object(butler_asks, "owner_words") as words:
             answer = project_peers.send(self.env, Request("w2", "project_peer_send", {"pid": self.pid_b, "ask": "上限再确认",
                                                                                       "back": True}, stamped, 0.0),
                                         self.pid_a, projects.read_record(self.state, self.pid_a), owner=True)
-        self.assertEqual(words.call_args.args[2], "om_said")
-        self.assertIn("评测要并发跑三组", find_job_record(self.state, answer["data"]["job_key"])["prompt_text"])
+        words.assert_not_called()
+        prompt = find_job_record(self.state, answer["data"]["job_key"])["prompt_text"]
+        self.assertIn("> 评测要并发跑三组，问问配额", prompt)
+        self.assertNotIn("[Bridge 唤醒]", prompt)
 
     def test_a_wake_up_the_owner_wrote_into_quotes_what_he_wrote_not_the_butlers_words(self):
         """His message from the web page into a wake-up as it ran is quoted to the other lead (butler_asks steered_in); the
@@ -503,6 +507,21 @@ class HandBackTest(PeerCase):
             "id": f"m{number}", "kind": butler_asks.MEMBER_ASK_KIND, "thread": member, "ask_key": ask_key, "taken_by": key,
             "text": "评测脚本 转来", "at": time.time()})
         return member
+
+    def test_a_wake_up_a_member_topics_ask_began_quotes_what_he_said_there(self):
+        """He wrote into the wake-up too: both reach the other lead, what woke it first."""
+        from covey.core import deliveries
+
+        key = self.wake_turn(41, user_text=project_loop.WAKE_TEXT, sender_id="", owner_present=True)
+        self.member_asked(key)
+        asked = butler_asks.lead_record_path(self.state, "om_m1")
+        write_json(asked, {**read_object(asked), "owner_words": "这个上限要问问算力配额"})  # As member_asks hand_on_lead keeps them.
+        deliveries.save_delivery(deliveries.delivery_path(self.state, self.lead_a, "web-more"), {
+            "status": "read", "text": "并发按三组算", "topic_id": self.lead_a, "chat_id": CHAT, "job_key": key, "mid": "web-more",
+            "saved_at": time.time(), "requeue": {"text": "并发按三组算", "sender_id": self.app.runtime.owner_open_id}})
+        prompt = find_job_record(self.state, self.peer(key, ask="上限多少", back=True)["data"]["job_key"])["prompt_text"]
+        self.assertRegex(prompt, r"(?s)> 这个上限要问问算力配额.*> 并发按三组算")
+        self.assertNotIn("[Bridge 唤醒]", prompt)
 
     def continuation(self, member):
         """The 协作 continuation queued in ``member``: its job."""

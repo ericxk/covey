@@ -10,6 +10,7 @@ from typing import Any
 from covey.cards.elements import CARD_NODES, card, element_count, json_size, md
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, alongside_line, banded, labelled, role_of, speaker_row, split_ask
 from covey.core import card_limits, rich_md, turn_words
+from covey.core.attachments import without_original
 from covey.core.by_line import SENDER_HEAD
 from covey.core.text import compact_card_tokens, local_links, redact, unlinked_file_names
 
@@ -205,14 +206,14 @@ def question_preview(value: Any, *, max_lines: int, max_chars: int) -> str:
 
 def question_display_text(row: dict[str, Any]) -> str:
     if "display_content" in row:
-        return str(row["display_content"])
+        return without_original(row["display_content"])
     text = str(row.get("content") or "")
     # Older history rows predate the separate display field. Match the exact
     # generated header and recorded parent ID; leave model history untouched.
     parent_id = str(row.get("parent_id") or "")
     if parent_id:
         text = text.split(f"\n\n回复上下文：\n- parent_id: `{parent_id}`", 1)[0]
-    return text
+    return without_original(text)
 
 
 def recent_user_questions(rows: list[dict[str, Any]], current_text: str, limit: int = 3) -> list[str]:

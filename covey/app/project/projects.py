@@ -644,29 +644,29 @@ class Projects:
         from covey.core.attachments import attachments_from_dicts
 
         origin = record.get("origin") or {}
-        text = origin.get("text") or record.get("goal") or record.get("name")
+        words = next((text for text in (origin.get("text"), record.get("goal"), record.get("name")) if text), "")
+        after = ""
         attachments = attachments_from_dicts(origin.get("attachments"))
         if attachments:
-            text += f"\n用户随附附件：{summary(attachments)}（本机路径列在唤醒消息下方）"
+            after += f"\n用户随附附件：{summary(attachments)}（本机路径列在唤醒消息下方）"
         threads = record.get("threads") or ()
         joined = [topic_line(state, topic) for topic in origin.get("topics") or () if topic in threads]
         missed = [f"{item.get('ref')}（{item.get('why')}）" for item in origin.get("refused") or ()]
         missed += [f"{topic_label(state, topic) or topic[:6]}（已经在别的专项里）" for topic in origin.get("topics") or ()
                    if topic not in threads]
         if joined:
-            text += "\n已挂进这个专项的话题（用户要收进来的，你接手跟进）：" + "；".join(joined)
+            after += "\n已挂进这个专项的话题（用户要收进来的，你接手跟进）：" + "；".join(joined)
             kept = kept_autonomy(state, [topic for topic in origin.get("topics") or () if topic in threads])
             if kept:
-                text += f"\n{kept}"
+                after += f"\n{kept}"
         if missed:
-            text += "\n用户要收、但没挂上的：" + "；".join(missed)
+            after += "\n用户要收、但没挂上的：" + "；".join(missed)
         req_file = str(origin["request_file"] or "") if "request_file" in origin else ""
-        if req_file:
-            if projects.read_full_text_file(req_file) is None:
-                text += "\n" + projects.unreadable_full_text_notice(req_file)
-            else:
-                text += f"（原话全文见 {req_file}）"
-        return text
+        lost = bool(req_file) and projects.read_full_text_file(req_file) is None
+        if lost:
+            after += "\n" + projects.unreadable_full_text_notice(req_file)
+        return project_lead.receipt_words(state, record["id"], words, after=after, name="start",
+                                          path="" if lost else req_file or None)
 
     @staticmethod
     def gathered(state, record) -> str:
@@ -731,9 +731,9 @@ class Projects:
             parts.append("现在：" + cut(" ".join(part for part in (str(job.get("status") or ""), str(job.get("status_message") or "")) if part), 120))
         req_file = str(origin["request_file"] or "") if "request_file" in origin else ""
         lost = bool(req_file) and projects.read_full_text_file(req_file) is None
-        text = project_lead.receipt_words(state, record["id"], goal, before=head + ("；用户要的：" if goal.strip() else ""),
-                                          after="；".join(parts), name="goal", path="" if lost else req_file)
-        return text + ("\n" + projects.unreadable_full_text_notice(req_file) if lost else "")
+        return project_lead.receipt_words(state, record["id"], goal, before=head + ("；用户要的：" if goal.strip() else ""),
+                                          after="；".join(parts) + ("\n" + projects.unreadable_full_text_notice(req_file) if lost else ""),
+                                          name="goal", path=None if lost else req_file or None)
 
     # Direct ----------------------------------------------------------------------------------------------------------
 

@@ -888,10 +888,8 @@ def _lead_heard(state_dir, job_key, seen: set[str]) -> butler_handoff.Asked:
                         extra = Asked(said=tuple((part.words, part.at) for part in fresh_parts),
                                       full=tuple(part.full for part in fresh_parts))
                         steered = _merge_asked(steered, _spoken(extra))
-        started = next((w for _, rec in wake_hops if (w := start_words(state_dir, rec)).said), Asked())
-        member_words, _, _ = _member_ask_payload(state_dir, key)
-        return _merge_asked(member_words, started, steered)  # A wake-up nobody spoke in quotes nobody: not his last words of
-        # another day, which this hand-on may have nothing to do with.
+        return _merge_asked(_woken_by(state_dir, key, wake_hops), steered)  # A wake-up nobody spoke in quotes nobody: not his
+        # last words of another day, which this hand-on may have nothing to do with.
     if turn_source.level(record) != turn_source.LEVEL_OWNER:
         return Asked()
     if len(chain) == 1 or first.startswith(turn_source.DIRECT) or first.startswith("talk-"):
@@ -913,7 +911,26 @@ def lead_heard(state_dir, job_key) -> butler_handoff.Asked:
     kickoff wake-ups and mid-wake-up supplements; a wake-up he said nothing in has none. Each message is quoted without the Bridge's
     lines written for the lead alone (core/lead_only.py: an approval to pass, a checklist ref to write after an answer),
     whichever earlier turn it was read from; a message left with nothing is left out."""
-    heard = _lead_heard(state_dir, str(job_key or ""), set())
+    return _without_lead_lines(_lead_heard(state_dir, str(job_key or ""), set()))
+
+
+def wake_heard(state_dir, job_key, steered) -> butler_handoff.Asked:
+    """What the owner said in the lead's wake-up ``job_key`` he is in, as ``lead_heard`` has it, when the caller has told which of
+    the words written into it are his (``steered``: app/butler/butler_asks.py steered_in): those that woke it, then those.
+    Asked() when there are none: the wake-up's own text is the Bridge's, never read here as his."""
+    key = str(job_key or "")
+    return _without_lead_lines(_merge_asked(_woken_by(state_dir, key, _retry_chain(state_dir, key)), steered))
+
+
+def _woken_by(state_dir, job_key, hops) -> butler_handoff.Asked:
+    """The owner's words a lead's wake-up ``job_key`` (``hops``: it and the turns it retries) was started with: those a member
+    topic handed the lead (``_member_ask_payload``) and those that opened or upgraded the project (``start_words``)."""
+    started = next((words for _, record in hops if (words := start_words(state_dir, record)).said), butler_handoff.Asked())
+    return _merge_asked(_member_ask_payload(state_dir, job_key)[0], started)
+
+
+def _without_lead_lines(heard) -> butler_handoff.Asked:
+    """``heard`` without the Bridge's lines written for the lead alone (``lead_heard``)."""
     full = heard.full if len(heard.full) == len(heard.said) else tuple(words for words, _ in heard.said)
     said, kept = [], []
     for (words, at), whole in zip(heard.said, full):

@@ -27,17 +27,22 @@ _SAFE_MESSAGE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 FULL_TEXT_DIR = "messages"
 
 
+def full_text_file(history_path: Path, key: str, full_text: str) -> Path:
+    """Where ``save_full_text`` keeps the full text of the message ``key``, there or not."""
+    raw_key = str(key or "").strip()
+    if raw_key and _SAFE_MESSAGE_ID.fullmatch(raw_key) and raw_key not in (".", ".."):
+        stem = raw_key
+    else:
+        stem = "msg-" + hashlib.sha256((raw_key or str(full_text or "").strip()).encode("utf-8")).hexdigest()[:16]
+    return Path(history_path).parent / FULL_TEXT_DIR / f"{stem}.md"
+
+
 def save_full_text(history_path: Path, key: str, full_text: str) -> str:
     """Persist lossless full text beside ``history_path`` under ``messages/<key>.md``; '' on empty text or write error."""
     cleaned = str(full_text or "").strip()
     if not cleaned:
         return ""
-    raw_key = str(key or "").strip()
-    if raw_key and _SAFE_MESSAGE_ID.fullmatch(raw_key) and raw_key not in (".", ".."):
-        stem = raw_key
-    else:
-        stem = "msg-" + hashlib.sha256((raw_key or cleaned).encode("utf-8")).hexdigest()[:16]
-    target = Path(history_path).parent / FULL_TEXT_DIR / f"{stem}.md"
+    target = full_text_file(history_path, key, cleaned)
     try:
         if not target.exists():
             write_private_text(target, cleaned + "\n")

@@ -48,7 +48,7 @@ _log = logging.getLogger(__name__)
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER,
                                     MEDIA_DIR, ListedAttachment, attachment_block, attachment_summary,
                                     dedup_attachments, listed_attachments, message_words, received_dir,
-                                    redact_inline_attachments)
+                                    redact_inline_attachments, without_original)
 from covey.core.deliveries import CLOCK_SLACK, read_delivery, unread, written_since
 from covey.core.jobs import find_job_record
 from covey.core import extensions
@@ -705,7 +705,7 @@ def _extract_quoted(texts) -> dict | None:
                 continue
             if in_body:
                 body_lines.append(line)
-        body = cut(redact_inline_attachments("\n".join(body_lines)).strip(), 500)
+        body = cut(redact_inline_attachments(without_original("\n".join(body_lines))).strip(), 500)
         if parent_id or body:
             return {**({"message_id": parent_id} if parent_id else {}), **({"text": body} if body else {})}
     return None
@@ -733,7 +733,7 @@ def _extract_forwarded(texts, owner: Asked | None = None, fallback_mid: str = ""
             preview_lines.append(stripped)
             if len(preview_lines) >= 2:
                 break
-        summary_text = cut(redact_inline_attachments("\n".join(preview_lines)).strip(), 300)
+        summary_text = cut(redact_inline_attachments(without_original("\n".join(preview_lines))).strip(), 300)
         raw_mid = ""
         if "回复上下文：" in "\n".join(lines[:lead_idx]):
             for prev in reversed(lines[:lead_idx]):
@@ -820,8 +820,8 @@ def build_handoff(
     """
     info = meta if isinstance(meta, dict) else {}
     raw_origin = str(origin_text or (owner.words if owner is not None else "") or "")
-    clean_origin = redact_inline_attachments(raw_origin).strip()
-    clean_task = redact_inline_attachments(str(task_text or "")).strip()
+    clean_origin = redact_inline_attachments(without_original(raw_origin)).strip()
+    clean_task = redact_inline_attachments(without_original(task_text)).strip()
     raw_source = str(info.get("source_message_id") or "")
     if not raw_source and owner is not None:
         raw_source = str(owner.message_id or "")
