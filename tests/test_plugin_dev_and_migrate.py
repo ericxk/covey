@@ -494,6 +494,124 @@ class PluginDevWorkflowTests(unittest.TestCase):
         self.assertIn("pre_init_guard", failed)
         self.assertIn("channel_send_tristate", failed)
 
+    def test_v10_conformance_probes_quota_gateway_and_settings_even_with_resident_runtime(self) -> None:
+        # Hybrid plugin with a resident subprocess runtime AND settings_check.command + model_gateways[].adapter + quota_source.
+        pdir = Path(plugin_dev.scaffold_plugin("hybrid-gw", template="connector", target_parent=self.root)["path"])
+        mf_path = pdir / "covey-plugin.json"
+        mf = json.loads(mf_path.read_text(encoding="utf-8"))
+        mf["permissions"]["network_hosts"] = ["api.example.invalid"]
+        mf["settings_check"] = {
+            "enabled": True,
+            "timeout_seconds": 5,
+            "command": "src/check_cmd.py",
+            "args": ["--json"],
+        }
+        mf["contributes"]["model_gateways"] = [
+            {
+                "id": "hybrid-gw",
+                "mode": "gateway",
+                "display": "Hybrid GW",
+                "prefix": "hybrid-gw/",
+                "base_url": "https://api.example.invalid/v1",
+                "harnesses": ["claude"],
+                "protocols": ["anthropic-messages"],
+                "adapter": {
+                    "command": "src/adapter.py",
+                    "args": [],
+                    "supports": ["resolve", "ensure_ready", "discover_models"],
+                    "ready_files": [],
+                    "timeout_seconds": 5,
+                },
+            }
+        ]
+        mf["contributes"]["quota_source"] = {
+            "id": "hybrid-gw",
+            "title": "Hybrid Quota",
+            "command": "src/quota.py",
+            "args": ["--json"],
+            "interval": 300,
+            "timeout": 5,
+            "pooled": False,
+        }
+        mf_path.write_text(json.dumps(mf, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # 1) No-credential sandbox: exit 3 (EXIT_AUTH) for settings_check/adapter and absent for quota_source all pass.
+        (pdir / "src" / "check_cmd.py").write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+        (pdir / "src" / "adapter.py").write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+        (pdir / "src" / "quota.py").write_text(
+            "import json\nprint(json.dumps({'status': 'absent'}))\n",
+            encoding="utf-8",
+        )
+        res_absent = plugin_dev.run_conformance_checks(pdir, timeout=5.0)
+        self.assertTrue(res_absent["ok"], res_absent["message"])
+        names = {c["name"] for c in res_absent["checks"]}
+        for expected in (
+            "initialize",
+            "settings_check_command",
+            "gateway_hybrid-gw_resolve",
+            "gateway_hybrid-gw_ensure_ready",
+            "gateway_hybrid-gw_discover",
+            "quota_source_probe",
+        ):
+            self.assertIn(expected, names, res_absent["message"])
+
+        # 2) Valid non-absent quota payload with kind="other" (monthly cycle / add-on pack) passes parse_plugin_payload.
+        (pdir / "src" / "quota.py").write_text(
+            "import json\n"
+            "print(json.dumps({\n"
+            "    'status': 'ok',\n"
+            "    'pooled': False,\n"
+            "    'pools': [\n"
+            "        {'id': 'cycle', 'alias': '月度套餐', 'windows': [{'kind': 'other', 'label': '月度周期', 'remaining_pct': 72}]},\n"
+            "    ],\n"
+            "}))\n",
+            encoding="utf-8",
+        )
+        res_valid = plugin_dev.run_conformance_checks(pdir, timeout=5.0)
+        self.assertTrue(res_valid["ok"], res_valid["message"])
+        q_check = next(c for c in res_valid["checks"] if c["name"] == "quota_source_probe")
+        self.assertIn("1 个可渲染窗口", q_check["detail"])
+
+        # 3) Exit code 3 from quota_source is also accepted as unauthenticated sandbox behavior.
+        (pdir / "src" / "quota.py").write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+        res_exit3 = plugin_dev.run_conformance_checks(pdir, timeout=5.0)
+        self.assertTrue(res_exit3["ok"], res_exit3["message"])
+
+        # 4) Invalid quota outputs are rejected: misspelled kind, missing kind, empty windows, empty pools, status=error.
+        bad_payloads = [
+            (
+                {"status": "ok", "pools": [{"id": "p1", "windows": [{"kind": "monthly", "remaining_pct": 50}]}]},
+                "不认识 'monthly'",
+            ),
+            (
+                {"status": "ok", "pools": [{"id": "p1", "windows": [{"remaining_pct": 50}]}]},
+                "kind 缺了",
+            ),
+            (
+                {"status": "ok", "pools": [{"id": "p1", "windows": []}]},
+                "缺少可渲染窗口",
+            ),
+            (
+                {"status": "ok", "pools": []},
+                "缺少账号或额度池",
+            ),
+            (
+                {"status": "error", "error": "缺少令牌"},
+                "返回错误状态",
+            ),
+        ]
+        for payload, needle in bad_payloads:
+            with self.subTest(needle=needle):
+                (pdir / "src" / "quota.py").write_text(
+                    f"import json\nprint(json.dumps({payload!r}))\n",
+                    encoding="utf-8",
+                )
+                res_bad = plugin_dev.run_conformance_checks(pdir, timeout=5.0)
+                self.assertFalse(res_bad["ok"], f"expected failure for {payload!r}")
+                q_bad = next(c for c in res_bad["checks"] if c["name"] == "quota_source_probe")
+                self.assertFalse(q_bad["ok"])
+                self.assertIn(needle, q_bad["detail"])
+
     def test_run_plugin_tests_fails_cleanly_when_missing_or_failing(self) -> None:
         created = plugin_dev.scaffold_plugin("demo-missing-tests", template="tool", target_parent=self.root)
         pdir = Path(created["path"])

@@ -245,8 +245,8 @@ class MultiSubpoolAndFailoverDecisionTests(unittest.TestCase):
         now = 1_795_600_000.0
         # Real parse_plugin_payload multi-pool snapshot stores subpools on top-level `pools`.
         plugin_snap = quota.parse_plugin_payload({"pools": [
-            {"id": "opus", "label": "opus", "windows": [{"used": 1.0, "resets_at": now + 3600}]},
-            {"id": "sonnet", "label": "sonnet", "windows": [{"used": 0.1}]},
+            {"id": "opus", "label": "opus", "windows": [{"kind": "5h", "used": 1.0, "resets_at": now + 3600}]},
+            {"id": "sonnet", "label": "sonnet", "windows": [{"kind": "5h", "used": 0.1}]},
         ]}, now=now)
         sub_opus = core_failover.subpool_health(plugin_snap, "claude-opus-4-6", now)
         self.assertIsNotNone(sub_opus)

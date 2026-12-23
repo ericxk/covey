@@ -103,22 +103,23 @@ export function cellToneOf(c: Cell): GaugeTone {
   return 'ok';
 }
 
-const STANDARD_WINDOW_LABELS = new Set<string>(['', '5 小时', '5h', '周', '7d', '7 天', '日', '今日', '日剩余']);
+const STANDARD_WINDOW_LABELS = new Set<string>(['', '5 小时', '5h', '周', '7d', '7 天', '日', '今日', '日剩余', '剩余', 'other']);
 
-/** 从窗口 label 提取适合底行直出的金额/用量短签（兼容预算插件的“已用¥2058”等） */
+/** 从窗口 label 提取适合底行直出的周期/金额/用量短签（兼容周期窗口的“月度”“加量包”与预算插件的“已用¥2058”等） */
 function windowDetailOf(w: QuotaWindow | null, kind: QuotaCol): string {
   const raw: string = (w?.label ?? '').trim();
   if (!raw || STANDARD_WINDOW_LABELS.has(raw)) return '';
-  if (kind === 'day' || /已用|¥|\$|\/|token/iu.test(raw)) return raw;
+  if (kind === 'day' || kind === 'other' || /已用|¥|\$|\/|token/iu.test(raw)) return raw;
   return '';
 }
 
-/** 表里的列：一种窗口一列（数据约定 v42 的 kind；other 不画） */
-export type QuotaCol = '5h' | '7d' | 'day';
-const COLS: readonly QuotaCol[] = ['5h', '7d', 'day'];
-const KIND_WORDS: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '周', day: '日' };
+/** 表里的列：一种窗口一列（数据约定 v42 的 kind，与 Python covey/core/quota.py WINDOW_KINDS 对拍） */
+export const QUOTA_WINDOW_COLS = ['5h', '7d', 'day', 'other'] as const;
+export type QuotaCol = (typeof QUOTA_WINDOW_COLS)[number];
+const COLS: readonly QuotaCol[] = QUOTA_WINDOW_COLS;
+const KIND_WORDS: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '周', day: '日', other: '周期' };
 /** 表头：一列一种窗口 */
-export const COL_HEAD: Record<QuotaCol, string> = { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余' };
+export const COL_HEAD: Record<QuotaCol, string> = { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余', other: '剩余' };
 const isCol = (kind: string): kind is QuotaCol => (COLS as readonly string[]).includes(kind);
 const pctOf = (left: number): number => Math.round(left * 100);
 
@@ -144,11 +145,22 @@ const poolCols = (pool: QuotaPool): QuotaCol[] => COLS.filter((k: QuotaCol) => p
  * compat(v62 之前的 Covey 不推 rotates)：没有这个键时按 kind 为 agy 认；retire when 在用的 Covey 都报到 ≥ v62（版本握手），再预告一个版本后删 */
 export const rotatesOf = (source: QuotaSource): boolean => source.rotates ?? source.kind === 'agy';
 
-/** 一个来源画哪几列：它的号有哪几种窗口。Harness 的账号池、网关和一个窗口都没有的来源照旧是 5 小时、周 */
+/** 一个来源画哪几列：它的号有哪几种窗口。Harness 的账号池、网关、已有 5h/7d 或无窗口来源照旧是 5 小时、周；仅有 other 时单列 */
 export function colsOf(source: QuotaSource): QuotaCol[] {
   const has: QuotaCol[] = COLS.filter((k: QuotaCol) => source.accounts.some((a: QuotaAccount) => a.pools.some((p: QuotaPool) => p.windows.some((w: QuotaWindow) => w.kind === k))));
   if (rotatesOf(source) || source.kind === 'gateway' || !has.length || has.includes('5h') || has.includes('7d')) return ['5h', '7d'];
   return has;
+}
+
+/** 单行/单池实际要画的列：各管各的（pooled: false）若混有 day 和 other，每行只画自己有的那几列，不画多余空横杠 */
+export function poolDisplayCols(source: QuotaSource, pool: QuotaPool, sourceCols: readonly QuotaCol[]): QuotaCol[] {
+  if (source.pooled !== false || rotatesOf(source) || sourceCols.length <= 1 || sourceCols.includes('5h') || sourceCols.includes('7d')) {
+    return [...sourceCols];
+  }
+  const mine: QuotaCol[] = sourceCols.filter((k: QuotaCol) => pool.windows.some((w: QuotaWindow) => w.kind === k));
+  if (mine.length) return mine;
+  const out: QuotaCol | null = outKind(pool);
+  return out && sourceCols.includes(out) ? [out] : [sourceCols[0]];
 }
 
 /** 一张表：几列、哪几个来源 */
@@ -157,7 +169,7 @@ export interface QuotaTable {
   sources: QuotaSource[];
 }
 
-/** 来源分到几张表：列一样的放一张，先 5 小时和周那张（原来的表），再只有日窗口的那张；空的表不画 */
+/** 来源分到几张表：列一样的放一张，先 5 小时和周那张（原来的表），再日窗口、周期窗口；空的表不画 */
 export function tablesOf(sources: readonly QuotaSource[]): QuotaTable[] {
   const tables: QuotaTable[] = [];
   for (const s of sources) {
@@ -166,7 +178,7 @@ export function tablesOf(sources: readonly QuotaSource[]): QuotaTable[] {
     if (same) same.sources.push(s);
     else tables.push({ cols, sources: [s] });
   }
-  const order = (t: QuotaTable): number => (t.cols.includes('5h') ? 0 : 1);
+  const order = (t: QuotaTable): number => (t.cols.includes('5h') ? 0 : t.cols.includes('day') ? 1 : 2);
   return tables.sort((a: QuotaTable, b: QuotaTable) => order(a) - order(b));
 }
 
@@ -190,7 +202,8 @@ export function offWords(a: QuotaAccount, pool: QuotaPool | undefined): string {
   if (state === 'spent') {
     const k: QuotaCol | null = pool ? outKind(pool) : null;
     const spentRead: boolean = !!pool && pool.windows.some((w: QuotaWindow) => w.kind === k && w.left !== null && w.left <= SPENT);
-    return `${spentRead && k ? (k === 'day' ? '今日额度' : KIND_WORDS[k]) : '额度'}用完${when}`;
+    const word: string = spentRead && k ? (k === 'day' ? '今日额度' : k === 'other' ? '周期额度' : KIND_WORDS[k]) : '额度';
+    return `${word}用完${when}`;
   }
   if (state === 'cooling') return `冷却中${when}`;
   if (state === 'paused') return '已暂停';
@@ -227,7 +240,7 @@ function poolOtherSpentWords(pool: QuotaPool, kind: QuotaCol, now: number, check
     const oChecked: number = ow.checked_at ?? checkedFallback;
     if (ow.resets_at && ow.resets_at <= now && oChecked < ow.resets_at) continue;
     const when: string = ow.resets_at ? `，${whenWords(ow.resets_at)} 恢复` : '';
-    return `${k === 'day' ? '今日额度' : KIND_WORDS[k]}用完${when}`;
+    return `${k === 'day' ? '今日额度' : k === 'other' ? '周期额度' : KIND_WORDS[k]}用完${when}`;
   }
   return '';
 }
@@ -1144,14 +1157,20 @@ export function parseAccountDisplay(alias: string): AccountDisplayName {
   return { name: raw, money: '', isMoney: false };
 }
 
-/** 单窗口、恰好 2 项均含金额预算且无整行异常的独立来源（如个人/团队双预算池）：桌面双列同栅格并排 */
+/** 单窗口、恰好 2 项均含金额预算且无整行异常的独立来源（如个人/团队双预算池，支持 day/other）：桌面双列同栅格并排 */
 export function isBudgetPairSource(source: QuotaSource, cols: readonly QuotaCol[]): boolean {
   return (
     source.pooled === false
     && !rotatesOf(source)
-    && cols.length === 1
+    && !cols.includes('5h')
+    && !cols.includes('7d')
     && source.accounts.length === 2
-    && source.accounts.every((a: QuotaAccount) => !rowNote(a) && a.pools.length <= 1 && parseAccountDisplay(a.name).isMoney)
+    && source.accounts.every((a: QuotaAccount) =>
+      !rowNote(a)
+      && a.pools.length <= 1
+      && parseAccountDisplay(a.name).isMoney
+      && (!a.pools[0] || poolDisplayCols(source, a.pools[0], cols).length === 1),
+    )
   );
 }
 
@@ -1207,7 +1226,7 @@ export function partitionFlatAccounts(
         allFullHealthy = false;
         break;
       }
-      for (const k of cols) {
+      for (const k of poolDisplayCols(source, p, cols)) {
         const c: Cell = cellOf(source, p, k, now, a);
         if (c.kind === 'none') continue;
         if (c.kind === 'bar' && (c.pct ?? 0) >= 100 && !c.off && !c.stale) {
@@ -1252,7 +1271,7 @@ export function sourceHealthOf(source: QuotaSource, cols: readonly QuotaCol[], n
     if (a.state === 'cooling') hasCool = true;
     for (const p of a.pools) {
       if (p.state === 'cooling') hasCool = true;
-      for (const k of cols) {
+      for (const k of poolDisplayCols(source, p, cols)) {
         const c: Cell = cellOf(source, p, k, now, a);
         if (c.kind === 'out') {
           if (c.cool) hasCool = true;

@@ -248,10 +248,12 @@ def parse(data) -> dict:
 def _plugin_window(row, where) -> tuple[dict, dict, bool]:
     if not isinstance(row, dict):
         raise ValueError(f"{where} 要是对象")
-    raw_kind = row.get("kind", "other")
-    if not isinstance(raw_kind, str):
-        raise ValueError(f"{where}.kind 要是字符串")
-    kind = raw_kind if raw_kind in WINDOW_KINDS else "other"
+    raw_kind = row.get("kind")
+    if not isinstance(raw_kind, str) or not raw_kind:
+        raise ValueError(f"{where}.kind 缺了（要是 {'、'.join(WINDOW_KINDS)} 之一）")
+    if raw_kind not in WINDOW_KINDS:
+        raise ValueError(f"{where}.kind 不认识 {raw_kind!r}（要是 {'、'.join(WINDOW_KINDS)} 之一）")
+    kind = raw_kind
 
     used = None
     if "used" in row:
@@ -382,6 +384,17 @@ def parse_plugin_payload(data, default_title="", default_pooled=True, now=None) 
         return {"status": "error", "error": reason, "warning": warning}
 
     if data.get("schema") == SCHEMA and isinstance(data.get("accounts"), list):
+        for a_idx, acc in enumerate(data["accounts"]):
+            if isinstance(acc, dict) and isinstance(acc.get("windows"), list):
+                for w_idx, w_row in enumerate(acc["windows"]):
+                    if isinstance(w_row, dict):
+                        raw_kind = w_row.get("kind")
+                        if not isinstance(raw_kind, str) or not raw_kind:
+                            raise ValueError(f"accounts[{a_idx}].windows[{w_idx}].kind 缺了（要是 {'、'.join(WINDOW_KINDS)} 之一）")
+                        if raw_kind not in WINDOW_KINDS:
+                            raise ValueError(
+                                f"accounts[{a_idx}].windows[{w_idx}].kind 不认识 {raw_kind!r}（要是 {'、'.join(WINDOW_KINDS)} 之一）"
+                            )
         snapshot = parse(data)
         snapshot["status"] = raw_status
         if warning:

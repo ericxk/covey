@@ -79,7 +79,7 @@ python3 -B bin/covey_plugins.py validate plugins/my-plugin
 # 3. 跑插件自带隔离单测（python -B -I 环境，屏蔽宿主 PYTHONPATH 与 COVEY_*）
 python3 -B bin/covey_plugins.py test plugins/my-plugin
 
-# 4. 跑 V10 黑盒协议一致性校验（握手、错误码、三态回执、并发 ping、5 秒内退出）
+# 4. 跑 V10 黑盒协议一致性校验（常驻进程握手/错码/回执/并发 ping/退出，以及声明的短命令、网关适配器与额度快照探活）
 python3 -B bin/covey_plugins.py test plugins/my-plugin --conformance
 
 # 5. 安装到本机数据根试跑（先验证，不修改源码仓；可加 --dry-run 仅预览）

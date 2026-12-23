@@ -45,7 +45,7 @@ python3 -B bin/covey_plugins.py new acme-gateway --template model-gateway --name
 需要把网关或套餐剩余额度展示在网页「账号与额度」页时，在同一插件里叠加 `contributes.quota_source`（如 `src/quota.py`）：
 
 1. **未配置时返回 `absent`**：尚未填写密钥、或上游暂不支持额度接口（如首次遇到 404）时，输出 `{"status": "absent"}` 并退出码 0。宿主会把该来源按 6 小时静默退避，不在额度页画空白行；用户一旦保存新配置或新密钥，宿主会立刻唤醒重新探测。
-2. **正常快照格式**：返回 `schema: 1` 对象（`{"schema": 1, "status": "ok", "pools": [...]}`），每个窗口给出 `kind` 和 `used`（0 到 1 的小数；读不到写 `null`，不要填 `0` 冒充满额）或 `remaining_pct`（0 到 100）。
+2. **正常快照格式**：返回 `schema: 1` 对象（`{"schema": 1, "status": "ok", "pools": [...]}`），每个窗口必须显式给出已登记的 `kind`（`5h`、`7d`、`day` 或 `other`，其中订阅周期、月度、加量包填 `other` 并配 `label`，不能缺省或自造拼写）和 `used`（0 到 1 的小数；读不到写 `null`，不要填 `0` 冒充满额）或 `remaining_pct`（0 到 100）。
 3. **异常诚实上报**：网络超时或鉴权失效时返回 `{"status": "error", "error": "简短中文原因"}`（或非零退出码），不要在退出码 0 时伪造空数据。
 4. **关联 Claude 额度池**：若该来源对应 Claude 账号池，声明 `claude_pool: true`，对话触发限额提醒与恢复提示会自动关联该额度快照。
 5. **HTTP 客户端安全底线**：请求上游额度接口时默认不跟随 HTTP 3xx 自动重定向（防止密钥头随 302 跳转泄露），并严格限制读取响应体大小与超时时间。
@@ -54,7 +54,7 @@ python3 -B bin/covey_plugins.py new acme-gateway --template model-gateway --name
 
 开发完模型网关插件后，按下面 4 项逐一确认：
 
-1. **隔离自检全绿**：执行 `validate`、`test` 与 `test --conformance`，确认 `src/adapter.py` 与 `src/quota.py` 在 `python -B -I` 下全部子命令（含 `absent` 分支）通过且不泄密。
+1. **隔离自检全绿**：执行 `validate`、`test` 与 `test --conformance`，确认 `src/adapter.py`、`src/quota.py` 与 `settings_check.command`（即使插件同时带常驻 `runtime` 也会一并探活）在 `python -B -I` 下全部子命令通过：无凭据时返回 `{"status": "absent"}` 或退出码 `3`，非 `absent` 额度输出能通过 `quota.parse_plugin_payload` 结构与可渲染窗口校验且不泄密。
 2. **停用防穿透**：停用插件后，尝试使用带该网关 `prefix` 的模型发起任务，确认核心直接拦截并给出清晰提示，绝不把带前缀的模型名透传给官方默认账号。
 3. **热启用无需重启**：重新启用或修改插件配置后，确认模型目录与额度面板在下一次查询自动刷新，无需重启主服务。
 4. **权限与隐私没有告警**：确认 `permissions.network_hosts` 仅列真实需要的上游域名，源码和测试里只出现 `api.example.invalid` 等占位地址。

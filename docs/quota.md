@@ -50,7 +50,7 @@
 | `accounts[].topics` | 否 | 这个号在该组当前的活跃话题数（非负整数；仅统计未退役且运行/排队/等待、有活跃回看或长命令，或近 3 天有对话的话题） |
 | `accounts[].expires_at` | 否 | 订阅或一次性号的到期时刻 |
 | `accounts[].login` | 否 | 这个号登录用的邮箱（agy 从自己的 `cli.log` 读，页面上整个写出来）。像邮箱、80 字以内才留，其余丢掉；**这是唯一不脱敏的文字**，别的来源别往里写不该给用户看的东西 |
-| `accounts[].windows[].kind` | 是 | `5h`、`7d`、`day`、`other`：页面一种一列（`other` 不画），也用来排序；别的写法当 `other` |
+| `accounts[].windows[].kind` | 是 | `5h`、`7d`、`day`、`other`（周期、月度、加量包等）：已有 `5h`/`7d` 的来源仍按两列画，仅有 `day` 或 `other` 时单列展示；`quota.parse` 兼容旧快照把未识别值折成 `other`，插件探针 `parse_plugin_payload` 拒绝缺省或未登记的 `kind` |
 | `accounts[].windows[].label` | 否 | 显示名，最长 12 字，如“Fable 周” |
 | `accounts[].windows[].used` | 是 | 已用比例 0 到 1；**读不到写 null，不要写 0** |
 | `accounts[].windows[].resets_at` | 否 | 这个窗口几点重置，epoch 秒；不知道就不写 |

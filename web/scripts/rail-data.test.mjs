@@ -134,19 +134,26 @@ test('用量一行：近 7 天合计、今天、每天相对高度；没数据�
   assert.equal(usageLine(null), null);
 });
 
-test('额度：只有日额度的号也有读数，偏紧或用完标红；同时有周/5h 窗口时不混入日窗口', () => {
+test('额度：只有日或周期（other）额度的号也有读数，偏紧或用完标红；同时有高优先窗口时不混入后续窗口', () => {
   const day = (left) => ({ kind: 'day', label: '日', left, resets_at: NOW + 3600, checked_at: NOW - 60 });
+  const other = (left) => ({ kind: 'other', label: '月度', left, resets_at: NOW + 86400 * 10, checked_at: NOW - 60 });
   const rows = quotaRows(src([
     acc('日号', [pool([day(1.0)])]),
     acc('日号中', [pool([day(0.42)])]),
     acc('日号紧', [pool([day(0.05)])]),
-    acc('周号', [pool([win('7d', 0.7), day(0.01)])]),
-    acc('五小时号', [pool([win('5h', 0.55), day(0.01)])]),
+    acc('周期号', [pool([other(0.64)])]),
+    acc('周期号紧', [pool([other(0.08)])]),
+    acc('日优先于周期', [pool([day(0.75), other(0.01)])]),
+    acc('周号', [pool([win('7d', 0.7), day(0.01), other(0.01)])]),
+    acc('五小时号', [pool([win('5h', 0.55), day(0.01), other(0.01)])]),
   ], { id: 'd', kind: 'codex', title: '日额度' }), NOW);
   assert.deepEqual(rows.map((r) => [r.name, r.pct, r.tone]), [
     ['日号', 100, 'ok'],
     ['日号中', 42, 'ok'],
     ['日号紧', 5, 'tight'],
+    ['周期号', 64, 'ok'],
+    ['周期号紧', 8, 'tight'],
+    ['日优先于周期', 75, 'ok'],
     ['周号', 70, 'ok'],
     ['五小时号', 55, 'ok'],
   ]);

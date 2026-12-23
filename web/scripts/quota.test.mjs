@@ -416,7 +416,7 @@ test('页面接线：格子传号进去（用不了的号才灰）、组内告�
   assert.match(panel, /cellOf\(s, p0, k, now, a\)/u);
   assert.match(panel, /sourceAlert\(s, now\)/u);
   assert.match(panel, /className="mq-banner is-err"/u);
-  assert.deepEqual(Q.COL_HEAD, { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余' });
+  assert.deepEqual(Q.COL_HEAD, { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余', other: '剩余' });
   assert.match(panel, /q\.isError \? '加载额度失败，30 秒后自动重试'/u);
   assert.match(read('Settings.tsx'), /tab === QUOTA_TAB\.key && quotable && \(qt\.isLoading \|\| \(qt\.isError && !qt\.data\)\)/u);
   assert.match(read('quota.css'), /\.cv \.mq-g-num\.off,\s*\.cv \.mq-g-num\.is-stale\s*\{[^}]*color:\s*var\(--ui-ink-3\)/u);
@@ -1247,4 +1247,172 @@ test('回归 M3：顶部 3 秒巡检条超过 2 项告警不静默截尾，提�
   assert.match(mcss, /\.cv\.m \.mq-strip-jump,\.cv\.m \.mq-strip-more\{min-height:var\(--hit\)/u);
   const qcss = read('quota.css');
   assert.doesNotMatch(qcss.replace(/\/\*[\s\S]*?\*\//gu, ''), /#[0-9a-fA-F]{3,8}\b/u);
+});
+
+test('周期额度（kind=other）：单列标“剩余”并直出窗口标签，不干扰 5h/7d 来源，混排 day+other 不画多余空横杠，看板右栏按优先级兜底', () => {
+  const otherWin = (left, label = '月度周期', resets = at(0, 0, 15)) => ({
+    kind: 'other',
+    label,
+    left,
+    resets_at: resets,
+    checked_at: NOW - 60,
+  });
+  const dayWin = (left, label = '今日', resets = at(0, 0, 1)) => ({
+    kind: 'day',
+    label,
+    left,
+    resets_at: resets,
+    checked_at: NOW - 60,
+  });
+
+  // 1. 常量与文案：QUOTA_WINDOW_COLS 含 other，GAUGE_LAB / COL_HEAD 的 other 标“剩余”而非“日剩余”
+  assert.deepEqual([...Q.QUOTA_WINDOW_COLS], ['5h', '7d', 'day', 'other']);
+  assert.equal(Q.COL_HEAD.other, '剩余');
+  const panel = read('Quota.tsx');
+  assert.match(panel, /const GAUGE_LAB: Record<QuotaCol, string> = \{ '5h': '5 小时', '7d': '周', day: '日剩余', other: '剩余' \};/u);
+
+  // 2. 仅有 other 的独立来源：单列 ['other']，detail 直出“月度周期”/“加量包”等非标准标签，过滤泛词“剩余”/“other”
+  const planSrc = source({
+    id: 'plan-cycle',
+    kind: 'command',
+    title: '订阅套餐',
+    pooled: false,
+    expand: true,
+    accounts: [
+      acct('月度套餐', [pool([otherWin(0.68, '月度周期')])]),
+      acct('加量包', [pool([otherWin(0.15, '加量包')])]),
+      acct('通用项', [pool([otherWin(0.5, '剩余')])]),
+    ],
+  });
+  assert.deepEqual(Q.colsOf(planSrc), ['other']);
+  const cCycle = Q.cellOf(planSrc, planSrc.accounts[0].pools[0], 'other', NOW, planSrc.accounts[0]);
+  assert.deepEqual([cCycle.kind, cCycle.pct, cCycle.detail, cCycle.tight], ['bar', 68, '月度周期', false]);
+  assert.match(cCycle.title, /^月度周期 剩 68%/u);
+  const cPack = Q.cellOf(planSrc, planSrc.accounts[1].pools[0], 'other', NOW, planSrc.accounts[1]);
+  assert.deepEqual([cPack.kind, cPack.pct, cPack.detail, cPack.tight], ['bar', 15, '加量包', true]);
+  assert.equal(Q.accountWarn(planSrc, planSrc.accounts[1], NOW), true);
+  assert.equal(Q.cellOf(planSrc, planSrc.accounts[2].pools[0], 'other', NOW, planSrc.accounts[2]).detail, undefined);
+
+  // 用完的 other 窗口：outKind 落到 other，offWords 写“周期额度用完”
+  const spentPool = pool([otherWin(0, '月度周期', at(0, 0, 5))], { state: 'spent', available_at: at(0, 0, 5) });
+  const cOut = Q.cellOf(planSrc, spentPool, 'other', NOW);
+  assert.deepEqual([cOut.kind, cOut.at, cOut.detail], ['out', '12 月 1 日 00:00 恢复', '月度周期']);
+  assert.equal(
+    Q.offWords(acct('月度套餐', [spentPool], { state: 'spent', available_at: at(0, 0, 5) }), spentPool),
+    '周期额度用完，12 月 1 日 00:00 恢复',
+  );
+  const bareSpent = pool([otherWin(null, '加量包')], { state: 'spent', available_at: at(0, 0, 5) });
+  assert.equal(Q.cellOf(planSrc, bareSpent, 'other', NOW).kind, 'out');
+  assert.equal(Q.cellOf(planSrc, bareSpent, '5h', NOW).kind, 'none');
+
+  // 3. 已有 5h/7d 的来源（含 gateway / rotates）即使附带 other 窗口仍保持两列不加第三列
+  const with5h = source({
+    id: 'cmd-5h',
+    kind: 'command',
+    accounts: [acct('A1', [pool([win('5h', 0.6), otherWin(0.8, '月度')])])],
+  });
+  const gwWithOther = source({
+    id: 'gw-other',
+    kind: 'gateway',
+    accounts: [acct('A1', [pool([otherWin(0.8, '月度')])])],
+  });
+  assert.deepEqual(Q.colsOf(with5h), ['5h', '7d']);
+  assert.deepEqual(Q.colsOf(gwWithOther), ['5h', '7d']);
+  const daySrc = source({ id: 'daily', kind: 'command', pooled: false, accounts: [acct('m1', [pool([dayWin(0.7)])])] });
+  const tables = Q.tablesOf([planSrc, daySrc, with5h]);
+  assert.deepEqual(
+    tables.map((t) => [t.cols, t.sources.map((x) => x.id)]),
+    [
+      [['5h', '7d'], ['cmd-5h']],
+      [['day'], ['daily']],
+      [['other'], ['plan-cycle']],
+    ],
+  );
+
+  // 4. pooled: false 混有 day 和 other 行：整块 cols 为 ['day', 'other']，每行通过 poolDisplayCols 只画自己有的列，不画多余空横杠
+  const mixed = source({
+    id: 'mixed-plan',
+    kind: 'command',
+    title: '综合套餐',
+    pooled: false,
+    expand: true,
+    accounts: [
+      acct('每日体验', [pool([dayWin(1.0)])]),
+      acct('月度订阅', [pool([otherWin(0.45, '月度')])]),
+      acct('双窗组合', [pool([dayWin(0.8), otherWin(0.6, '加量包')])]),
+      acct('暂无读数', [pool([])]),
+    ],
+  });
+  const mixedCols = Q.colsOf(mixed);
+  assert.deepEqual(mixedCols, ['day', 'other']);
+  assert.deepEqual(Q.poolDisplayCols(mixed, mixed.accounts[0].pools[0], mixedCols), ['day']);
+  assert.deepEqual(Q.poolDisplayCols(mixed, mixed.accounts[1].pools[0], mixedCols), ['other']);
+  assert.deepEqual(Q.poolDisplayCols(mixed, mixed.accounts[2].pools[0], mixedCols), ['day', 'other']);
+  assert.deepEqual(Q.poolDisplayCols(mixed, mixed.accounts[3].pools[0], mixedCols), ['day']);
+  assert.equal(Q.sourceHealthOf(mixed, mixedCols, NOW).level, 'warn');
+  assert.equal(Q.sourceHealthOf(mixed, mixedCols, NOW).badge, '剩 45%');
+
+  // 满额收敛对 mixed 来源按各自实有窗口判断，100% 满额项超过 3 项自动折叠
+  const mixedFull = source({
+    id: 'mixed-full',
+    kind: 'command',
+    pooled: false,
+    accounts: [
+      acct('已消耗月包', [pool([otherWin(0.5, '月度')])]),
+      acct('日1', [pool([dayWin(1)])]),
+      acct('日2', [pool([dayWin(1)])]),
+      acct('月1', [pool([otherWin(1, '月度')])]),
+      acct('月2', [pool([otherWin(1, '加量包')])]),
+    ],
+  });
+  const partMixed = Q.partitionFlatAccounts(mixedFull, Q.colsOf(mixedFull), NOW);
+  assert.deepEqual(partMixed.visible.map((a) => a.name), ['已消耗月包']);
+  assert.equal(partMixed.foldedFull.length, 4);
+
+  // 双预算来源：两项 other 或 day+other 各单窗均支持桌面双列并排
+  const budgetOther = source({
+    id: 'budget-other',
+    kind: 'command',
+    pooled: false,
+    accounts: [
+      acct('个人 剩¥120/¥500', [pool([otherWin(0.24, '月度')])]),
+      acct('团队 剩¥800/¥2000', [pool([otherWin(0.4, '季度')])]),
+    ],
+  });
+  assert.equal(Q.isBudgetPairSource(budgetOther, Q.colsOf(budgetOther)), true);
+  const budgetMix = source({
+    id: 'budget-mix',
+    kind: 'command',
+    pooled: false,
+    accounts: [
+      acct('个人 剩¥120/¥500', [pool([dayWin(0.24)])]),
+      acct('加量 剩¥800/¥2000', [pool([otherWin(0.4, '加量包')])]),
+    ],
+  });
+  assert.equal(Q.isBudgetPairSource(budgetMix, Q.colsOf(budgetMix)), true);
+
+  // 5. 看板右栏 selectBoardQuotaRows：无 7d/5h/day 时改读 other，已有任意标准窗时不混入 other
+  const boardRows = QS.selectBoardQuotaRows(
+    source({
+      id: 'board-other',
+      kind: 'command',
+      pooled: false,
+      accounts: [
+        acct('月度充足', [pool([otherWin(0.72, '月度')])]),
+        acct('加量偏紧', [pool([otherWin(0.12, '加量包')])]),
+        acct('日窗优先', [pool([dayWin(0.8), otherWin(0.05, '加量包')])]),
+        acct('周窗优先', [pool([win('7d', 0.65), otherWin(0.02, '月度')])]),
+      ],
+    }),
+    NOW,
+  );
+  assert.deepEqual(
+    boardRows.map((r) => [r.name, r.pct, r.tone]),
+    [
+      ['月度充足', 72, 'ok'],
+      ['加量偏紧', 12, 'tight'],
+      ['日窗优先', 80, 'ok'],
+      ['周窗优先', 65, 'ok'],
+    ],
+  );
 });

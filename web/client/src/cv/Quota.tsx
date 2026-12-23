@@ -49,6 +49,7 @@ import {
   partitionFlatAccounts,
   pickDefaultSwitchGroup,
   poolBadgeOf,
+  poolDisplayCols,
   probeCooldownLeft,
   readWords,
   reloginLine,
@@ -92,7 +93,7 @@ import './m/board-settings.css';
  * 所有 pooled: false 独立来源共用通用满额收敛（100% 满额超过 3 项自动收成可展开一行）与共享重置时刻提取；
  * 完整保留多号手动切号两档确认浮层、三态模式条、行内撤销回执、单号加副号轻入口与新旧预算文案兼容。 */
 
-const GAUGE_LAB: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '周', day: '日剩余' };
+const GAUGE_LAB: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '周', day: '日剩余', other: '剩余' };
 
 interface AccountReceipt {
   tone: 'ok' | 'warn' | 'bad';
@@ -392,9 +393,11 @@ const QuotaAccountRow: React.FC<{
       </div>
     );
   } else if (!a.pools.length) {
+    const emptyCols: readonly QuotaCol[] =
+      s.pooled === false && !rotates && cols.length > 1 && !cols.includes('5h') && !cols.includes('7d') ? [cols[0]] : cols;
     rightNode = (
-      <div className={`mq-gauges${cols.length === 1 ? ' one' : ''}`}>
-        {cols.map((k: QuotaCol) => (
+      <div className={`mq-gauges${emptyCols.length === 1 ? ' one' : ''}`}>
+        {emptyCols.map((k: QuotaCol) => (
           <QuotaGauge
             key={k}
             c={{ kind: 'none', pct: null, at: '', stale: false, tight: false, off: false, title: '' }}
@@ -407,13 +410,14 @@ const QuotaAccountRow: React.FC<{
     );
   } else if (a.pools.length === 1) {
     const p0: QuotaPool = a.pools[0];
+    const pCols: QuotaCol[] = poolDisplayCols(s, p0, cols);
     const badge = poolBadgeOf(s, a, p0);
     const showPoolHead: boolean = rotates
       && Boolean(p0.label || p0.key)
       && (ctrl.groups.length > 1 || Boolean(badge.tag));
     const gauges = (
-      <div className={`mq-gauges${cols.length === 1 ? ' one' : ''}`}>
-        {cols.map((k: QuotaCol) => (
+      <div className={`mq-gauges${pCols.length === 1 ? ' one' : ''}`}>
+        {pCols.map((k: QuotaCol) => (
           <QuotaGauge
             key={k}
             c={cellOf(s, p0, k, now, a)}
@@ -450,6 +454,7 @@ const QuotaAccountRow: React.FC<{
       <div className="mq-pools">
         {a.pools.map((p: QuotaPool) => {
           const badge = poolBadgeOf(s, a, p);
+          const pCols: QuotaCol[] = poolDisplayCols(s, p, cols);
           return (
             <div key={p.key} className="mq-pool-block">
               <div className="mq-pool-lbl">
@@ -466,8 +471,8 @@ const QuotaAccountRow: React.FC<{
                   </span>
                 ) : null}
               </div>
-              <div className={`mq-gauges${cols.length === 1 ? ' one' : ''}`}>
-                {cols.map((k: QuotaCol) => (
+              <div className={`mq-gauges${pCols.length === 1 ? ' one' : ''}`}>
+                {pCols.map((k: QuotaCol) => (
                   <QuotaGauge
                     key={k}
                     c={cellOf(s, p, k, now, a)}
@@ -714,8 +719,8 @@ const QuotaSourceSection: React.FC<{
         budgetPair ? (
           <div className="mq-dual-row" data-testid="quota-dual-row">
             {s.accounts.map((a: QuotaAccount, i: number) => {
-              const col: QuotaCol = cols[0];
               const p0: QuotaPool | undefined = a.pools[0];
+              const col: QuotaCol = p0 ? poolDisplayCols(s, p0, cols)[0] : cols[0];
               const cell: Cell = p0
                 ? cellOf(s, p0, col, now, a)
                 : { kind: 'none', pct: null, at: '', stale: false, tight: false, off: false, title: '' };

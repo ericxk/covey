@@ -43,6 +43,8 @@ PLUGINS_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.plug
 SNAPSHOT_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.snapshot.ts"
 UTIL_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.util.ts"
 PANELS_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.panels.ts"
+QUOTA_TS = REPO / "web" / "client" / "src" / "cv" / "quota.ts"
+QUOTA_TSX = REPO / "web" / "client" / "src" / "cv" / "Quota.tsx"
 SELFHOST_SCHEMA = REPO / "web" / "server" / "selfhost" / "schema.ts"
 # The one-command deploy's tables (docs/web.md 一键部署): the one schema.sql under web/deploy/.
 HOSTED_SCHEMA = next((REPO / "web" / "deploy").glob("*/schema.sql"))
@@ -345,6 +347,15 @@ class WebSyncContractTest(unittest.TestCase):
                          {"min": revisit_checks.EVERY_MIN, "max": revisit_checks.EVERY_MAX, "default": revisit_checks.EVERY_DEFAULT})
         self.assertEqual(list(quota.STATES), ts_array("QUOTA_STATES"))
         self.assertEqual(list(quota.SOURCE_KINDS), ts_array("QUOTA_KINDS"))
+        self.assertEqual(list(quota.WINDOW_KINDS), ts_array("QUOTA_WINDOW_COLS", QUOTA_TS))
+        api_window_match = re.search(r"export interface QuotaWindow \{.*?kind:\s*([^;]+);", API.read_text(encoding="utf-8"), re.S)
+        self.assertIsNotNone(api_window_match, "web/shared/api.interface.ts QuotaWindow.kind not found")
+        self.assertEqual(re.findall(r"'([^']+)'", api_window_match.group(1)), list(quota.WINDOW_KINDS))
+        gauge_lab_match = re.search(r"const GAUGE_LAB: Record<QuotaCol, string> = \{([^}]+)\};", QUOTA_TSX.read_text(encoding="utf-8"))
+        self.assertIsNotNone(gauge_lab_match, "web/client/src/cv/Quota.tsx GAUGE_LAB not found")
+        gauge_map = {(k1 or k2): v for k1, k2, v in re.findall(r"(?:'([^']+)'|(\w+)):\s*'([^']+)'", gauge_lab_match.group(1))}
+        self.assertEqual(set(gauge_map), set(quota.WINDOW_KINDS))
+        self.assertEqual(gauge_map["other"], "剩余")
         self.assertEqual(list(quota.MODES), ts_array("QUOTA_MODES"))
         self.assertEqual(list(quota.ACTIONS), ts_array("QUOTA_ACTIONS"))
         from covey.backends.agy import accounts as agy_accounts

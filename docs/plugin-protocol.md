@@ -258,7 +258,7 @@
 | `V07` | warn | `_check_copy_taste` | 检查名称长度、配置与密钥标题末尾“（可选）”后缀，以及简介、permissions.summary、settings_pages.description 与 auth.tracks.hint 中的运行态括注和模板套话 |
 | `V08` | error | `_check_privacy_rules` | 复用通用隐私规则扫描插件发布源码与清单（跳过根 tests/ 与含 *.lock.json 锁定上游子目录，放行 permissions.network_hosts 已声明 IP 与 SSH 仓库地址） |
 | `V09` | error | `_check_version_sync` | 扫描非测试且非锁定上游（*.lock.json）源码顶层 VERSION / __version__ 常量，确保与 covey-plugin.json 版本号一致 |
-| `V10` | error | `run_conformance_checks` | covey plugins test --conformance 黑盒运行一遍，查握手、错误码、三态回执、并发 ping 和 5 秒内正常退出 |
+| `V10` | error | `run_conformance_checks` | covey plugins test --conformance 黑盒运行一遍：查常驻进程握手、错误码、三态回执、并发 ping 和 5 秒内退出，并一并探活声明的 settings_check.command、model_gateways[].adapter、quota_source（过 parse_plugin_payload 校验快照与可渲染窗口，兼容 absent 或退出码 3）与面板 |
 | `V11` | error / warn | `_check_acp_error_codes` | 校验 ACP 插件不将 -32000（auth_required）滥用于限流、超时或服务端故障等非鉴权错误，并提示不要将瞬时限流混入 quota_notice |
 | `V12` | error | `_check_panel_assets` | 校验 contributes.panels 静态目录无软链/越界、后缀与体积不超限（单文件与单面板装配 <= 512 KiB、全插件 <= 2 MiB、单面板 <= 32 文件），并拦截外链与 location/window.open/fetch/eval 等调用 |
 | `V13` | error / warn | `_check_panel_cross_refs` | 交叉校验 contributes.panels 与 permissions.panel_open、runtime、mcp_servers、mount_mode、工具可见性及 topic_backend_steer 风险级别一致 |

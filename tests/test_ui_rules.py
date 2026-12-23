@@ -1418,7 +1418,7 @@ class DayQuotaTableTest(unittest.TestCase):
 
     def test_unified_sections_and_generic_full_folding(self):
         quota = (self.WEB_CV / "quota.ts").read_text(encoding="utf-8")
-        self.assertIn("export const COL_HEAD: Record<QuotaCol, string> = { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余' };", quota)
+        self.assertIn("export const COL_HEAD: Record<QuotaCol, string> = { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余', other: '剩余' };", quota)
         self.assertIn("if (rotatesOf(source) || source.kind === 'gateway' || !has.length || has.includes('5h') || has.includes('7d')) return ['5h', '7d'];", quota)
         self.assertIn("export const rotatesOf = (source: QuotaSource): boolean => source.rotates ?? source.kind === 'agy';", quota)
         self.assertIn("export const FULL_FOLD_THRESHOLD = 3;", quota)

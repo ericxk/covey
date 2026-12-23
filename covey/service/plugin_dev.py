@@ -31,6 +31,7 @@ from covey.core import (
     plugin_rpc,
     plugin_store,
     privacy_rules,
+    quota,
 )
 from covey.core.process import kill_group, spawn_process
 from covey.service import plugin_migrate
@@ -148,7 +149,7 @@ VALIDATION_RULES: tuple[dict[str, str], ...] = (
         "id": "V10",
         "level": "error",
         "validator": "run_conformance_checks",
-        "summary": "covey plugins test --conformance 黑盒运行一遍，查握手、错误码、三态回执、并发 ping 和 5 秒内正常退出",
+        "summary": "covey plugins test --conformance 黑盒运行一遍：查常驻进程握手、错误码、三态回执、并发 ping 和 5 秒内退出，并一并探活声明的 settings_check.command、model_gateways[].adapter、quota_source（过 parse_plugin_payload 校验快照与可渲染窗口，兼容 absent 或退出码 3）与面板",
     },
     {
         "id": "V11",
@@ -3148,13 +3149,26 @@ def _run_subprocess_conformance(root: Path, manifest: plugin_manifest.Manifest, 
     return checks
 
 
-def _run_declarative_conformance(root: Path, manifest: plugin_manifest.Manifest, timeout: float) -> list[dict[str, Any]]:
+def _run_command_probes(root: Path, manifest: plugin_manifest.Manifest, timeout: float) -> list[dict[str, Any]]:
+    """V10 short-command conformance probes for settings_check.command, acp_agent, model_gateways[].adapter and
+    quota_source, executed regardless of whether the plugin also declares a resident subprocess runtime."""
+    has_adapter = any(gw.adapter is not None for gw in manifest.model_gateways)
+    if not (
+        manifest.settings_check.command
+        or manifest.acp_agent is not None
+        or has_adapter
+        or manifest.quota_source is not None
+    ):
+        return []
+
     checks: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="covey-decl-conformance-") as tmp:
         tmp_path = Path(tmp)
         data_dir = tmp_path / "data"
         cache_dir = tmp_path / "cache"
         log_dir = tmp_path / "logs"
+        data_home = tmp_path / "covey-data"
+        data_home.mkdir(mode=0o700, parents=True, exist_ok=True)
         clean_env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ")}
         clean_env.update(
             plugin_rpc.plugin_context_env(
@@ -3167,69 +3181,89 @@ def _run_declarative_conformance(root: Path, manifest: plugin_manifest.Manifest,
                 create_dirs=True,
             )
         )
+        clean_env["COVEY_DATA_HOME"] = str(data_home)
 
-        def run_cmd(raw_cmd: str, extra_args: list[str], stdin_text: str = "") -> subprocess.CompletedProcess[str]:
-            argv = list(plugin_manifest.resolve_plugin_command(raw_cmd, tuple(extra_args), root, None))
-            if argv[0] == sys.executable:
-                argv = [sys.executable, "-B", "-I", *[a for a in argv[1:] if a not in ("-B", "-I")]]
-            return subprocess.run(
-                argv,
-                cwd=str(root),
-                env=clean_env,
-                input=stdin_text,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
+        def run_cmd(raw_cmd: str, extra_args: list[str], stdin_text: str = "") -> tuple[subprocess.CompletedProcess[str] | None, str]:
+            try:
+                argv = list(plugin_manifest.resolve_plugin_command(raw_cmd, tuple(extra_args), root, None))
+                if argv[0] == sys.executable:
+                    argv = [sys.executable, "-B", "-I", *[a for a in argv[1:] if a not in ("-B", "-I")]]
+                done = subprocess.run(
+                    argv,
+                    cwd=str(root),
+                    env=clean_env,
+                    input=stdin_text,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+                return done, ""
+            except subprocess.TimeoutExpired:
+                return None, f"超过 {timeout:g} 秒未结束"
+            except (ValueError, OSError) as exc:
+                return None, str(exc)
 
         if manifest.settings_check.command:
-            done = run_cmd(
+            done, err = run_cmd(
                 manifest.settings_check.command,
                 list(manifest.settings_check.args),
                 stdin_text=json.dumps({"config": {}, "secrets": {}}),
             )
-            ok = False
-            try:
-                data = json.loads(done.stdout)
-                ok = done.returncode == 0 and isinstance(data, dict) and isinstance(data.get("ok"), bool)
-            except ValueError:
-                ok = False
-            checks.append({
-                "name": "settings_check_command",
-                "ok": ok,
-                "detail": "配置校验短命令返回合法 JSON" if ok else f"配置校验命令异常: rc={done.returncode} out={done.stdout!r}",
-            })
-
-        if manifest.acp_agent is not None:
-            if manifest.acp_agent.models_command:
-                done = run_cmd(manifest.acp_agent.models_command[0], list(manifest.acp_agent.models_command[1:]))
+            if done is None:
+                ok, detail = False, f"配置校验命令无法完成: {err}"
+            elif done.returncode == plugin_rpc.EXIT_AUTH:
+                ok, detail = True, f"配置校验短命令在无凭据沙箱返回退出码 {plugin_rpc.EXIT_AUTH}（鉴权缺失）"
+            else:
                 ok = False
                 try:
                     data = json.loads(done.stdout)
-                    ok = done.returncode == 0 and isinstance(data, dict) and isinstance(data.get("models"), list)
+                    ok = done.returncode == 0 and isinstance(data, dict) and (
+                        isinstance(data.get("ok"), bool) or data.get("status") == "absent"
+                    )
                 except ValueError:
                     ok = False
+                detail = (
+                    "配置校验短命令返回合法 JSON"
+                    if ok
+                    else f"配置校验命令异常: rc={done.returncode} out={done.stdout[:160] + ('…' if len(done.stdout) > 160 else '')!r}"
+                )
+            checks.append({"name": "settings_check_command", "ok": ok, "detail": detail})
+
+        if manifest.acp_agent is not None:
+            if manifest.acp_agent.models_command:
+                done, err = run_cmd(manifest.acp_agent.models_command[0], list(manifest.acp_agent.models_command[1:]))
+                ok = False
+                if done is not None:
+                    try:
+                        data = json.loads(done.stdout)
+                        ok = done.returncode == 0 and isinstance(data, dict) and isinstance(data.get("models"), list)
+                    except ValueError:
+                        ok = False
                 checks.append({
                     "name": "acp_models_command",
                     "ok": ok,
-                    "detail": "ACP 模型列举返回合法 models 列表" if ok else f"ACP 模型列举异常: rc={done.returncode}",
+                    "detail": "ACP 模型列举返回合法 models 列表"
+                    if ok
+                    else (f"ACP 模型列举无法完成: {err}" if done is None else f"ACP 模型列举异常: rc={done.returncode}"),
                 })
             payload = "\n".join([
                 "{not-json",
                 json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
                 json.dumps({"jsonrpc": "2.0", "id": 2, "method": "__conformance_unknown__", "params": {}}),
             ]) + "\n"
-            done = run_cmd(manifest.acp_agent.entry, list(manifest.acp_agent.args), stdin_text=payload)
+            done, err = run_cmd(manifest.acp_agent.entry, list(manifest.acp_agent.args), stdin_text=payload)
             replies = []
-            for line in done.stdout.splitlines():
-                if line.strip():
-                    try:
-                        replies.append(json.loads(line))
-                    except ValueError:
-                        pass
+            if done is not None:
+                for line in done.stdout.splitlines():
+                    if line.strip():
+                        try:
+                            replies.append(json.loads(line))
+                        except ValueError:
+                            pass
             ok = (
-                done.returncode == 0
+                done is not None
+                and done.returncode == 0
                 and any(r.get("id") is None and isinstance(r.get("error"), dict) and r["error"].get("code") == -32700 for r in replies)
                 and any(r.get("id") == 1 and isinstance(r.get("result"), dict) for r in replies)
                 and any(r.get("id") == 2 and isinstance(r.get("error"), dict) and r["error"].get("code") == -32601 for r in replies)
@@ -3237,69 +3271,125 @@ def _run_declarative_conformance(root: Path, manifest: plugin_manifest.Manifest,
             checks.append({
                 "name": "acp_stdio_protocol",
                 "ok": ok,
-                "detail": "ACP stdio 握手、-32700 与 -32601 均正常" if ok else f"ACP stdio 协议不符: {replies!r}",
+                "detail": "ACP stdio 握手、-32700 与 -32601 均正常"
+                if ok
+                else (f"ACP stdio 无法完成: {err}" if done is None else f"ACP stdio 协议不符: {replies!r}"),
             })
 
         for gw in manifest.model_gateways:
             if gw.adapter is None:
                 continue
             supports = set(gw.adapter.supports)
+            raw_protocols = gw.fields().get("protocols")
+            protocols = [p for p in raw_protocols if isinstance(p, str) and p] if isinstance(raw_protocols, list) else []
+            proto = "anthropic-messages" if "anthropic-messages" in protocols else (protocols[0] if protocols else "anthropic-messages")
             if "resolve" in supports:
-                done = run_cmd(gw.adapter.command, [*gw.adapter.args, "resolve", "--protocol", "anthropic-messages"])
-                ok = False
-                try:
-                    data = json.loads(done.stdout)
-                    ok = done.returncode == 0 and isinstance(data, dict)
-                except ValueError:
+                done, err = run_cmd(gw.adapter.command, [*gw.adapter.args, "resolve", "--protocol", proto])
+                if done is None:
+                    ok, detail = False, f"网关 {gw.id} resolve 无法完成: {err}"
+                elif done.returncode == plugin_rpc.EXIT_AUTH:
+                    ok, detail = True, f"网关 {gw.id} resolve 在无凭据沙箱返回退出码 {plugin_rpc.EXIT_AUTH}（鉴权缺失）"
+                else:
                     ok = False
-                checks.append({
-                    "name": f"gateway_{gw.id}_resolve",
-                    "ok": ok,
-                    "detail": f"网关 {gw.id} resolve 返回合法 JSON" if ok else f"网关 {gw.id} resolve 异常: rc={done.returncode}",
-                })
+                    try:
+                        data = json.loads(done.stdout)
+                        ok = done.returncode == 0 and isinstance(data, dict)
+                    except ValueError:
+                        ok = False
+                    detail = f"网关 {gw.id} resolve 返回合法 JSON" if ok else f"网关 {gw.id} resolve 异常: rc={done.returncode}"
+                checks.append({"name": f"gateway_{gw.id}_resolve", "ok": ok, "detail": detail})
             if "ensure_ready" in supports:
-                done = run_cmd(gw.adapter.command, [*gw.adapter.args, "ensure-ready"])
-                ok = False
-                try:
-                    data = json.loads(done.stdout)
-                    ok = done.returncode == 0 and isinstance(data, dict) and isinstance(data.get("ok"), bool)
-                except ValueError:
+                done, err = run_cmd(gw.adapter.command, [*gw.adapter.args, "ensure-ready"])
+                if done is None:
+                    ok, detail = False, f"网关 {gw.id} ensure-ready 无法完成: {err}"
+                elif done.returncode == plugin_rpc.EXIT_AUTH:
+                    ok, detail = True, f"网关 {gw.id} ensure-ready 在无凭据沙箱返回退出码 {plugin_rpc.EXIT_AUTH}（鉴权缺失）"
+                else:
                     ok = False
-                checks.append({
-                    "name": f"gateway_{gw.id}_ensure_ready",
-                    "ok": ok,
-                    "detail": f"网关 {gw.id} ensure-ready 返回合法 JSON" if ok else f"网关 {gw.id} ensure-ready 异常",
-                })
+                    try:
+                        data = json.loads(done.stdout)
+                        ok = done.returncode == 0 and isinstance(data, dict) and (
+                            isinstance(data.get("ok"), bool) or data.get("status") == "absent"
+                        )
+                    except ValueError:
+                        ok = False
+                    detail = f"网关 {gw.id} ensure-ready 返回合法 JSON" if ok else f"网关 {gw.id} ensure-ready 异常: rc={done.returncode}"
+                checks.append({"name": f"gateway_{gw.id}_ensure_ready", "ok": ok, "detail": detail})
             if "discover_models" in supports:
-                done = run_cmd(gw.adapter.command, [*gw.adapter.args, "discover"])
-                ok = False
-                try:
-                    data = json.loads(done.stdout)
-                    ok = done.returncode == 0 and isinstance(data, dict) and isinstance(data.get("rows"), list)
-                except ValueError:
+                done, err = run_cmd(gw.adapter.command, [*gw.adapter.args, "discover"])
+                if done is None:
+                    ok, detail = False, f"网关 {gw.id} discover 无法完成: {err}"
+                elif done.returncode == plugin_rpc.EXIT_AUTH:
+                    ok, detail = True, f"网关 {gw.id} discover 在无凭据沙箱返回退出码 {plugin_rpc.EXIT_AUTH}（鉴权缺失）"
+                else:
                     ok = False
-                checks.append({
-                    "name": f"gateway_{gw.id}_discover",
-                    "ok": ok,
-                    "detail": f"网关 {gw.id} discover 返回合法 rows 列表" if ok else f"网关 {gw.id} discover 异常",
-                })
+                    try:
+                        data = json.loads(done.stdout)
+                        ok = done.returncode == 0 and isinstance(data, dict) and (
+                            isinstance(data.get("rows"), list) or data.get("status") == "absent"
+                        )
+                    except ValueError:
+                        ok = False
+                    detail = f"网关 {gw.id} discover 返回合法 rows 列表" if ok else f"网关 {gw.id} discover 异常: rc={done.returncode}"
+                checks.append({"name": f"gateway_{gw.id}_discover", "ok": ok, "detail": detail})
 
         if manifest.quota_source is not None:
-            done = run_cmd(manifest.quota_source.command, list(manifest.quota_source.args))
-            ok = False
-            try:
-                data = json.loads(done.stdout)
-                ok = done.returncode == 0 and isinstance(data, dict) and ("status" in data or "schema" in data)
-            except ValueError:
-                ok = False
-            checks.append({
-                "name": "quota_source_probe",
-                "ok": ok,
-                "detail": "额度探针返回合法 JSON 快照或 absent 状态" if ok else f"额度探针返回异常: rc={done.returncode}",
-            })
+            done, err = run_cmd(manifest.quota_source.command, list(manifest.quota_source.args))
+            if done is None:
+                ok, detail = False, f"额度探针无法完成: {err}"
+            elif done.returncode == plugin_rpc.EXIT_AUTH:
+                ok, detail = True, f"额度探针在无凭据沙箱返回退出码 {plugin_rpc.EXIT_AUTH}（鉴权缺失）"
+            elif done.returncode != 0:
+                ok, detail = False, f"额度探针返回异常: rc={done.returncode}"
+            else:
+                try:
+                    data = json.loads(done.stdout)
+                except ValueError:
+                    data = None
+                if not isinstance(data, dict):
+                    ok, detail = False, "额度探针输出不是 JSON 对象"
+                elif data.get("status") == "absent":
+                    ok, detail = True, "额度探针返回 absent 状态（无凭据静默退避）"
+                else:
+                    try:
+                        parsed = quota.parse_plugin_payload(
+                            data,
+                            default_title=manifest.quota_source.title or manifest.name,
+                            default_pooled=manifest.quota_source.pooled,
+                        )
+                    except ValueError as exc:
+                        ok, detail = False, f"额度快照校验未通过: {exc}"
+                    else:
+                        status = str(parsed.get("status") or "ok")
+                        if status == "error":
+                            ok = False
+                            detail = (
+                                f"额度探针返回错误状态: {parsed.get('error') or 'error'}"
+                                f"（无凭据时应返回 absent 或退出码 {plugin_rpc.EXIT_AUTH}）"
+                            )
+                        else:
+                            accounts = parsed.get("accounts") or []
+                            win_count = sum(
+                                1
+                                for acc in accounts
+                                for win in (acc.get("windows") or ())
+                                if isinstance(win, dict) and win.get("kind") in quota.WINDOW_KINDS
+                            )
+                            if status == "ok" and not accounts:
+                                ok, detail = False, "status=ok 的额度快照缺少账号或额度池（无数据时应返回 absent）"
+                            elif status == "ok" and any(acc.get("state") == quota.OK for acc in accounts) and win_count == 0:
+                                ok, detail = False, "status=ok 的额度快照缺少可渲染窗口（windows 为空）"
+                            else:
+                                ok = True
+                                detail = f"额度探针快照校验通过（status={status}，{len(accounts)} 项，{win_count} 个可渲染窗口）"
+            checks.append({"name": "quota_source_probe", "ok": ok, "detail": detail})
 
+    return checks
+
+
+def _run_declarative_conformance(root: Path, manifest: plugin_manifest.Manifest, timeout: float) -> list[dict[str, Any]]:
+    checks = _run_command_probes(root, manifest, timeout=timeout)
     checks.extend(_run_panel_conformance(root, manifest, timeout=timeout))
-
     if not checks:
         checks.append({"name": "declarative_static", "ok": True, "detail": "纯静态声明插件，无需子进程一致性探活"})
     return checks
@@ -3521,6 +3611,7 @@ def run_conformance_checks(plugin_dir: Path, timeout: float = 15.0) -> dict[str,
     started = time.monotonic()
     if manifest.runtime is not None and manifest.runtime.kind != "core_hook":
         checks = _run_subprocess_conformance(root, manifest, timeout=timeout)
+        checks.extend(_run_command_probes(root, manifest, timeout=timeout))
         checks.extend(_run_panel_conformance(root, manifest, timeout=timeout))
     else:
         checks = _run_declarative_conformance(root, manifest, timeout=timeout)

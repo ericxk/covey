@@ -1,7 +1,7 @@
 /**
  * 全站唯一的额度选择器（看板右栏、侧栏胶囊共用，和设置页「账号与额度」保持同一套陈旧读数与窗口口径）：
  * - 来源读数超过 2 * ttl 过旧时，与设置页一致返回空读数（不画陈旧进度条，告警由 sourceAlert 说明）；
- * - 窗口优先级 7d → 5h → day，已有周或 5 小时窗口的来源不混入日窗口；
+ * - 窗口优先级 7d → 5h → day → other，已有周、5 小时或日窗口的来源不混入后续窗口；
  * - 偏紧/用完统一复用 quota.ts 常量（TIGHT / SPENT / usableOf / offWords / capsuleOf）。
  */
 import type { QuotaAccount, QuotaAction, QuotaPool, QuotaResponse, QuotaSource, QuotaWindow } from '@shared/api.interface';
@@ -126,9 +126,10 @@ export function selectBoardQuotaRows(source: QuotaSource, now: number): Selected
       const week: number | null = p ? windowLeft(p, '7d', source, now) : null;
       const five: number | null = p ? windowLeft(p, '5h', source, now) : null;
       const day: number | null = p && week === null && five === null ? windowLeft(p, 'day', source, now) : null;
-      const main: number | null = week ?? five ?? day;
-      const spent: boolean = [week, five, day].some((v: number | null) => v !== null && v <= SPENT);
-      const tight: boolean = spent || [week, five, day].some((v: number | null) => v !== null && v < TIGHT);
+      const other: number | null = p && week === null && five === null && day === null ? windowLeft(p, 'other', source, now) : null;
+      const main: number | null = week ?? five ?? day ?? other;
+      const spent: boolean = [week, five, day, other].some((v: number | null) => v !== null && v <= SPENT);
+      const tight: boolean = spent || [week, five, day, other].some((v: number | null) => v !== null && v < TIGHT);
       const fiveLow: boolean = five !== null && five < TIGHT && week !== null;
       out.push({
         key: `${a.name}|${p?.key ?? ''}`,

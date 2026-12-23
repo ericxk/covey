@@ -69,6 +69,44 @@ class Format(unittest.TestCase):
         for given in (True, "no", 0, None):
             self.assertNotIn("pooled", quota.parse(snapshot(pooled=given)))
 
+    def test_parse_plugin_payload_rejects_missing_or_unknown_window_kind(self):
+        # All registered kinds (including "other" for cycle/monthly/add-on packs) are accepted.
+        valid = quota.parse_plugin_payload({
+            "status": "ok",
+            "pooled": False,
+            "pools": [
+                {"id": "cycle", "alias": "月度套餐", "windows": [{"kind": "other", "label": "月度周期", "remaining_pct": 65}]},
+                {"id": "daily", "alias": "每日额度", "windows": [{"kind": "day", "label": "今日", "used": 0.2}]},
+            ],
+        }, now=NOW)
+        self.assertEqual(valid["accounts"][0]["windows"][0]["kind"], "other")
+        self.assertEqual(valid["accounts"][0]["windows"][0]["label"], "月度周期")
+        self.assertAlmostEqual(valid["accounts"][0]["windows"][0]["used"], 0.35, places=4)
+
+        # Missing, empty, non-string or misspelled kinds are rejected instead of silently folded into "other".
+        for bad_win, pattern in (
+            ({"used": 0.3}, r"kind 缺了"),
+            ({"kind": "", "used": 0.3}, r"kind 缺了"),
+            ({"kind": 123, "used": 0.3}, r"kind 缺了"),
+            ({"kind": "monthly", "used": 0.3}, r"不认识 'monthly'"),
+            ({"kind": "5hr", "used": 0.3}, r"不认识 '5hr'"),
+        ):
+            with self.subTest(bad_win=bad_win):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    quota.parse_plugin_payload({"status": "ok", "pools": [{"id": "p1", "windows": [bad_win]}]}, now=NOW)
+
+        # Native schema-1 snapshots passed through the plugin probe entry also enforce registered window kinds.
+        with self.assertRaisesRegex(ValueError, r"不认识 'monthly'"):
+            quota.parse_plugin_payload(
+                snapshot(account("P1", windows=[{"kind": "monthly", "used": 0.5}])),
+                now=NOW,
+            )
+        with self.assertRaisesRegex(ValueError, r"kind 缺了"):
+            quota.parse_plugin_payload(
+                snapshot(account("P1", windows=[{"used": 0.5}])),
+                now=NOW,
+            )
+
     def test_snapshot_additive_control_fields_are_parsed_and_validated(self):
         kept = quota.parse(snapshot(
             account("A1", active=True, pinned=True, topics=5),
