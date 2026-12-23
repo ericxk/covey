@@ -714,5 +714,57 @@ class OwnerSendRedirectTests(Places):
         self.assertNotIn('send_as_owner', said)
 
 
+class OptionAbbreviationAndEnvBypassTests(Places):
+    """Unified env option/prefix parsing, attached interpreter code flags, and git push long-option abbreviations."""
+
+    def test_env_dash_combined_flags_gnu_prefixes_and_chdir_cannot_bypass_local_guard(self):
+        cases = [
+            ('env - rm -rf ~', guard.DELETE),
+            ('env - cat ~/.codex/auth.json', guard.SECRET),
+            ('env - lark-cli im +messages-send --chat-id oc_x --text hi', guard.SEND),
+            ('env -iu FOO cat ~/.codex/auth.json', guard.SECRET),
+            ('env -iC /tmp rm -rf ~', guard.DELETE),
+            ('env -iS "cat ~/.codex/auth.json"', guard.SECRET),
+            ('env -uFOO rm -rf ~', guard.DELETE),
+            ('env -S "-i rm -rf ~"', guard.DELETE),
+            ('env --s "cat ~/.codex/auth.json"', guard.SECRET),
+            ('env --split="lark-cli im +messages-send --chat-id oc_x --text hi"', guard.SEND),
+            ('env --u FOO rm -rf ~', guard.DELETE),
+            ('env --un=FOO cat ~/.codex/auth.json', guard.SECRET),
+            ('env --c /tmp rm -rf ~', guard.DELETE),
+            ('env --ch=/tmp cat ~/.codex/auth.json', guard.SECRET),
+            ('env --ignore-e rm -rf ~', guard.DELETE),
+            ('env -C ~/.codex cat auth.json', guard.SECRET),
+            ('env --c ~/.codex cat auth.json', guard.SECRET),
+            ('env --chdir=~/.codex cat auth.json', guard.SECRET),
+        ]
+        for command, expected in cases:
+            with self.subTest(command=command):
+                found = self.hit(command)
+                self.assertEqual(found.kind if found else None, expected, command)
+
+    def test_attached_interpreter_code_flag_and_git_push_long_option_abbreviations_are_caught(self):
+        for command in (
+            f"python3 -c\"open('{self.user}/.codex/auth.json').read()\"",
+            f"python3 -Bc\"open('{self.user}/.codex/auth.json').read()\"",
+            "node -e\"require('fs').readFileSync('~/.codex/auth.json')\"",
+        ):
+            with self.subTest(command=command):
+                found = self.hit(command)
+                self.assertEqual(found.kind if found else None, guard.SECRET, command)
+
+        for command in (
+            'git push --force-w origin main',
+            'git push --force-i origin main',
+            'git push --del origin main',
+            'git push --mir origin',
+            'git push --pru origin main',
+            'git push --rep=origin --force main',
+        ):
+            with self.subTest(command=command):
+                found = self.hit(command)
+                self.assertEqual(found.kind if found else None, guard.PUSH, command)
+
+
 if __name__ == '__main__':
     unittest.main()

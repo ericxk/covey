@@ -263,7 +263,7 @@ COLLAB_RULES = (
     "标题、标准和动作名都用平常话写，不拼硬译简称（会反复带进后续每轮），目标变了再改。",
     "- 收到 thread_end 或 collab_gap 时核对检查表：抽查产物、检查跨线冲突与前置依赖；原话题交付有缺口才返工，上一轮已交付要推进下一件事则新开话题补齐，协作缺口处理完用 close_gaps 说明。",
     "- 核对过证据再标 done（写提交号、产物路径、T 号或实测结果，空话会被拒）；"
-    "已上线但还要线上实测的先标 stage=deployed（已上线待核实，仍算没满足），实测通过再标 done；"
+    "已上线待实测标 stage=deployed（已上线待核实，仍算没满足），须引独立只读话题（acceptance.passed=true）标 done；"
     "未满足或有未关缺口时 project_finish 会拒绝。"
     "用户说不要了才标 dropped（evidence 写 msg:<id> 或 ask:<token>）；需定范围或取舍用 project_ask。",
     "- 下一步要用户亲自做时写 waiting_on=owner，gap 用动词写清要做什么并同一轮 project_ask 问他；要他去某话题说就把该话题挂到 topic/topics。",
@@ -1834,7 +1834,7 @@ def checklist_block(state_dir, record, rows, detail=False, full=True, *,
             if item["state"] not in project_checklist.MET and row and row["ended"]:
                 if item.get("stage") == project_checklist.STAGE_DEPLOYED:
                     out.append(f"⚠️ {row['label']} 已经结束（{row['status']}），它交付的 {item['id']} 处于「已上线待核实」："
-                               "安排一次线上实盘抽检，确认没有回退、没有漏触发，再带实测结果标 done。")
+                               "安排一次线上实盘抽检（另开独立只读验收话题并在最新检查点写 acceptance.passed=true），确认没有回退、没有漏触发，再引用该验收话题带实测结果标 done。")
                 else:
                     out.append(f"⚠️ {row['label']} 已经结束（{row['status']}），它交付的 {item['id']} 还没满足："
                                "对照这条标准核对它的交付和证据，缺什么就让它返工。")

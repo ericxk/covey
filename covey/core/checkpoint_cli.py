@@ -56,7 +56,8 @@ HELP = {
         f'自动推进：允许的题加 "night_auto":true 并写 "kind":"{ask_kinds.OTHER}"（卡住才问的写 "{ask_kinds.BLOCKED}"，'
         "只能单独一张卡），且有唯一推荐；几道题的卡每道都要标；不合规会报错。")),
     "delivery": ('delivery：{"commit":"完整提交号","deployed":"生效环境/第几代","verified":"实测检查与结果"}；没做的留空。\n'
-                 'acceptance：{"what":"30 字内可见变化","where":"回复里给过的链接","how":"怎么验"}。'),
+                 'acceptance：{"what":"30 字内可见变化","where":"回复里给过的链接","how":"怎么验"}；'
+                 '独立验收话题另写 "passed":true/false。'),
     "show_images": ('show_images：[{"path":"绝对路径","note":"说明","urgent":false}]；路径要存在、是图片、'
                     f"不超过 {shown_images.MAX_BYTES // (1024 * 1024)} MB，一次最多 {shown_images.MOST} 张。"
                     "urgent 只给登录二维码这类当下要处理的图。"),

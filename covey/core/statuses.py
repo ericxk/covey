@@ -3,6 +3,7 @@ records' statuses, and how a job record merges a late write. Pure data and funct
 record stores (core/store.py, core/jobs.py) enforce them."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 
 _log = logging.getLogger(__name__)
@@ -107,7 +108,7 @@ RETRY_AHEAD_STATES = frozenset({'pending', 'submitting', 'queued'})
 
 def retry_pending(job, include_queued: bool = False) -> bool:
     """Whether ``job`` has an automatic or safety-fallback retry pending (or already queued when ``include_queued``)."""
-    if not isinstance(job, dict):
+    if not isinstance(job, Mapping):
         return False
     states = RETRY_AHEAD_STATES if include_queued else RETRY_PENDING_STATES
     return job.get('auto_retry_state') in states or job.get('policy_retry_state') in states
@@ -115,7 +116,7 @@ def retry_pending(job, include_queued: bool = False) -> bool:
 
 def retry_queued(job) -> bool:
     """Whether ``job`` has already queued an automatic or safety-fallback retry."""
-    if not isinstance(job, dict):
+    if not isinstance(job, Mapping):
         return False
     return job.get('auto_retry_state') == 'queued' or job.get('policy_retry_state') == 'queued'
 

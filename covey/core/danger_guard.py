@@ -45,8 +45,8 @@ from itertools import count, islice
 from types import MappingProxyType
 
 from covey.core import env as cenv
-from covey.core.shell_words import (ASSIGNMENT, DEPTH_MAX, SHELLS, TOO_DEEP, WRAPPERS, parse_script, program,
-                                    shell_script, short_has, skip_options)
+from covey.core.shell_words import (ASSIGNMENT, DEPTH_MAX, SHELLS, TOO_DEEP, WRAPPERS, long_opt_prefix, parse_env,
+                                    parse_script, program, shell_script, short_has, skip_options)
 
 APPROVED = "COVEY_APPROVED"  # ``COVEY_APPROVED=<question id> <command>``: the owner's yes (module docstring).
 SEND, SECRET, PUSH, DELETE, DEEP = "send", "secret", "push", "delete", "deep"
@@ -360,12 +360,30 @@ def secret_words(name, args, where, cwd, variables=None) -> str:
         return ""
     words_ = list(args)
     if INTERPRETERS.match(name):
-        for at, word in enumerate(args[:-1]):
+        for at, word in enumerate(args):
             if word in CODE_OPTIONS or (short_has(word, CODE_LAST) and word[-1] in CODE_LAST):
-                found = inline_read(args[at + 1], where)
-                if found:
-                    return found
-                words_[at + 1] = ""  # Code, not a path.
+                if at + 1 < len(args):
+                    found = inline_read(args[at + 1], where)
+                    if found:
+                        return found
+                    words_[at + 1] = ""  # Code, not a path.
+            elif word.startswith("-") and not word.startswith("--") and len(word) > 2:
+                code = ""
+                if name.startswith("python"):
+                    pos = word.find("c", 1)
+                    if pos > 0 and all(ch in "BEIOPbdiqsuvx" for ch in word[1:pos]):
+                        code = word[pos + 1:]
+                elif word[1] in CODE_LAST:
+                    code = word[2:]
+                elif name == "perl":
+                    pos = word.find("e", 1)
+                    if pos > 0 and all(ch in "npalwi0" for ch in word[1:pos]):
+                        code = word[pos + 1:]
+                if code:
+                    found = inline_read(code, where)
+                    if found:
+                        return found
+                    words_[at] = ""  # Attached code option, not a path.
     valued = (USED_FILES | PATTERN_OPTIONS | NOT_READ.get(name, frozenset())
               | (KEY_OPTIONS if name in USES_KEY else frozenset())
               | (PATTERN_VALUED if name in PATTERN_FIRST else frozenset())
@@ -429,7 +447,8 @@ def push_hit(args, cwd: str, git: str = "git") -> str:
         return ""
     forced = deleted = mirror = every = pruned = repo_given = False
     positional, rest = [], list(args[at + 1:])
-    if any(word in ("--dry-run", "-n") for word in rest):
+    before_dash = rest[:rest.index("--")] if "--" in rest else rest
+    if any(word in ("--dry-run", "-n") or long_opt_prefix(word, "--dry-run", "--dr")[0] for word in before_dash):
         return ""
     while rest:
         word = rest.pop(0)
@@ -437,20 +456,29 @@ def push_hit(args, cwd: str, git: str = "git") -> str:
             positional += rest
             break
         name = word.split("=", 1)[0]
-        if name == "--repo":  # The remote named by an option: every word after the options is a refspec.
+        repo_ok, repo_eq, _ = long_opt_prefix(word, "--repo", "--rep")
+        if repo_ok:  # The remote named by an option: every word after the options is a refspec.
             repo_given = True
-            rest = rest[1:] if word == "--repo" else rest
-        elif word in PUSH_VALUED:
+            rest = rest if repo_eq else rest[1:]
+        elif word in PUSH_VALUED or any(
+            ok and not eq for ok, eq, _ in (
+                long_opt_prefix(word, "--push-option", "--pu"),
+                long_opt_prefix(word, "--receive-pack", "--rece"),
+                long_opt_prefix(word, "--exec", "--ex"),
+            )
+        ):
             rest = rest[1:]
-        elif name in PUSH_FORCE:
+        elif (name in PUSH_FORCE
+              or long_opt_prefix(word, "--force-with-lease", "--force-w")[0]
+              or long_opt_prefix(word, "--force-if-includes", "--force-i")[0]):
             forced = True
-        elif name == "--delete":
+        elif long_opt_prefix(word, "--delete", "--de")[0]:
             deleted = True
-        elif name == "--mirror":
+        elif long_opt_prefix(word, "--mirror", "--m")[0]:
             mirror = True
-        elif name in ("--all", "--branches"):
+        elif long_opt_prefix(word, "--all", "--al")[0] or long_opt_prefix(word, "--branches", "--b")[0]:
             every = True
-        elif name == "--prune":
+        elif long_opt_prefix(word, "--prune", "--pru")[0]:
             pruned = True
         elif short_has(word, "f"):
             forced = True
@@ -797,26 +825,33 @@ class _Walk:
             yield from self.script(text, inner, depth + 1)
 
     def env(self, rest, command, scope, assigned, depth):
-        """``env``: its options and ``NAME=value`` words up to the command (not after it), and ``-S``'s words split."""
-        at, assigned = 0, dict(assigned)
-        while at < len(rest):
-            word = rest[at]
-            if word == "--":
-                at += 1
-                break
-            if word in ("-S", "--split-string") or word.startswith(("--split-string=", "-S")):
-                alone = word in ("-S", "--split-string")
-                text = rest[at + 1] if alone and at + 1 < len(rest) else word.split("=", 1)[1] if "=" in word else word[2:]
-                split = [part for found in parse_script(text) for part in found.words]
-                yield from self.command(split + rest[at + (2 if alone else 1):], command, scope, assigned, depth + 1)
-                return
-            if ASSIGNMENT.fullmatch(word):
-                key, _, value = word.partition("=")
-                assigned[key] = value
-            elif not word.startswith("-") or word == "-":
-                break
-            at += 2 if word in WRAPPERS["env"][0] else 1
-        yield from self.command(rest[at:], command, scope, assigned, depth + 1)
+        """``env``: POSIX/GNU options (``-``, ``-iu``/``-iC``/``-iS``, ``--s``/``--u``/``--c``/``--ignore-e``),
+        ``NAME=value`` assignments, ``-C``/``--chdir`` working directory, and ``-S`` splitting."""
+        parsed = parse_env(rest, depth=depth)
+        if parsed.too_deep:
+            shell = self.shell(scope)
+            yield Run({**shell.exported, **assigned}, {**shell.variables, **assigned}, shell.cwd, TOO_DEEP, ())
+            return
+        shell = self.shell(scope)
+        exported = {} if parsed.clear_env else dict(shell.exported)
+        variables = dict(shell.variables)
+        child_assigned = {} if parsed.clear_env else dict(assigned)
+        for key in parsed.unsets:
+            exported.pop(key, None)
+            child_assigned.pop(key, None)
+        for key, value in parsed.assignments:
+            child_assigned[key] = value
+        cwd = shell.cwd
+        if parsed.chdirs:
+            expand_vars = {**variables, **child_assigned}
+            for target in parsed.chdirs:
+                cwd = self.where.expand(target, cwd, expand_vars)
+        if parsed.clear_env or parsed.unsets or parsed.chdirs:
+            inner = (*scope, ("env", next(self.ids)))
+            self.shells[inner] = _Shell(exported, variables, cwd)
+            yield from self.command(list(parsed.command), command, inner, child_assigned, depth + 1)
+            return
+        yield from self.command(list(parsed.command), command, scope, child_assigned, depth + 1)
 
 
 def simple_commands(script: str, where: Where):

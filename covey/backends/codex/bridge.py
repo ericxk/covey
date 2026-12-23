@@ -232,7 +232,7 @@ class CodexBackend(BackendRuntime):
         if not device_of(ctx) and route.kind == "missing_gateway":
             raise ValueError(route.notice)
         limit = ctx.options.get(TOOL_LIMIT)
-        native = None if device_of(ctx) else self.native(ctx)
+        native = None if (device_of(ctx) or limit == CONSULT) else self.native(ctx)
         if native is not None:  # The topic kept a device (Codex 原生快路): every turn names its environments.
             ctx = dataclasses.replace(ctx, options={**ctx.options, "environments": native["environments"]})
             request = dataclasses.replace(request, context=ctx)
@@ -256,7 +256,7 @@ class CodexBackend(BackendRuntime):
         try:
             return self._run(request, ctx, env)
         finally:
-            if not device_of(ctx):
+            if not device_of(ctx) and limit != CONSULT:
                 self.keep_devices(ctx)
 
     @staticmethod

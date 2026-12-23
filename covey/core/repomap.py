@@ -976,7 +976,12 @@ def read_worktree(repo: Repo, *, root=None, now=None) -> dict:
 
 
 def _context() -> dict:
-    return {"state": cenv.get("COVEY_STATE", ""), "home": cenv.get("COVEY_HOME", ""), "topic": cenv.get("COVEY_TOPIC", "")}
+    return {
+        "state": cenv.get("COVEY_STATE", ""),
+        "home": cenv.get("COVEY_HOME", ""),
+        "topic": cenv.get("COVEY_TOPIC", ""),
+        "task_dir": cenv.get("COVEY_TASK_DIR", ""),
+    }
 
 
 def _topic(state, topic) -> dict:
@@ -1019,7 +1024,19 @@ def use(context, key, *, write=False, now=None, force_concurrent=False) -> dict:
     (``_in_place_refusal``) unless ``force_concurrent``; of a worktree repository it lists the other topics writing it and
     their unmerged branches (``_neighbours``: soft, never refused)."""
     now = time.time() if now is None else now
-    state, topic = context.get("state", ""), context.get("topic", "")
+    state = str(context.get("state") or "").strip()
+    topic = str(context.get("topic") or "").strip()
+    task_dir = str(context.get("task_dir") or "").strip()
+    task_limit = ""
+    if task_dir:
+        turn_meta = cstate.read_object(Path(task_dir) / "device-turn.json")
+        if isinstance(turn_meta, dict):
+            task_limit = str(turn_meta.get("limit") or "").strip()
+            auth_topic = str(turn_meta.get("topic") or "").strip()
+            if auth_topic:
+                if topic and topic != auth_topic:
+                    raise RepoError("COVEY_TOPIC 与任务记录不一致，拒绝操作。", code=3)
+                topic = auth_topic
     repos = read(state) if state else []
     repo = _resolve_repo(repos, key, context.get("home", ""))
     if repo is None:
@@ -1028,6 +1045,11 @@ def use(context, key, *, write=False, now=None, force_concurrent=False) -> dict:
     out = {"name": repo.name, "path": repo.path, "mode": "write" if write else "read", "status": repo.status,
            "write_mode": repo.write_mode, "worktree": "", "branch": "", "base": "", "base_oid": "", "note": "",
            "kind": repo.kind, "device": repo.device}
+    if write and task_limit:
+        from covey.core import device_access
+
+        if task_limit in device_access.READ_LIMITS:
+            raise RepoError("只读轮次不能以 --write 创建可写分支或改写仓库，请去掉 --write 以只读方式查看。", code=3)
     if write and repo.status != "active":
         raise RepoError(f"{KIND_WORDS.get(repo.kind, '仓库')} {repo.name} {STATUS_WORDS.get(repo.status, repo.status)}，不能改。", code=3)
     if write and (repo.device or repo.write_mode == "inplace") and state:

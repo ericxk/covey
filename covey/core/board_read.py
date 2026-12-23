@@ -64,7 +64,7 @@ from covey.core.collab import is_channel
 from covey.core.failure import failure_view
 from covey.core.metrics import run_start, timings_of
 from covey.core.state import epoch_seconds, read_object
-from covey.core.statuses import OPEN_FORMS, RUNNING
+from covey.core.statuses import OPEN_FORMS, RUNNING, retry_pending
 from covey.core.store import directory_store
 from covey.core.topic_seen import read_seen, record_reads
 from covey.core.topics import is_branch_hidden, label_title
@@ -169,9 +169,7 @@ def lead_attention(state_dir, project_record, lead_jobs=()) -> LeadAttention | N
         if status == "done" and (not projects.woken(job) or job.get(projects.OWNER_PRESENT) is True):
             candidates.append((job_end, _ATT_RANK["reply"], "reply", key, card_id, summary, job))
         elif status in ("failed", "interrupted") and look.record_tone(job) == "stopped":
-            retry = job.get("auto_retry")
-            retry_active = isinstance(retry, Mapping) and retry.get("status") in ("pending", "submitting", "queued")
-            if not job.get("retried_by") and not retry_active:
+            if not job.get("retried_by") and not retry_pending(job, include_queued=True):
                 candidates.append((job_end, _ATT_RANK["blocked"], "blocked", key, card_id, summary, job))
     if not candidates:
         return None

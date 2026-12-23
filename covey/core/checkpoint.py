@@ -640,7 +640,8 @@ def checkpoint_delivery(cp) -> dict:
     return found if any(found.values()) else {}
 
 
-ACCEPTANCE_FIELDS = ("what", "where", "how")
+ACCEPTANCE_CARD_FIELDS = ("what", "where", "how")
+ACCEPTANCE_FIELDS = (*ACCEPTANCE_CARD_FIELDS, "passed")
 ACCEPTANCE_CHARS = {"what": 60, "where": 300, "how": 300}
 LINK = re.compile(r"(?:https?://|applink\.feishu\.cn/|lark://)[^\s<>()（）\"'`，。；、]+", re.IGNORECASE)
 LOCAL_HOST = re.compile(r"^(?:https?://)?(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\])(?:[:/]|$)", re.IGNORECASE)
@@ -652,8 +653,14 @@ def checkpoint_acceptance(cp) -> dict:
     raw = cp.get("acceptance") if isinstance(cp, dict) else None
     if not isinstance(raw, dict):
         return {}
-    found = {name: _words(raw.get(name), ACCEPTANCE_CHARS[name]) for name in ACCEPTANCE_FIELDS}
+    found = {name: _words(raw.get(name), ACCEPTANCE_CHARS[name]) for name in ACCEPTANCE_CARD_FIELDS}
     return found if found["what"] or found["how"] else {}
+
+
+def checkpoint_acceptance_passed(cp) -> bool:
+    """Whether ``cp``'s ``acceptance`` explicitly records ``passed: true`` (strict boolean)."""
+    raw = cp.get("acceptance") if isinstance(cp, dict) else None
+    return isinstance(raw, dict) and raw.get("passed") is True
 
 
 def acceptance_link(where) -> str:

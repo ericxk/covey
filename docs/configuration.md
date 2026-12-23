@@ -582,9 +582,9 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py`、`service/state_host.py`（只有 Manager 下的 Bridge 才看护状态服务）、`service/hub_host.py`（只有 Manager 下的 Bridge 才看护 Hub） | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/turns/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
-| `COVEY_TASK_DIR`（旧名 `LARK_BRIDGE_TASK_DIR`） | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/local_paths.py`（忽略任务壳注入的 `XDG_*` 临时缓存目录）、`core/turn_cli.py`、`service/manager.py`（有它或它的旧名就是在一轮的 shell 里：拉起的 Manager 不带那一轮自己的标记和中继地址；旧版本的任务进程只设旧名） | 任务进程给本轮命令设置，不要手设 | 否 |
+| `COVEY_TASK_DIR`（旧名 `LARK_BRIDGE_TASK_DIR`） | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/repomap.py`、`core/local_paths.py`（忽略任务壳注入的 `XDG_*` 临时缓存目录）、`core/turn_cli.py`、`service/manager.py`（有它或它的旧名就是在一轮的 shell 里：拉起的 Manager 不带那一轮自己的标记和中继地址；旧版本的任务进程只设旧名） | 任务进程给本轮命令设置，不要手设 | 否 |
 | `COVEY_STATE` | `core/repomap.py`、`core/device_access.py`、`core/git_guard.py`、`core/turn_cli.py`、`core/danger_guard.py` | Bridge 给每个本机 Harness 进程设成状态目录，不要手设 | 否 |
-| `COVEY_HOME` | `core/repomap.py`、`core/home_search.py`、`core/danger_guard.py` | Bridge 给每个本机 Harness 进程设成主目录，不要手设 | 否 |
+| `COVEY_HOME` | `core/repomap.py`、`core/home_search.py`、`core/danger_guard.py`、`core/device_access.py` | Bridge 给每个本机 Harness 进程设成主目录，不要手设 | 否 |
 | `COVEY_APPROVED` | `core/danger_guard.py`（本机高危命令拦截：写在一条命令前面，值是本话题里用户本人答过的那道题的 id，这条命令才放行，见 [Harness · 执行权限](harnesses.md#执行权限)） | 空：拦下的命令不执行；不是配置项，不要在服务或 shell 里长期设 | 否 |
 | `COVEY_TOPIC` | `core/repomap.py`、`core/device_access.py`、`core/turn_cli.py` | Bridge 给每个本机 Harness 进程设成这一轮的话题 id，不要手设 | 否 |
 | `COVEY_OWNER_TOPIC`、`COVEY_OWNER_BG`、`COVEY_OWNER_JOB` | `core/task_processes.py`、`app/turns/runner.py`、`app/turns/runner_spawn.py`（任务进程与 `covey bg` 注入的内部归属标记：`Txxx`、`bg-xxx`、`#xxx`，供看门狗反查高 I/O 进程组归属，共享盘红灯时只限速新版外壳（带 `set +m`）或带 `COVEY_OWNER_BG` 的长命令；`service/manager.py` 和 `service/memguard.py` 启守护进程时自动剔除） | 任务进程与长命令运行时注入，不要手设 | 否 |

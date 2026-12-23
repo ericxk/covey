@@ -567,6 +567,13 @@ class EntrypointTests(unittest.TestCase):
                     offenders.append(f"{rel}:{node.lineno} {node.name}")
         self.assertEqual(offenders, [], "按 T 号查话题必须统一走 covey.core.topics.topic_number_index / find_topic_by_number")
 
+    def test_command_guard_env_parsing_stays_unified_in_shell_words(self):
+        # Local danger_guard and device_access G4 must both parse POSIX/GNU env options via shell_words.parse_env.
+        for rel in ("core/danger_guard.py", "core/device_access.py"):
+            source = read(PACKAGE / rel)
+            self.assertIn("parse_env", source, f"{rel} 必须复用 covey.core.shell_words.parse_env")
+            self.assertNotIn("--split-string", source, f"{rel} 不得私自拷贝 env --split-string 解析逻辑")
+
     def test_the_proxy_parts_import_only_downwards_and_the_web_side_takes_no_record_lock(self):
         # Repo review R9: Proxy holds its parts; the web side (sending as the owner, the tool's login) imports
         # none of the others but the send side, the commands and the take-in only its reads, the topics none,

@@ -230,11 +230,15 @@ def _acceptance(value) -> tuple[list, list]:
     for name, item in value.items():
         if name not in ACCEPTANCE_FIELDS:
             notes.append(f"只认 {'、'.join(ACCEPTANCE_FIELDS)}，{name} 不显示")
+        elif name == "passed":
+            if not isinstance(item, bool):
+                errors.append("passed 要是布尔值 true 或 false")
         elif not isinstance(item, str):
             errors.append(f"{name} 要是文字")
         elif len(" ".join(item.split())) > ACCEPTANCE_CHARS[name]:
             notes.append(f"{name} 超过 {ACCEPTANCE_CHARS[name]} 字，卡片上会截短")
-    if not any(isinstance(value.get(name), str) and value[name].strip() for name in ("what", "how")):
+    has_card = any(isinstance(value.get(name), str) and value[name].strip() for name in ("what", "how"))
+    if not has_card and not isinstance(value.get("passed"), bool):
         notes.append("没写 what 也没写 how，卡片上不显示验收")
     return errors, notes
 

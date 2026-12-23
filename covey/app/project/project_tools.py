@@ -578,14 +578,22 @@ def project_topic_send(env, request):
         new = rework_of(env, pid, record, request, topic, reuse, place[1]) if reuse and not again else None
     except ValueError as exc:
         return reply(False, f"没有转：{exc}", refused="rework")
-    if topic not in (record.get("threads") or ()):
-        refused = take_in(env, chat, pid, topic, request.args.get("text"))
-        if refused:
-            return reply(False, refused)
+    if not again:
+        live = butler_topics.live_turn(app, ctx, chat)
+        if live is not None and app.steering.steer_stage(live) == "paused":
+            label = topic_label(Path(env.state_dir), topic) or topic[:8]
+            return reply(False, butler_topics.waiting_line(label, live, (pid, record.get("name") or "")),
+                         topic_id=topic, label=label, job_id=live.job_id, waiting=True)
     try:
         row, head = claim_approval(env, pid, request, topic, words)
     except ValueError as exc:
         return reply(False, f"没有转：{exc}", refused="approval")
+    if topic not in (record.get("threads") or ()):
+        refused = take_in(env, chat, pid, topic, request.args.get("text"))
+        if refused:
+            if row is not None:
+                project_approvals.release(env.state_dir, pid, row["id"], request=req_id)
+            return reply(False, refused)
     args = {"topic": topic, "text": unforged(with_rework(request.args.get("text"), new) if new else request.args.get("text")), "note": unforged(request.args.get("note")),
             "delivery": delivery, "attachments": request.args.get("attachments"), "memory": request.args.get("memory"),
             **({"_reuse": reuse} if reuse else {}),
@@ -1660,11 +1668,12 @@ def project_checklist(env, request):
             return reply(False, str(exc))
         receipts, changed = project_lead.inbox_items(state, pid), []
         bases, unproven = dropped_bases(env, record, wanted)  # Read before the record's lock: nothing of it under the lock.
+        verifications = checklist.deployed_verifications(state, record, wanted)
 
         def change(data):
             if rows or close:
                 changed[:] = checklist.apply(data, wanted, close, receipts=receipts, job=request.job_key, bases=bases,
-                                             titled=True)
+                                             titled=True, verifications=verifications)
             if acts:
                 changed.extend(project_actions.apply(data, wanted_actions, job=request.job_key))
         try:

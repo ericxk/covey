@@ -69,8 +69,8 @@ from covey.core import ask_kinds, device_reap, devices
 from covey.core import device_transport as dt
 from covey.core.harness import CONSULT, LEAD, PROXY, READ
 from covey.core.run_dir import DEVICE_TURN, DEVICES
-from covey.core.shell_words import (ASSIGNMENT, DEPTH_MAX, SHELLS, SSH_VALUED, TOO_DEEP, WRAPPERS, program, shell_script,
-                                     short_has, skip_options, split_script, subcommand)
+from covey.core.shell_words import (ASSIGNMENT, DEPTH_MAX, SHELLS, SSH_VALUED, TOO_DEEP, WRAPPERS, long_opt_prefix,
+                                     parse_env, program, shell_script, short_has, skip_options, split_script, subcommand)
 from covey.core.state import atomic_write_bytes, ensure_private_dir, read_object, write_json
 from covey.core.text import redact
 
@@ -166,7 +166,10 @@ def turn_from_env(environ=None) -> Turn:
         raise Refused("不在 Covey 的任务里（没有 COVEY_STATE），设备通道用不了")
     named = str(cenv.get("COVEY_TASK_DIR", "", environ) or "").strip()
     topic = str(cenv.get("COVEY_TOPIC", "", environ) or "").strip()
+    home_dir = str(cenv.get("COVEY_HOME", "", environ) or "").strip()
     if not named:
+        if topic or home_dir:
+            raise Refused("任务进程缺少 COVEY_TASK_DIR，不能回退为终端权限")
         return Turn(Path(state), None, topic=topic, space=TERMINAL_SPACE)
     return turn_of(state, named, topic)
 
@@ -386,13 +389,10 @@ def _look(argv, depth, plain) -> str:
         if name in ("ionice", "taskset") and any(word in ("-p", "--pid") for word in rest):
             return ""  # Changes a running process, runs nothing.
         if name == "env":
-            split = next((at for at, word in enumerate(rest) if word in ("-S", "--split-string")
-                          or word.startswith(("--split-string=", "-S"))), None)
-            if split is not None:
-                head = rest[split]
-                script = [head.split("=", 1)[1] if head.startswith("--split-string=") else head[2:]] if head not in (
-                    "-S", "--split-string") else []
-                return _script_look(" ".join([*script, *rest[split + 1:]]), depth + 1, plain)
+            parsed = parse_env(rest, depth=depth)
+            if parsed.too_deep:
+                return "命令套了太多层，看不清要做什么"
+            return _look(list(parsed.command), depth + 1, plain)
         valued, positional = WRAPPERS[name]
         return _look(skip_options(rest, valued, positional), depth + 1, plain)
     if name in SHELLS:
@@ -428,7 +428,8 @@ def _script_look(script, depth, plain) -> str:
 
 
 def _plain_danger(name, rest, depth) -> str:
-    if name == "rm" and any(word in ("-r", "-R", "--recursive") or short_has(word, "rR") for word in rest):
+    if name == "rm" and any(word in ("-r", "-R", "--recursive") or short_has(word, "rR")
+                            or long_opt_prefix(word, "--recursive", "--r")[0] for word in rest):
         return "rm -r（递归删除）"
     if name == "find":
         if "-delete" in rest:
@@ -505,6 +506,11 @@ def _git_danger(rest) -> str:
     if sub == "push":
         forced = any(word in ("-f", "--force", "--mirror", "--delete", "-d", "--prune")
                      or word.startswith(("--force-with-lease", "--force-if-includes")) or short_has(word, "fd")
+                     or long_opt_prefix(word, "--force-with-lease", "--force-w")[0]
+                     or long_opt_prefix(word, "--force-if-includes", "--force-i")[0]
+                     or long_opt_prefix(word, "--delete", "--de")[0]
+                     or long_opt_prefix(word, "--mirror", "--m")[0]
+                     or long_opt_prefix(word, "--prune", "--pru")[0]
                      for word in args)
         refs = [word for word in args if not word.startswith("-")][1:]  # After the remote.
         return "git push 强推或删远端分支" if forced or any(ref.startswith(("+", ":")) for ref in refs) else ""
@@ -677,9 +683,18 @@ def approval(turn: Turn, given, local=False) -> dict:
         elif str(record.get("response_kind") or "answer") != "answer" or by.get("channel") == "auto":
             why = why or f"用户没有亲自答「{given}」（只写了补充说明、交给你定、点了不处理，或是夜间自动推进答的），不能放行"
         else:
+            card_sup = str(record.get("supplement") or "").strip()
+            if card_sup and ask_kinds.polarity(card_sup) == "no":
+                why = why or f"用户对「{given}」补充了反对/暂缓意见（{redact(card_sup)[:APPROVAL_SAID]}），不能放行"
+                continue
+            answers_map = record.get("answers") if isinstance(record.get("answers"), dict) else {}
             for index, question in chosen:
                 words = _answered(record, question)
-                if words and _declined(question, words):
+                q_entry = answers_map.get(str(question.get("id") or ""))
+                q_sup = str(q_entry.get("supplement") or "").strip() if isinstance(q_entry, dict) else ""
+                if q_sup and ask_kinds.polarity(q_sup) == "no":
+                    why = why or f"用户对「{given}」补充了反对/暂缓意见（{redact(q_sup)[:APPROVAL_SAID]}），不能放行"
+                elif words and _declined(question, words):
                     why = why or f"用户对「{given}」答的是不同意（{redact(' / '.join(words))[:APPROVAL_SAID]}），不能放行"
                 elif words:
                     return {"answer": given, "question": str(record.get("token") or token), "index": index,

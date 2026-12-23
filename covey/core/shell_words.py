@@ -45,6 +45,139 @@ def short_has(word, letters) -> bool:
     return word.startswith("-") and not word.startswith("--") and len(word) > 1 and any(c in word[1:] for c in letters)
 
 
+def long_opt_prefix(word: str, full: str, min_prefix: str) -> tuple[bool, bool, str]:
+    """Match a GNU/git unambiguous long-option prefix abbreviation (with optional ``=value``)."""
+    opt, eq, val = word.partition("=")
+    if opt.startswith(min_prefix) and full.startswith(opt):
+        return True, bool(eq), val
+    return False, False, ""
+
+
+@dataclass(frozen=True)
+class EnvParse:
+    """What an ``env`` invocation runs after its own POSIX/GNU options and ``NAME=VALUE`` assignments."""
+    command: tuple[str, ...] = ()
+    assignments: tuple[tuple[str, str], ...] = ()
+    unsets: tuple[str, ...] = ()
+    chdirs: tuple[str, ...] = ()
+    clear_env: bool = False
+    too_deep: bool = False
+
+
+def parse_env(rest, depth: int = 0) -> EnvParse:
+    """Parse GNU/POSIX ``env`` options (``-``, combined short flags like ``-iu``/``-iS``, ``-S`` nested options, and
+    unambiguous GNU long-option prefixes ``--s``/``--u``/``--c``/``--ignore-e``/``--a``) in one place for both the
+    local command guard (core/danger_guard.py) and device channel G4 (core/device_access.py)."""
+    if depth > DEPTH_MAX:
+        return EnvParse(too_deep=True)
+    words = [str(w) for w in rest]
+    assignments: list[tuple[str, str]] = []
+    unsets: list[str] = []
+    chdirs: list[str] = []
+    clear_env = False
+    at = 0
+    while at < len(words):
+        word = words[at]
+        if word == "--":
+            at += 1
+            break
+        if word == "-":
+            clear_env = True
+            at += 1
+            continue
+        if ASSIGNMENT.fullmatch(word):
+            key, _, val = word.partition("=")
+            assignments.append((key, val))
+            at += 1
+            continue
+        if not word.startswith("-"):
+            break
+        if word.startswith("--"):
+            split_ok, split_eq, split_val = long_opt_prefix(word, "--split-string", "--s")
+            if split_ok:
+                text = split_val if split_eq else (words[at + 1] if at + 1 < len(words) else "")
+                tail = words[at + (1 if split_eq else 2):]
+                split = [part for found in parse_script(text) for part in found.words]
+                nested = parse_env(split + tail, depth=depth + 1)
+                return EnvParse(
+                    command=nested.command,
+                    assignments=(*assignments, *nested.assignments),
+                    unsets=(*unsets, *nested.unsets),
+                    chdirs=(*chdirs, *nested.chdirs),
+                    clear_env=clear_env or nested.clear_env,
+                    too_deep=nested.too_deep,
+                )
+            ign_ok, _, _ = long_opt_prefix(word, "--ignore-environment", "--ignore-e")
+            if ign_ok:
+                clear_env = True
+                at += 1
+                continue
+            unset_ok, unset_eq, unset_val = long_opt_prefix(word, "--unset", "--u")
+            if unset_ok:
+                target = unset_val if unset_eq else (words[at + 1] if at + 1 < len(words) else "")
+                if target:
+                    unsets.append(target)
+                at += 1 if unset_eq else 2
+                continue
+            chdir_ok, chdir_eq, chdir_val = long_opt_prefix(word, "--chdir", "--c")
+            if chdir_ok:
+                target = chdir_val if chdir_eq else (words[at + 1] if at + 1 < len(words) else "")
+                if target:
+                    chdirs.append(target)
+                at += 1 if chdir_eq else 2
+                continue
+            argv0_ok, argv0_eq, _ = long_opt_prefix(word, "--argv0", "--a")
+            if argv0_ok:
+                at += 1 if argv0_eq else 2
+                continue
+            at += 2 if word in WRAPPERS["env"][0] else 1
+            continue
+        valued_opt, opt_tail = "", ""
+        for idx, ch in enumerate(word[1:]):
+            if ch == "i":
+                clear_env = True
+            elif ch in ("u", "C", "S", "a"):
+                valued_opt = ch
+                opt_tail = word[idx + 2:]
+                break
+        if valued_opt == "S":
+            text = opt_tail if opt_tail else (words[at + 1] if at + 1 < len(words) else "")
+            tail = words[at + (1 if opt_tail else 2):]
+            split = [part for found in parse_script(text) for part in found.words]
+            nested = parse_env(split + tail, depth=depth + 1)
+            return EnvParse(
+                command=nested.command,
+                assignments=(*assignments, *nested.assignments),
+                unsets=(*unsets, *nested.unsets),
+                chdirs=(*chdirs, *nested.chdirs),
+                clear_env=clear_env or nested.clear_env,
+                too_deep=nested.too_deep,
+            )
+        if valued_opt == "u":
+            target = opt_tail if opt_tail else (words[at + 1] if at + 1 < len(words) else "")
+            if target:
+                unsets.append(target)
+            at += 1 if opt_tail else 2
+            continue
+        if valued_opt == "C":
+            target = opt_tail if opt_tail else (words[at + 1] if at + 1 < len(words) else "")
+            if target:
+                chdirs.append(target)
+            at += 1 if opt_tail else 2
+            continue
+        if valued_opt == "a":
+            at += 1 if opt_tail else 2
+            continue
+        at += 1
+    return EnvParse(
+        command=tuple(words[at:]),
+        assignments=tuple(assignments),
+        unsets=tuple(unsets),
+        chdirs=tuple(chdirs),
+        clear_env=clear_env,
+    )
+
+
 def program(word) -> str:
     return posixpath.basename(str(word).lstrip("\\"))
 

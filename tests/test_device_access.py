@@ -610,5 +610,61 @@ class DeviceCliLockRootTest(unittest.TestCase):
         self.assertEqual(rc, device_cli.REFUSED)
 
 
+class DeviceSecurityHardeningTest(ChannelCase):
+    question = DangerTest.question
+
+    def test_turn_from_env_refuses_missing_task_dir_when_topic_or_home_is_set(self):
+        for env in (
+            {"COVEY_STATE": str(self.state), "COVEY_TOPIC": TOPIC},
+            {"COVEY_STATE": str(self.state), "COVEY_HOME": str(self.root)},
+        ):
+            with self.subTest(env=env), self.assertRaisesRegex(access.Refused, "COVEY_TASK_DIR"):
+                access.turn_from_env(env)
+
+    def test_approval_rejects_negative_card_or_question_supplement(self):
+        turn = self.turn()
+        # Card-level negative supplement overrides positive choice.
+        tok1 = "b1b2c3d4e5f60718"
+        self.question(tok1)
+        path1 = self.state / "questions" / f"{tok1}.json"
+        rec1 = json.loads(path1.read_text())
+        rec1["supplement"] = "等等，先暂停别删"
+        path1.write_text(json.dumps(rec1, ensure_ascii=False))
+        with self.assertRaisesRegex(access.Refused, "补充了反对|暂缓"):
+            access.approval(turn, "wipe_build")
+
+        # Per-question negative supplement overrides positive choice.
+        tok2 = "c1b2c3d4e5f60718"
+        self.question(tok2)
+        path2 = self.state / "questions" / f"{tok2}.json"
+        rec2 = json.loads(path2.read_text())
+        rec2["answers"]["wipe_build"]["supplement"] = "不，先保留"
+        path2.write_text(json.dumps(rec2, ensure_ascii=False))
+        with self.assertRaisesRegex(access.Refused, "补充了反对|暂缓"):
+            access.approval(turn, f"{tok2}-2")
+
+    def test_device_danger_catches_env_dash_combined_flags_and_gnu_long_option_prefixes(self):
+        for argv in (
+            ["env", "-", "rm", "-rf", "/"],
+            ["env", "-iu", "FOO", "rm", "-rf", "/"],
+            ["env", "-iC", "/tmp", "rm", "-rf", "/"],
+            ["env", "-iS", "rm -rf /"],
+            ["env", "-S", "-i rm -rf /"],
+            ["env", "--s", "rm -rf /"],
+            ["env", "--split=rm -rf /"],
+            ["env", "--u", "FOO", "rm", "-rf", "/"],
+            ["env", "--c", "/tmp", "rm", "-rf", "/"],
+            ["env", "--ignore-e", "rm", "-rf", "/"],
+            ["rm", "--rec", "/tmp/work"],
+            ["git", "push", "--del", "origin", "main"],
+            ["git", "push", "--mir", "origin"],
+            ["git", "push", "--pru", "origin", "main"],
+            ["git", "push", "--force-w", "origin", "main"],
+            ["git", "push", "--force-i", "origin", "main"],
+        ):
+            with self.subTest(argv=argv):
+                self.assertTrue(access.danger(argv), f"expected danger hit for {argv}")
+
+
 if __name__ == "__main__":
     unittest.main()
