@@ -110,6 +110,8 @@ def summarize(values, unit: str = "ms") -> dict | None:
 
 
 MANIFEST_NAME = "e2e-manifest.json"
+HOST_SETTINGS = ("COVEY_", "LARK_BRIDGE_", "LARK_CLAUDE_")  # Variables of the host's own Covey: a sandbox gets none of them.
+COMPILE_WITHIN_S = 300.0
 SCRATCH_PREFIXES = ("covey-page-e2e-", "covey-page-perf-", "covey-page-home-")
 
 
@@ -142,7 +144,7 @@ def _is_local_disk(path: Path) -> bool:
     return info.tier == "local" and info.writable and not info.readonly and not info.noexec
 
 
-def compiled_prefix(scratch: Path) -> dict[str, str]:
+def compiled_prefix(scratch: Path, guard: ProcessGuard) -> dict[str, str]:
     """The environment that gives the sandbox's processes compiled code, as a deployed release has it in place
     (scripts/precompile_release.py). They run with -B: from a bare checkout each one would compile all it imports again,
     and that would be timed as Covey's own work."""
@@ -151,10 +153,14 @@ def compiled_prefix(scratch: Path) -> dict[str, str]:
     env = {"PYTHONPYCACHEPREFIX": str(scratch / "pycache")}
     parts = [REPO / "bin", REPO / "scripts", *(path for path in (REPO / "covey").iterdir() if path.name != "app"),
              *(REPO / "covey" / "app").iterdir()]
-    jobs = [subprocess.Popen([PYTHON, "-m", "compileall", "-q", *map(str, parts[i::4])], env={**os.environ, **env},
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for i in range(4)]
-    for job in jobs:
-        job.wait()  # A file that does not compile fails where it is imported.
+    jobs = [guard.spawn(f"compile-{i}", [PYTHON, "-m", "compileall", "-q", *map(str, parts[i::4])], env={**os.environ, **env})
+            for i in range(4)]
+    try:
+        for job in jobs:
+            job.wait(timeout=COMPILE_WITHIN_S)  # A file that does not compile fails where it is imported.
+    finally:
+        for job in jobs:
+            guard.stop_group(job)
     return env
 
 
@@ -179,10 +185,14 @@ def _real_passwd_home() -> Path | None:
 
 
 @contextlib.contextmanager
-def _scoped_environ(updates: dict[str, str]):
-    """Temporarily apply ``updates`` to ``os.environ`` and restore every touched key on exit."""
+def _scoped_environ(updates: dict[str, str | None]):
+    """Temporarily apply ``updates`` (None removes the key) to ``os.environ`` and restore every touched key on exit."""
     saved = {key: os.environ.get(key) for key in updates}
-    os.environ.update(updates)
+    for key, value in updates.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
     try:
         yield
     finally:
@@ -200,6 +210,7 @@ def _isolated_home_dirs(home_root: Path) -> dict[str, Path]:
         "xdg_state": home_root / "xdg-state",
         "xdg_cache": home_root / "xdg-cache",
         "xdg_config": home_root / "xdg-config",
+        "xdg_data": home_root / "xdg-data",
     }
     for folder in dirs.values():
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -286,35 +297,58 @@ def _ticks_match(pid: int, expected_ticks) -> bool:
     return actual is not None and actual == expected
 
 
+def processes_naming(roots: Iterable[Path]) -> list[dict]:
+    """Live processes, other than this one, whose command line or environment names one of ``roots``, links resolved or not."""
+    marks = {os.fsencode(str(path)) for root in roots for path in (root, root.resolve())}
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            argv = (entry / "cmdline").read_bytes()
+            environ = (entry / "environ").read_bytes()
+        except OSError:  # Gone meanwhile, or another account's.
+            continue
+        if any(mark in argv or mark in environ for mark in marks) and _pid_alive(int(entry.name)):
+            found.append({"pid": int(entry.name),
+                          "argv": textwrap.shorten(argv.replace(b"\0", b" ").decode("utf-8", "replace"), 300, placeholder="…")})
+    return found
+
+
+def kill_processes_naming(roots: Iterable[Path]) -> list[int]:
+    """SIGKILL what still names a sandbox's directories once its groups were told to stop: its browser, which the browser
+    driver starts in a group of its own that no manifest lists. Returns the pids."""
+    roots, killed = list(roots), []
+    for _ in range(5):  # A process may start another while it is being killed.
+        named = processes_naming(roots)
+        for row in named:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(row["pid"], signal.SIGKILL)
+                killed.append(row["pid"])
+        if not named:
+            break
+        time.sleep(0.1)
+    return sorted(set(killed))
+
+
 def audit_leftovers(roots: Iterable[Path], port: int, timeout_s: float = 5.0) -> dict:
-    """What a sandbox left behind once its cleanup is over: processes whose command line or environment still names one of
-    ``roots``, and whether ``port`` still takes connections. A process told to stop gets ``timeout_s`` to be gone."""
-    marks = [os.fsencode(str(root)) for root in roots]
-
-    def _named() -> list[dict]:
-        left = []
-        for entry in Path("/proc").iterdir():
-            if not entry.name.isdigit() or int(entry.name) == os.getpid():
-                continue
-            try:
-                argv = (entry / "cmdline").read_bytes()
-                environ = (entry / "environ").read_bytes()
-            except OSError:  # Gone meanwhile, or another account's.
-                continue
-            if any(mark in argv or mark in environ for mark in marks) and _pid_alive(int(entry.name)):
-                left.append({"pid": int(entry.name),
-                             "argv": textwrap.shorten(argv.replace(b"\0", b" ").decode("utf-8", "replace"), 300, placeholder="…")})
-        return left
-
+    """What a sandbox left behind once its cleanup is over: processes that still name one of ``roots``, and whether ``port``
+    still takes connections. A process told to stop gets ``timeout_s`` to be gone."""
+    roots = list(roots)
     deadline = time.monotonic() + timeout_s
-    left = _named()
+    left = processes_naming(roots)
     while left and time.monotonic() < deadline:
         time.sleep(0.2)
-        left = _named()
+        left = processes_naming(roots)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(1.0)
         listening = sock.connect_ex(("127.0.0.1", port)) == 0
     return {"leftover_processes": left, "port_still_listening": listening}
+
+
+def left_behind(cleanup: dict) -> int:
+    """How many processes and ports a sandbox's cleanup report (``IsolatedEnv.close``) says outlived it."""
+    return len(cleanup["survivors"]) + len(cleanup["leftover_processes"]) + int(cleanup["port_still_listening"])
 
 
 def _terminate_group_pid(pid: int, expected_ticks=None, grace_s: float = 3.0) -> bool:
@@ -371,9 +405,9 @@ def sweep_manifest(manifest_path: Path, remove_scratch: bool = True) -> dict:
     try:
         info = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"manifest": str(manifest_path), "groups_swept": [], "detached_swept": [], "removed": False}
+        return {"manifest": str(manifest_path), "groups_swept": [], "detached_swept": [], "named_killed": [], "removed": False}
     if not isinstance(info, dict):
-        return {"manifest": str(manifest_path), "groups_swept": [], "detached_swept": [], "removed": False}
+        return {"manifest": str(manifest_path), "groups_swept": [], "detached_swept": [], "named_killed": [], "removed": False}
     groups_swept: list[int] = []
     for grp in reversed(info.get("groups") or []):
         if not isinstance(grp, dict):
@@ -389,6 +423,8 @@ def sweep_manifest(manifest_path: Path, remove_scratch: bool = True) -> dict:
         for pid in sweep_detached_runners_in(state_dir):
             if pid not in detached_swept:
                 detached_swept.append(pid)
+    own_dirs = [Path(item) for item in (info.get("scratch"), *(info.get("extra_dirs") or [])) if isinstance(item, str) and item]
+    named_killed = kill_processes_naming(own_dirs)
     with contextlib.suppress(OSError):
         manifest_path.unlink()
     removed = False
@@ -404,6 +440,7 @@ def sweep_manifest(manifest_path: Path, remove_scratch: bool = True) -> dict:
         "manifest": str(manifest_path),
         "groups_swept": groups_swept,
         "detached_swept": detached_swept,
+        "named_killed": named_killed,
         "removed": removed,
     }
 
@@ -626,6 +663,11 @@ class ProcessGuard:
         return {"groups_stopped": len(groups), "detached_swept": swept, "survivors": survivors}
 
 
+def told_file(events_file: Path, marker: str) -> Path:
+    """The file whose appearance ends the task sent as ``[E2E:finish_told:<marker>]``."""
+    return events_file.with_name(f"told-{marker}")
+
+
 def _append_event(events_file: Path | None, payload: dict) -> None:
     if events_file is None:
         return
@@ -837,8 +879,10 @@ def run_fake_cli(events_path: str = "", extra_argv: list[str] | None = None) -> 
             })
             continue
 
+        # finish_told ends once ``told_file`` is there; finish after the milliseconds its argument begins with.
+        told = told_file(events_file, arg) if kind == "finish_told" else None
         delay_part = arg.split(":", 1)[0]
-        delay_ms = float(delay_part) if delay_part.replace(".", "", 1).isdigit() else 150.0
+        delay_ms = float(delay_part) if delay_part.replace(".", "", 1).isdigit() else 150.0 if told is None else 120_000.0
         emit({
             "type": "assistant",
             "session_id": session_id,
@@ -849,7 +893,7 @@ def run_fake_cli(events_path: str = "", extra_argv: list[str] | None = None) -> 
             },
         })
         deadline = time.monotonic() + delay_ms / 1000.0
-        while not stop_requested.is_set() and time.monotonic() < deadline:
+        while not stop_requested.is_set() and time.monotonic() < deadline and not (told is not None and told.exists()):
             time.sleep(0.02)
         if stop_requested.is_set():
             return 143
@@ -862,8 +906,10 @@ def run_fake_cli(events_path: str = "", extra_argv: list[str] | None = None) -> 
     return 0
 
 
-def _log_tail(path: Path, chars: int = 2000) -> str:
-    return path.read_text(encoding="utf-8", errors="replace")[-chars:] if path.is_file() else ""
+def _log_tail(path: Path, skip: int = 0, chars: int = 2000) -> str:
+    """The end of what ``path`` says after its first ``skip`` characters, with ``…`` in front when that is not all of it."""
+    said = path.read_text(encoding="utf-8", errors="replace")[skip:] if path.is_file() else ""
+    return said if len(said) <= chars else "…" + said[-chars:]
 
 
 def _http_json(base: str, path: str, *, method: str = "GET", body: dict | None = None,
@@ -990,12 +1036,28 @@ def _seed_isolated_state(state_dir: Path, topic_id: str, workdir: Path) -> str:
     return chat_id
 
 
+# The page database's directory comes from the account's home (covey/state/place.py reads no environment variable), so HOME
+# alone does not keep it out of the real one: this sitecustomize, on PYTHONPATH, gives every Python child of the sandbox
+# (Bridge, task runners, covey-hub, the state service) the sandbox's home as the account's.
+ACCOUNT_HOME_SITE = """import os, pwd
+_getpwuid = pwd.getpwuid
+def getpwuid(uid):
+    entry = _getpwuid(uid)
+    return pwd.struct_passwd((*entry[:5], {home!r}, entry[6])) if uid == os.getuid() else entry
+pwd.getpwuid = getpwuid
+"""
+
+
 class IsolatedEnv:
-    """Manage one isolated self-hosted web workbench + local web-only Bridge + process guard."""
+    """Manage one isolated self-hosted web workbench + page-database state service + local web-only Bridge + process guard.
+    The Manager keeps that state service for every Bridge whichever page is used, and a task runner waits up to a second for
+    it as it ends (``page_copy.stop``): without one, every task here would end that much later than it does in use."""
 
     target = "old"
 
     def __init__(self, build_dir: Path, scratch: Path, out_dir: Path, *, keep_scratch: bool = False) -> None:
+        from covey.state import place
+
         self.build_dir = build_dir
         self.scratch = scratch
         self.out_dir = out_dir
@@ -1022,10 +1084,23 @@ class IsolatedEnv:
         self.xdg_state = self.local_home_root / "xdg-state"
         self.xdg_cache = self.local_home_root / "xdg-cache"
         self.xdg_config = self.local_home_root / "xdg-config"
+        self.home_vars = {
+            "HOME": str(self.home_dir),
+            "XDG_STATE_HOME": str(self.xdg_state),
+            "XDG_CACHE_HOME": str(self.xdg_cache),
+            "XDG_CONFIG_HOME": str(self.xdg_config),
+            "XDG_DATA_HOME": str(self.local_home_root / "xdg-data"),
+            "TMPDIR": str(self.tmp_dir),
+        }
+        self.bot_id = place.service_key(self.state_dir)
+        self.page_dir = self.home_dir / ".local" / "state" / "covey" / "page" / self.bot_id
+        self.page_socket = place.socket_path(str(self.lock_root), place.service_key(self.page_dir))
+        self.site_dir = scratch / "site"
         self.claude_cfg = self.local_home_root / "claude_cfg"
         self.events_file = scratch / "fake-cli-events.jsonl"
         self.bridge_log = scratch / "bridge.log"
         self.server_log = scratch / "selfhost.log"
+        self.state_log = scratch / "page-state.log"
         self.guard = ProcessGuard(
             state_dir=self.state_dir,
             manifest_path=scratch / MANIFEST_NAME,
@@ -1045,10 +1120,11 @@ class IsolatedEnv:
         self.server_proc: subprocess.Popen | None = None
         self.bridge_proc: subprocess.Popen | None = None
         self.chat_id = ""
-        self.log_files = [self.bridge_log, self.server_log, self.events_file]
+        self.log_files = [self.bridge_log, self.server_log, self.state_log, self.events_file]
         self.compiled: dict[str, str] = {}
 
-    def _main_js(self) -> Path:
+    def _built_page(self) -> Path:
+        """What serves this target's page, out of ``build_dir``."""
         for cand in (
             self.build_dir / "dist-selfhost" / "server" / "selfhost" / "main.js",
             self.build_dir / "server" / "selfhost" / "main.js",
@@ -1057,13 +1133,15 @@ class IsolatedEnv:
                 return cand
         raise SystemExit(f"找不到自托管构建入口 main.js：{self.build_dir}")
 
+    def sandbox_env(self) -> dict[str, str]:
+        """The environment every process of the sandbox starts from, the browser too (it finds its own files through what
+        ``_launch_browser`` adds): this account's, with its home and temporary files in here and no setting of the host's Covey."""
+        return {**{key: value for key, value in os.environ.items() if not key.startswith(HOST_SETTINGS)}, **self.home_vars}
+
     def _bridge_env(self) -> dict[str, str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("COVEY_", "LARK_BRIDGE_", "LARK_CLAUDE_"))}
+        env = self.sandbox_env()
         env.update({
-            "HOME": str(self.home_dir),
-            "XDG_STATE_HOME": str(self.xdg_state),
-            "XDG_CACHE_HOME": str(self.xdg_cache),
-            "XDG_CONFIG_HOME": str(self.xdg_config),
+            "PYTHONPATH": os.pathsep.join(filter(None, (str(self.site_dir), env.get("PYTHONPATH")))),
             "CLAUDE_CONFIG_DIR": str(self.claude_cfg),
             "COVEY_DATA_HOME": str(self.data_home),
             "COVEY_LOCK_ROOT": str(self.lock_root),
@@ -1076,32 +1154,21 @@ class IsolatedEnv:
             "NO_PROXY": "127.0.0.1,localhost",
             "no_proxy": "127.0.0.1,localhost",
             "PYTHONUNBUFFERED": "1",
-            "TMPDIR": str(self.tmp_dir),
             **self.compiled,
         })
         return env
 
-    def browser_env(self) -> dict[str, str]:
-        """Environment for headless Chromium: keep Playwright browser paths while isolating HOME/XDG off real home."""
-        env = dict(os.environ)
-        env.update({
-            "HOME": str(self.home_dir),
-            "XDG_STATE_HOME": str(self.xdg_state),
-            "XDG_CACHE_HOME": str(self.xdg_cache),
-            "XDG_CONFIG_HOME": str(self.xdg_config),
-        })
-        return env
-
     def start(self) -> None:
+        self._built_page()  # A missing build is said before anything starts.
         _isolated_home_dirs(self.local_home_root)
         for folder in (self.state_dir, self.workdir, self.lock_root, self.data_home, self.tmp_dir,
-                       self.claude_cfg, self.scratch / "db", self.scratch / "tls"):
+                       self.claude_cfg, self.site_dir, self.scratch / "db", self.scratch / "tls"):
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             os.chmod(folder, 0o700)
-        self.compiled = compiled_prefix(self.scratch)
-        bridge_env = self._bridge_env()
-        _assert_isolated_local_roots(bridge_env, self.local_home_root)
+        (self.site_dir / "sitecustomize.py").write_text(ACCOUNT_HOME_SITE.format(home=str(self.home_dir)), encoding="utf-8")
+        _assert_isolated_local_roots(self._bridge_env(), self.local_home_root)
         self.guard.start_reaper()
+        self.compiled = compiled_prefix(self.scratch, self.guard)
         fake_cmd = shlex.join([PYTHON, "-B", str(Path(__file__).resolve()), "_fake_cli", str(self.events_file)])
         self.harness_cfg.write_text(json.dumps({
             "enabled_harnesses": ["claude"],
@@ -1111,21 +1178,47 @@ class IsolatedEnv:
                 }
             },
         }, ensure_ascii=False), encoding="utf-8")
-        # Isolate HOME, XDG_* and COVEY_* in the current process while seeding local identity and cached catalogs.
-        seed_updates = {
-            "HOME": str(self.home_dir),
-            "XDG_STATE_HOME": str(self.xdg_state),
-            "XDG_CACHE_HOME": str(self.xdg_cache),
-            "XDG_CONFIG_HOME": str(self.xdg_config),
-            "COVEY_DATA_HOME": str(self.data_home),
-            "COVEY_LOCK_ROOT": str(self.lock_root),
-            "COVEY_EXTENSIONS": "",
-        }
-        with _scoped_environ(seed_updates):
+        with self.as_own_environ():
             self.chat_id = _seed_isolated_state(self.state_dir, self.topic_id, self.workdir)
+        self._start_page_db()
         self._start_page()
         self.start_bridge()
         self._wait_topic_synced(timeout_s=45.0)
+        real_home = _real_passwd_home()
+        if real_home is not None and (real_home / ".local" / "state" / "covey" / "page" / self.bot_id).exists():
+            raise RuntimeError("isolation guard failed: the page database reached the account's real home")
+
+    def as_own_environ(self):
+        """This process itself in the sandbox's home, data and lock directories for the time of a ``with``."""
+        return _scoped_environ({
+            **{key: None for key in os.environ if key.startswith(HOST_SETTINGS)},
+            **self.home_vars,
+            "COVEY_DATA_HOME": str(self.data_home),
+            "COVEY_LOCK_ROOT": str(self.lock_root),
+            "COVEY_EXTENSIONS": "",
+        })
+
+    def _start_page_db(self) -> None:
+        """The page database's state service, with the arguments ``covey/service/state_host.py`` starts it with."""
+        from covey.state import client as state_client
+
+        self.page_dir.mkdir(parents=True, mode=0o700)
+        proc = self.guard.spawn(
+            "page-state",
+            [PYTHON, "-B", str(REPO / "bin" / "covey_state.py"), "serve",
+             "--state-dir", str(self.page_dir), "--lock-root", str(self.lock_root)],
+            env=self._bridge_env(), log_path=self.state_log,
+        )
+
+        def _warm() -> bool:
+            if proc.poll() is not None:
+                raise RuntimeError(f"page state service exited early rc={proc.returncode}:\n{_log_tail(self.state_log)}")
+            try:
+                return bool(state_client.ping(self.page_socket).get("warm"))
+            except (state_client.Unreachable, state_client.Refused):
+                return False
+
+        _wait_condition(_warm, timeout_s=30.0, interval_s=0.05, label="page state service warm")
 
     def _start_page(self) -> None:
         """Start the processes that serve this target's page and sign the bench in to them."""
@@ -1139,14 +1232,10 @@ class IsolatedEnv:
             "page_url": self.base + "/",
         }, ensure_ascii=False), encoding="utf-8")
         self.web_cfg.chmod(0o600)
-        main_js = self._main_js()
+        main_js = self._built_page()
         dist_dir = main_js.parents[2]
         server_env = {
-            **os.environ,
-            "HOME": str(self.home_dir),
-            "XDG_STATE_HOME": str(self.xdg_state),
-            "XDG_CACHE_HOME": str(self.xdg_cache),
-            "XDG_CONFIG_HOME": str(self.xdg_config),
+            **self.sandbox_env(),
             "COVEY_WEB_HOST": "127.0.0.1",
             "COVEY_WEB_PORT": str(self.port),
             "COVEY_WEB_PARENT_PID": str(os.getpid()),
@@ -1171,16 +1260,14 @@ class IsolatedEnv:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             if self.server_proc is not None and self.server_proc.poll() is not None:
-                tail = self.server_log.read_text(encoding="utf-8", errors="replace")[-2000:]
-                raise RuntimeError(f"selfhost exited early rc={self.server_proc.returncode}:\n{tail}")
+                raise RuntimeError(f"selfhost exited early rc={self.server_proc.returncode}:\n{_log_tail(self.server_log)}")
             try:
                 status, _, body = _http_json(self.base, "/healthz", timeout=3.0)
                 if status == 200 and body.get("ok") is True:
                     return
             except (OSError, urllib.error.URLError, ValueError):
                 time.sleep(0.2)
-        tail = self.server_log.read_text(encoding="utf-8", errors="replace")[-2000:] if self.server_log.exists() else ""
-        raise RuntimeError(f"selfhost /healthz timed out after {timeout_s}s:\n{tail}")
+        raise RuntimeError(f"selfhost /healthz timed out after {timeout_s}s:\n{_log_tail(self.server_log)}")
 
     def start_bridge(self) -> float:
         """Start (or restart) the real Bridge process and return monotonic time when startup completed."""
@@ -1203,15 +1290,13 @@ class IsolatedEnv:
         deadline = time.monotonic() + 45.0
         while time.monotonic() < deadline:
             if self.bridge_proc.poll() is not None:
-                tail = self.bridge_log.read_text(encoding="utf-8", errors="replace")[marker_pos:][-2000:]
-                raise RuntimeError(f"bridge exited early rc={self.bridge_proc.returncode}:\n{tail}")
+                raise RuntimeError(f"bridge exited early rc={self.bridge_proc.returncode}:\n{_log_tail(self.bridge_log, marker_pos)}")
             if self.bridge_log.is_file():
                 chunk = self.bridge_log.read_text(encoding="utf-8", errors="replace")[marker_pos:]
                 if "channels_enabled=" in chunk and "state_dir=" in chunk:
                     return time.monotonic()
             time.sleep(0.1)
-        tail = self.bridge_log.read_text(encoding="utf-8", errors="replace")[marker_pos:][-2000:]
-        raise RuntimeError(f"bridge startup timed out:\n{tail}")
+        raise RuntimeError(f"bridge startup timed out:\n{_log_tail(self.bridge_log, marker_pos)}")
 
     def stop_bridge(self) -> float:
         """Gracefully stop the running Bridge (SIGTERM -> exit) and return monotonic time when exited."""
@@ -1238,8 +1323,7 @@ class IsolatedEnv:
             except (OSError, urllib.error.URLError, ValueError):
                 pass
             time.sleep(0.25)
-        tail = self.bridge_log.read_text(encoding="utf-8", errors="replace")[-2000:] if self.bridge_log.exists() else ""
-        raise RuntimeError(f"seeded topic {self.topic_id} not synced within {timeout_s}s:\n{tail}")
+        raise RuntimeError(f"seeded topic {self.topic_id} not synced within {timeout_s}s:\n{_log_tail(self.bridge_log)}")
 
     def read_events(self) -> list[dict]:
         if not self.events_file.is_file():
@@ -1254,9 +1338,22 @@ class IsolatedEnv:
                 continue
         return rows
 
-    def get_outbox(self, op_id: str) -> dict:
+    def op_record(self, op_id: str) -> dict:
+        """The operation as its page's own server records it, so both targets are asked at the same place: not on the page."""
         _, _, body = _http_json(self.base, f"/api/outbox/{op_id}", headers=self.api_headers(), timeout=5.0)
         return body.get("data") if isinstance(body.get("data"), dict) else body
+
+    def wait_op_done(self, op_id: str, timeout_s: float = SHOWN_WITHIN_S) -> float:
+        def _settled():
+            try:
+                row = self.op_record(op_id)
+            except (OSError, urllib.error.URLError, ValueError):
+                return None
+            return row if row.get("state") in ("done", "failed", "expired", "uncertain") else None
+        row = _wait_condition(_settled, timeout_s=timeout_s, interval_s=0.04, label=f"operation {op_id} settled")
+        if row["state"] != "done":
+            raise RuntimeError(f"operation {op_id} ended {row['state']}: {row}")
+        return time.monotonic()
 
     def copy_logs(self) -> list[str]:
         """Persist raw Bridge, page-server, runner, and fake-CLI logs into ``out_dir/logs`` before scratch cleanup."""
@@ -1277,47 +1374,30 @@ class IsolatedEnv:
         return saved
 
     def close(self) -> dict:
+        roots = (self.scratch, self.lock_root, self.local_home_root)
         report = self.guard.cleanup()
-        report.update(audit_leftovers((self.scratch, self.lock_root, self.local_home_root), self.port))
+        report.update(audit_leftovers(roots, self.port))
+        report["leftover_killed"] = kill_processes_naming(roots)
         for extra in self._extra_cleanup:
             shutil.rmtree(extra, ignore_errors=True)
         self._extra_cleanup.clear()
         return report
 
 
-# The page database's directory comes from the account's home (covey/state/place.py reads no environment variable), so HOME
-# alone does not keep it out of the real one: this sitecustomize, on PYTHONPATH, gives every Python child of the sandbox
-# (Bridge, task runners, covey-hub, the state service) the sandbox's home as the account's.
-ACCOUNT_HOME_SITE = """import os, pwd
-_getpwuid = pwd.getpwuid
-def getpwuid(uid):
-    entry = _getpwuid(uid)
-    return pwd.struct_passwd((*entry[:5], {home!r}, entry[6])) if uid == os.getuid() else entry
-pwd.getpwuid = getpwuid
-"""
-
-
 class V2Env(IsolatedEnv):
-    """The same Bridge, task runners and CLI behind Covey 2.0's page: page-database state service, ``covey-hub`` and
-    the built ``web/v2``. The legacy web sync is not configured, so nothing but the page database reaches the page."""
+    """The same Bridge, task runners, CLI and page database behind Covey 2.0's page: ``covey-hub`` and the built
+    ``web/v2``. The legacy web sync is not configured, so nothing but the page database reaches the page."""
 
     target = "v2"
 
     def __init__(self, build_dir: Path, scratch: Path, out_dir: Path, *, keep_scratch: bool = False) -> None:
         super().__init__(build_dir, scratch, out_dir, keep_scratch=keep_scratch)
-        from covey.state import place
-
         self.base = f"http://localhost:{self.port}"  # The host of the hub's own pairing links.
-        self.bot_id = place.service_key(self.state_dir)
-        self.page_dir = self.home_dir / ".local" / "state" / "covey" / "page" / self.bot_id
-        self.page_socket = place.socket_path(str(self.lock_root), place.service_key(self.page_dir))
-        self.site_dir = scratch / "site"
         self.hub_log = scratch / "hub.log"
-        self.state_log = scratch / "page-state.log"
         self.hub_proc: subprocess.Popen | None = None
         self.log_files = [self.bridge_log, self.hub_log, self.state_log, self.events_file]
 
-    def _static_dir(self) -> Path:
+    def _built_page(self) -> Path:
         for cand in (self.build_dir / "dist-v2", self.build_dir):
             if (cand / "index.html").is_file():
                 return cand
@@ -1326,13 +1406,9 @@ class V2Env(IsolatedEnv):
     def _bridge_env(self) -> dict[str, str]:
         env = super()._bridge_env()
         del env["COVEY_WEB_CONFIG"]
-        env["PYTHONPATH"] = str(self.site_dir)
         return env
 
     def _start_page(self) -> None:
-        self._static_dir()  # A missing build is said before anything starts.
-        self.site_dir.mkdir(mode=0o700)
-        (self.site_dir / "sitecustomize.py").write_text(ACCOUNT_HOME_SITE.format(home=str(self.home_dir)), encoding="utf-8")
         services = self.data_home / "bridge-services" / "services"  # Where the hub finds its bots, as the Manager writes them.
         services.mkdir(parents=True, mode=0o700)
         (services / f"{self.bot_id}.json").write_text(json.dumps({
@@ -1341,31 +1417,8 @@ class V2Env(IsolatedEnv):
             "state_dir": str(self.state_dir),
             "environment": {"COVEY_DATA_HOME": str(self.data_home), "COVEY_LOCK_ROOT": str(self.lock_root)},
         }), encoding="utf-8")
-        self._start_page_db()
         self.start_hub()
         self.cookie = self._pair()
-
-    def _start_page_db(self) -> None:
-        """The page database's state service, with the arguments ``covey/service/state_host.py`` starts it with."""
-        from covey.state import client as state_client
-
-        self.page_dir.mkdir(parents=True, mode=0o700)
-        proc = self.guard.spawn(
-            "page-state",
-            [PYTHON, "-B", str(REPO / "bin" / "covey_state.py"), "serve",
-             "--state-dir", str(self.page_dir), "--lock-root", str(self.lock_root)],
-            env=self._bridge_env(), log_path=self.state_log,
-        )
-
-        def _warm() -> bool:
-            if proc.poll() is not None:
-                raise RuntimeError(f"page state service exited early rc={proc.returncode}:\n{_log_tail(self.state_log)}")
-            try:
-                return bool(state_client.ping(self.page_socket).get("warm"))
-            except (state_client.Unreachable, state_client.Refused):
-                return False
-
-        _wait_condition(_warm, timeout_s=30.0, interval_s=0.05, label="page state service warm")
 
     def start_hub(self) -> float:
         """Start (or start the successor of) the real ``covey-hub`` and return monotonic time when it serves the bot."""
@@ -1375,7 +1428,7 @@ class V2Env(IsolatedEnv):
         proc = self.guard.spawn(
             "hub",
             [PYTHON, "-B", str(Path(__file__).resolve()), "_hub",
-             str(self.data_home), str(self.lock_root), str(self._static_dir())],
+             str(self.data_home), str(self.lock_root), str(self._built_page())],
             env=env, log_path=self.hub_log,
         )
 
@@ -1413,10 +1466,14 @@ class V2Env(IsolatedEnv):
         name, _, value = headers["set-cookie"].split(";", 1)[0].partition("=")
         return name, value
 
+    def op_record(self, op_id: str) -> dict:
+        from covey.state import client as state_client
+
+        found = state_client.request(self.page_socket, "table.get",
+                                     {"table": "workflows", "key": {"kind": "page_op", "wf_id": op_id}})
+        return found["row"] if found["found"] else {}
+
     def _topic_served(self) -> bool:
-        real_home = _real_passwd_home()
-        if real_home is not None and (real_home / ".local" / "state" / "covey" / "page" / self.bot_id).exists():
-            raise RuntimeError("isolation guard failed: the page database reached the account's real home")
         status, _, _ = _http_json(self.base, f"/api/v1/topics/{self.topic_id}", headers=self.api_headers(), timeout=5.0)
         return status == 200
 
@@ -1549,6 +1606,24 @@ def _wait_cli_event(env: IsolatedEnv, after_count: int, event_name: str, timeout
     return _wait_condition(_check, timeout_s=timeout_s, interval_s=0.03, label=f"cli event {event_name}")
 
 
+class ExitWatch:
+    """When each of ``pids`` was gone, noted by a thread of its own: what the page is waited for meanwhile does not count in."""
+
+    def __init__(self, *pids: int) -> None:
+        self._gone: dict[int, float] = {}
+        for pid in pids:
+            threading.Thread(target=self._watch, args=(pid,), name=f"e2e-exit-{pid}", daemon=True).start()
+
+    def _watch(self, pid: int) -> None:
+        while _pid_alive(pid):
+            time.sleep(0.01)
+        self._gone[pid] = time.monotonic()
+
+    def gone_at(self, pid: int, timeout_s: float = 30.0) -> float:
+        _wait_condition(lambda: pid in self._gone, timeout_s=timeout_s, label=f"process {pid} gone")
+        return self._gone[pid]
+
+
 def _launch_browser(pw, browser_path: str = "", launch_env: dict[str, str] | None = None):
     from covey.core import browser_env
 
@@ -1605,20 +1680,9 @@ class OldPage:
         """What the task got, as the owner typed it: this page's rich-text composer may send ``[`` as the Markdown ``\\[``."""
         return re.sub(r"\\([\[\]])", r"\1", got)
 
-    def wait_op_done(self, op_id: str, timeout_s: float = SHOWN_WITHIN_S) -> float:
-        def _settled():
-            try:
-                row = self.env.get_outbox(op_id)
-            except (OSError, urllib.error.URLError, ValueError):
-                return None
-            return row if str(row.get("state") or "") in ("done", "failed") else None
-        row = _wait_condition(_settled, timeout_s=timeout_s, interval_s=0.04, label=f"outbox {op_id} settled")
-        if row["state"] != "done":
-            raise RuntimeError(f"outbox {op_id} failed: {row}")
-        return time.monotonic()
-
-    def op_state(self, op_id: str) -> str:
-        return str(self.env.get_outbox(op_id).get("state") or "")
+    def wait_queued(self, op_id: str) -> str:
+        """What the page says of an operation no Bridge has taken yet: this one has no line for it."""
+        return ""
 
     def _pill(self) -> str:
         return self.page.evaluate(PILL_TEXT_JS)
@@ -1645,9 +1709,8 @@ class OldPage:
     def wait_said(self, job_key: str, text: str) -> None:
         self._wait_feed(text, timeout_s=20.0)
 
-    def wait_question_closed(self) -> None:
-        _wait_condition(lambda: self.page.locator(".qc button.opt").count() == 0, timeout_s=10.0, interval_s=0.05,
-                        label="question card closed")
+    def wait_question_closed(self) -> float:
+        return _poll_page(self.page, lambda: self.page.locator(".qc button.opt").count() == 0, 10.0, "question card closed")
 
 
 V2_CARD_JS = """(key) => {
@@ -1720,21 +1783,11 @@ class V2Page(OldPage):
     def as_typed(got: str) -> str:
         return got
 
-    def op_state(self, op_id: str) -> str:
-        row = self.page.locator(f'[data-page-op-id="{op_id}"]')
-        return str(row.first.get_attribute("data-page-op-state")) if row.count() else ""
-
-    def op_line(self, op_id: str) -> str:
-        return " ".join(self.page.locator(f'[data-page-op-id="{op_id}"]').first.inner_text().split())
-
-    def wait_op_done(self, op_id: str, timeout_s: float = SHOWN_WITHIN_S) -> float:
-        """Until the page's own receipt line of the operation says it is done (已办完)."""
-        def _settled() -> bool:
-            state = self.op_state(op_id)
-            if state in ("failed", "expired", "uncertain"):
-                raise RuntimeError(f"page_op {op_id} ended {state}: {self.op_line(op_id)}")
-            return state == "done"
-        return _poll_page(self.page, _settled, timeout_s, f"page_op {op_id} done")
+    def wait_queued(self, op_id: str) -> str:
+        """Until the page's own receipt line shows the operation as taken and waiting; what that line says."""
+        line = self.page.locator(f'[data-page-op-id="{op_id}"][data-page-op-state="accepted"]').first
+        line.wait_for(state="visible", timeout=10000)
+        return " ".join(line.inner_text().split())
 
     def _card(self, job_key: str) -> dict:
         return self.page.evaluate(V2_CARD_JS, job_key)
@@ -1759,9 +1812,9 @@ class V2Page(OldPage):
     def wait_said(self, job_key: str, text: str) -> None:
         _poll_page(self.page, lambda: text in self._card(job_key)["text"], 20.0, f"{job_key} shows the words sent")
 
-    def wait_question_closed(self) -> None:
-        _wait_condition(lambda: self.page.locator('[data-question-status="open"]').count() == 0, timeout_s=10.0,
-                        interval_s=0.05, label="question card closed")
+    def wait_question_closed(self) -> float:
+        return _poll_page(self.page, lambda: self.page.locator('[data-question-status="open"]').count() == 0, 10.0,
+                          "question card closed")
 
 
 SWITCH_AFTER_CLICK_S = (0.03, 0.06, 0.1)  # When a Bridge switch begins after the click on Stop, one after another.
@@ -1797,7 +1850,7 @@ class Trials:
         """A long task sent from the page and shown running there: its job key and its CLI's pid."""
         mark = len(self.env.read_events())
         _, resp = self.ui.say(f"[E2E:hold:{seconds}] {words}")
-        self.ui.wait_op_done(resp["op_id"])
+        self.env.wait_op_done(resp["op_id"])
         cli = _wait_cli_event(self.env, mark, "cli_running")
         job_key = f"web-{resp['op_id']}"
         self.ui.wait_running(job_key)
@@ -1814,7 +1867,7 @@ class Trials:
         text = f"[E2E:finish:220:{marker}] 发话与跑完基线 {marker}"
         t_send, resp = self.ui.say(text)
         accept = self.add("say.accept", t_send, resp["mono"])
-        self.ui.wait_op_done(resp["op_id"])
+        self.env.wait_op_done(resp["op_id"])
         # The job record on disk is what makes a message queued, not the receipt alone.
         job_file = self.job_file(resp["op_id"])
         _wait_condition(job_file.is_file, timeout_s=10.0, interval_s=0.02, label=f"job file {job_file.name}")
@@ -1829,45 +1882,44 @@ class Trials:
             raise RuntimeError(f"the task got other words than the page sent: {got!r}")
         self.shot("say-finished")
 
+    def _timed_stop(self, prefix: str, job_key: str, cli_pid: int) -> None:
+        """Click Stop: when the page says 已停, and when the task's CLI and its runner were gone, each from the click on its own."""
+        runner_pid = self._runner_pid(job_key)
+        exits = ExitWatch(cli_pid, runner_pid)
+        t_click, resp = self.ui.stop()
+        self.add(prefix + "accept", t_click, resp["mono"])
+        self.add(prefix + "display", t_click, self.ui.wait_stopped(job_key))
+        self.add(prefix + "runner_exit", t_click, exits.gone_at(cli_pid))
+        self.add(prefix + "runner_process_exit", t_click, exits.gone_at(runner_pid))
+        self.env.wait_op_done(resp["op_id"])
+
     def stop(self, i: int) -> None:
         """Stopped as soon as the page shows it running, while its task runner may still be loading what a click needs."""
         job_key, cli_pid = self.hold(f"停止基线第 {i} 轮")
-        runner_pid = self._runner_pid(job_key)
         self.shot("running")
-        t_click, resp = self.ui.stop()
-        self.add("stop.accept", t_click, resp["mono"])
-        self.ui.wait_op_done(resp["op_id"])
-        self.add("stop.display", t_click, self.ui.wait_stopped(job_key))
-        _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.04, label="fake cli exited")
-        self.add("stop.runner_exit", t_click, time.monotonic())
-        _wait_condition(lambda: not _pid_alive(runner_pid), timeout_s=30.0, interval_s=0.04, label="task runner exited")
-        self.add("stop.runner_process_exit", t_click, time.monotonic())
+        self._timed_stop("stop.", job_key, cli_pid)
         self.shot("stopped")
 
     def stop_settled(self, i: int) -> None:
         """Stopped after the task has run a while, its task runner done loading (``PARTS_DELAY`` and the load itself)."""
         job_key, cli_pid = self.hold(f"跑稳后停止第 {i} 轮")
         self.ui.page.wait_for_timeout(SETTLED_AFTER_S * 1000)
-        t_click, _ = self.ui.stop()
-        self.add("stop.settled_display", t_click, self.ui.wait_stopped(job_key))
-        _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.04, label="settled task's cli exited")
-        self.add("stop.settled_runner_exit", t_click, time.monotonic())
+        self._timed_stop("stop.settled_", job_key, cli_pid)
 
     def answer(self, i: int) -> None:
         mark = len(self.env.read_events())
         marker = f"ask-{i}-{int(time.time() * 1000) % 100000}"
         _, said = self.ui.say(f"[E2E:ask:{marker}] 问题卡答题基线第 {i} 轮")
-        self.ui.wait_op_done(said["op_id"])
+        self.env.wait_op_done(said["op_id"])
         _wait_cli_event(self.env, mark, "question_asked")
         mark = len(self.env.read_events())
         t_submit, resp = self.ui.answer_first_option()
         self.add("answer.accept", t_submit, resp["mono"])
-        self.ui.wait_op_done(resp["op_id"])
+        self.env.wait_op_done(resp["op_id"])
         self.add("answer.cli_received", t_submit, _wait_cli_event(self.env, mark, "question_answered")["mono"])
-        # Converged when the open options are gone and the continuation's answer is on the page.
-        t_shown = self.ui.wait_finished(f"已按你的选择完成验收处理（ask:{marker}）")
-        self.ui.wait_question_closed()
-        self.add("answer.converged", t_submit, t_shown)
+        # Converged when the continuation's answer is on the page and the open options are gone, whichever comes last.
+        self.ui.wait_finished(f"已按你的选择完成验收处理（ask:{marker}）")
+        self.add("answer.converged", t_submit, self.ui.wait_question_closed())
 
     def stop_while_down(self, i: int) -> None:
         """Task running -> Bridge gone -> Stop clicked meanwhile -> new Bridge: it has to stop and the page has to say so."""
@@ -1897,9 +1949,9 @@ class Trials:
             t_click, resp = self.ui.stop()
             # The task runner is on its own while no Bridge runs: neither page can stop it by itself.
             alive = _pid_alive(cli_pid)
-            state_while_down = self.ui.op_state(resp["op_id"])
+            state_while_down, shown_while_down = self.env.op_record(resp["op_id"])["state"], self.ui.wait_queued(resp["op_id"])
             t_up = self.env.start_bridge()
-            self.ui.wait_op_done(resp["op_id"], timeout_s=45.0)
+            self.env.wait_op_done(resp["op_id"], timeout_s=45.0)
             t_shown = self.ui.wait_stopped(job_key)
             _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="runner stopped after restart")
         finally:
@@ -1911,6 +1963,7 @@ class Trials:
             "bridge_downtime_ms": self.add("restart.bridge_downtime", t_down, t_up),
             "op_accept_during_outage_ms": self.add("restart.op_accept", t_click, resp["mono"]),
             "op_state_during_outage": state_while_down,
+            "op_shown_during_outage": shown_while_down,
             "op_converged_after_restart_ms": self.add("restart.op_converged", t_click, t_shown),
             "runner_alive_during_outage": alive,
             "read_probes_ok": reads["ok"],
@@ -1918,15 +1971,16 @@ class Trials:
         })
 
     def finish_while_down(self, i: int) -> None:
-        """A task that ends while no Bridge runs: how long until the page says so."""
+        """A task that ends while no Bridge runs, told to only once the Bridge is gone: how long until the page says so."""
         mark = len(self.env.read_events())
         marker = f"outage-fin-{i}-{int(time.time() * 1000) % 100000}"
-        _, resp = self.ui.say(f"[E2E:finish:1800:{marker}] 换版中跑完 {marker}")
-        self.ui.wait_op_done(resp["op_id"])
+        _, resp = self.ui.say(f"[E2E:finish_told:{marker}] 换版中跑完 {marker}")
+        self.env.wait_op_done(resp["op_id"])
         self.ui.wait_running(f"web-{resp['op_id']}")
         self.env.stop_bridge()
+        told_file(self.env.events_file, marker).touch()
         cli = _wait_cli_event(self.env, mark, "cli_result", timeout_s=20.0)
-        needle = f"基线任务已完成（finish:1800:{marker}）"
+        needle = f"基线任务已完成（finish_told:{marker}）"
         t_shown = None
         with contextlib.suppress(TimeoutError):
             t_shown = self.ui.wait_finished(needle, timeout_s=max(0.1, self.gap_s))
@@ -1948,14 +2002,18 @@ class Trials:
             told.append(time.monotonic())
 
         timer = threading.Timer(delay, _switch)
-        t_click, resp = self.ui.stop(at_click=timer.start)
+        try:
+            t_click, resp = self.ui.stop(at_click=timer.start)
+        except BaseException:
+            timer.cancel()  # A Bridge started for what comes next must not get this trial's signal.
+            raise
         timer.join()
         # Told once, as a real switch does: a second SIGTERM on top of the first can hang the Bridge's shutdown.
         _wait_condition(lambda: self.env.bridge_proc.poll() is not None, timeout_s=15.0, label="the Bridge told to go")
         self.env.stop_bridge()
-        state_at_exit, alive_at_exit = self.ui.op_state(resp["op_id"]), _pid_alive(cli_pid)
+        state_at_exit, alive_at_exit = self.env.op_record(resp["op_id"])["state"], _pid_alive(cli_pid)
         self.env.start_bridge()
-        self.ui.wait_op_done(resp["op_id"], timeout_s=45.0)
+        self.env.wait_op_done(resp["op_id"], timeout_s=45.0)
         t_shown = self.ui.wait_stopped(job_key)
         _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="runner stopped after switch")
         self.switches.append({
@@ -1996,7 +2054,7 @@ class V2Trials(Trials):
         old = self.env.drain_hub()
         t_up = self.env.start_hub()
         t_live = self._wait_reconnected(sockets, hellos)
-        self.ui.wait_op_done(resp["op_id"])
+        self.env.wait_op_done(resp["op_id"])
         t_shown = self.ui.wait_stopped(job_key)
         _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="runner stopped over handover")
         old.wait(timeout=10.0)
@@ -2030,18 +2088,22 @@ class V2Trials(Trials):
         t_retry, resp = self.ui._op(page.locator(f'[data-retry-same-op="{op_id}"]').first, "say")
         if resp["op_id"] != op_id:
             raise RuntimeError(f"retried as another operation: {resp['op_id']} instead of {op_id}")
-        self.ui.wait_op_done(op_id)
+        self.env.wait_op_done(op_id)
         t_shown = self.ui.wait_finished(f"基线任务已完成（finish:220:{marker}）")
+        jobs_made = len(list((self.env.state_dir / "jobs").glob("web-*.json"))) - jobs
+        if jobs_made != 1:
+            raise RuntimeError(f"one message sent again made {jobs_made} tasks")
         self.handovers[-1].update(
             gap_say_same_op_retried=True,
-            gap_say_jobs_made=len(list((self.env.state_dir / "jobs").glob("web-*.json"))) - jobs,
+            gap_say_jobs_made=jobs_made,
             gap_say_draft_left=page.locator(f'[data-topic-input="{self.env.topic_id}"]').input_value() == text,
             gap_say_retry_to_finished_ms=self.add("hub.gap_say_finished", t_retry, t_shown),
         )
         self.ui.fill("")
 
     def no_false_offline(self, open_for_s: float = 45.0) -> None:
-        """A page left open past its 30 s offline limit under a healthy Bridge must not call that Bridge offline."""
+        """A page left open past its 30 s offline limit under a healthy Bridge must not call that Bridge offline. The trials it
+        was open for count: only heartbeats keep the notice away, whatever else the page is sent."""
         page = self.ui.page
         page.wait_for_timeout(max(0.0, open_for_s - (time.monotonic() - self.ui.opened)) * 1000.0)
         if page.locator("[data-bridge-banner]").count():
@@ -2059,12 +2121,11 @@ class V2Trials(Trials):
         banner.wait_for(state="visible", timeout=70000)
         t_banner = time.monotonic()
         t_click, resp = self.ui.stop()
-        _poll_page(page, lambda: self.ui.op_state(resp["op_id"]) == "accepted", 10.0, "the queued stop's receipt line")
-        words, line = " ".join(banner.inner_text().split()), self.ui.op_line(resp["op_id"])
+        line, words = self.ui.wait_queued(resp["op_id"]), " ".join(banner.inner_text().split())
         alive = _pid_alive(cli_pid)
         self.shot("offline-stop-queued")
         t_up = self.env.start_bridge()
-        self.ui.wait_op_done(resp["op_id"], timeout_s=45.0)
+        self.env.wait_op_done(resp["op_id"], timeout_s=45.0)
         t_shown = self.ui.wait_stopped(job_key)
         _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="runner stopped after outage")
         banner.wait_for(state="hidden", timeout=30000)
@@ -2103,13 +2164,14 @@ def run_e2e(build_dir: Path, out_dir: Path, *, target: str = "old", runs: int = 
 
     try:
         env.start()
-        with sync_playwright() as pw:
-            chromium = _launch_browser(pw, browser_path, launch_env=env.browser_env())
-            context = chromium.new_context(
-                locale="zh-CN",
-                timezone_id="Asia/Shanghai",
-                viewport={"width": 1440, "height": 900},
-            )
+        with (
+            _scoped_environ({"TMPDIR": str(env.tmp_dir)}),  # Where the browser driver puts the browser's profile.
+            sync_playwright() as pw,
+            contextlib.closing(_launch_browser(pw, browser_path, launch_env=env.sandbox_env())) as chromium,
+            contextlib.closing(chromium.new_context(
+                locale="zh-CN", timezone_id="Asia/Shanghai", viewport={"width": 1440, "height": 900},
+            )) as context,
+        ):
             page = context.new_page()
             page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
             ui = page_type(env, page)
@@ -2135,8 +2197,6 @@ def run_e2e(build_dir: Path, out_dir: Path, *, target: str = "old", runs: int = 
                 failure = f"{type(exc).__name__}: {textwrap.shorten(str(exc), 500, placeholder='…')}"
                 with contextlib.suppress(Exception):
                     trials.shot("failure")
-            context.close()
-            chromium.close()
 
         saved_logs = env.copy_logs()
         # Parse Bridge logs through scripts/bridge_timing.py so log-level web_op/web_sync metrics are included.
@@ -2154,7 +2214,7 @@ def run_e2e(build_dir: Path, out_dir: Path, *, target: str = "old", runs: int = 
             "saved_logs": saved_logs,
             "screenshots": trials.shots,
             "stop": trials.bucket("stop", "accept", "display", "runner_exit", "runner_process_exit",
-                                  "settled_display", "settled_runner_exit"),
+                                  "settled_accept", "settled_display", "settled_runner_exit", "settled_runner_process_exit"),
             "say": trials.bucket("say", "accept", "enqueue", "accept_to_enqueue"),
             "answer": trials.bucket("answer", "accept", "cli_received", "converged"),
             "finish": trials.bucket("finish", "display"),
@@ -2194,9 +2254,8 @@ def run_e2e(build_dir: Path, out_dir: Path, *, target: str = "old", runs: int = 
                 env.copy_logs()
         if not keep_scratch:
             shutil.rmtree(scratch, ignore_errors=True)
-        # Attach cleanup audit to stderr if anything survived.
-        if cleanup_report["survivors"] or cleanup_report["leftover_processes"] or cleanup_report["port_still_listening"]:
-            sys.stderr.write(f"WARNING: left over after cleanup: {cleanup_report}\n")
+        if left_behind(cleanup_report):
+            sys.stderr.write(f"error: left over after cleanup: {cleanup_report}\n")
 
 
 # -- High-load 18,700-record web push & page-DB reconcile performance regression gate -----------------------
@@ -2837,15 +2896,16 @@ def evaluate_gates(report: dict) -> dict:
             ("finish_display_p90_ms", (e2e.get("finish") or {}).get("display_ms"), "p90"),
         )
         for name, bucket, stat in e2e_specs:
-            if isinstance(bucket, dict) and stat in bucket:
-                val = float(bucket[stat])
-                limit = E2E_TARGETS[name]
-                e2e_checks.append({"name": name, "actual": val, "limit": limit, "unit": "ms", "passed": val <= limit})
+            # A target nothing was measured for is missed. Below ten samples no rank is a p90 (of three it would be the
+            # middle one), so the slowest is held to that limit.
+            val = None if bucket is None else float(bucket["max" if stat == "p90" and bucket["n"] < 10 else stat])
+            limit = E2E_TARGETS[name]
+            e2e_checks.append({"name": name, "actual": val, "limit": limit, "unit": "ms", "passed": val is not None and val <= limit})
         if "failure" in e2e:
             checks.append({"name": "trials_completed", "actual": float(bool(e2e["failure"])), "limit": 1.0, "unit": "failed",
                            "passed": not e2e["failure"]})
         if "cleanup" in e2e:
-            left = len(e2e["cleanup"]["leftover_processes"]) + int(e2e["cleanup"]["port_still_listening"])
+            left = left_behind(e2e["cleanup"])
             checks.append({"name": "sandbox_leftovers", "actual": float(left), "limit": 1.0, "unit": "left", "passed": left == 0})
     enforced = checks + (e2e_checks if e2e.get("target") == "v2" else [])
     return {
@@ -2890,6 +2950,7 @@ def _format_summary_text(report: dict) -> str:
             ("stop.display_ms", (e2e.get("stop") or {}).get("display_ms")),
             ("stop.runner_process_exit_ms", (e2e.get("stop") or {}).get("runner_process_exit_ms")),
             ("stop.settled_display_ms", (e2e.get("stop") or {}).get("settled_display_ms")),
+            ("stop.settled_runner_process_exit_ms", (e2e.get("stop") or {}).get("settled_runner_process_exit_ms")),
             ("say.accept_ms", (e2e.get("say") or {}).get("accept_ms")),
             ("say.enqueue_ms", (e2e.get("say") or {}).get("enqueue_ms")),
             ("answer.accept_ms", (e2e.get("answer") or {}).get("accept_ms")),
@@ -2939,18 +3000,25 @@ def _format_summary_text(report: dict) -> str:
     if isinstance(gates, dict) and gates.get("e2e_targets"):
         mode_note = "enforced" if gates.get("e2e_targets_enforced") else "advisory on target=old"
         t_rows = [
-            (c["name"], f"{c['actual']:.2f} {c['unit']}", f"<= {c['limit']:.2f} {c['unit']}", "PASS" if c["passed"] else "MISS")
+            (c["name"], "no samples" if c["actual"] is None else f"{c['actual']:.2f} {c['unit']}",
+             f"<= {c['limit']:.2f} {c['unit']}", "PASS" if c["passed"] else "MISS")
             for c in gates["e2e_targets"]
         ]
         lines += ["", f"E2E Blueprint Targets ({mode_note})", bt.table(t_rows, ("target", "actual", "limit", "status"))]
     return "\n".join(lines)
 
 
-def _install_signal_exit() -> None:
+@contextlib.contextmanager
+def _exit_on_signals():
+    """SIGTERM and SIGINT leave through every ``finally`` for the time of a ``with``; the handlers of before come back after."""
     def _handle(signum, _frame):
         raise SystemExit(128 + signum)
-    signal.signal(signal.SIGTERM, _handle)
-    signal.signal(signal.SIGINT, _handle)
+    before = {number: signal.signal(number, _handle) for number in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
 
 
 def main(argv=None) -> int:
@@ -2969,7 +3037,8 @@ def main(argv=None) -> int:
         p.add_argument("--out", type=Path, required=True, help="output directory for JSON report and collected logs")
         p.add_argument("--scratch-dir", type=Path, default=None, help="override local temp base dir (default: /var/tmp)")
         p.add_argument("--keep-scratch", action="store_true", help="preserve scratch directory for debugging")
-        p.add_argument("--enforce-gates", action="store_true", help="exit 1 if any enforced redline gate fails")
+        p.add_argument("--enforce-gates", action="store_true",
+                       help="exit 1 if any enforced redline gate fails (a run that stopped or left something behind always does)")
 
     p_e2e = sub.add_parser("e2e", help="run real-process + headless Chromium 5-metric E2E baseline (use browser_env.playwright_python())")
     _add_common(p_e2e)
@@ -3011,8 +3080,11 @@ def main(argv=None) -> int:
     p_clean.add_argument("--scratch-dir", type=Path, default=None, help="additional scratch root to scan")
 
     args = parser.parse_args(args_list)
-    _install_signal_exit()
+    with _exit_on_signals():
+        return _run_command(args, parser)
 
+
+def _run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.cmd == "cleanup":
         extra = [args.scratch_dir.expanduser().resolve()] if args.scratch_dir else None
         swept = sweep_stale_orphans(extra)
@@ -3065,6 +3137,8 @@ def main(argv=None) -> int:
     print(f"\nReport written to: {report_path}")
     if report.get("e2e", {}).get("failure"):
         print(f"error: the trials stopped at: {report['e2e']['failure']}", file=sys.stderr)
+        return 1
+    if "e2e" in report and left_behind(report["e2e"]["cleanup"]):  # Said on stderr by run_e2e.
         return 1
     if args.enforce_gates and not report["gates"]["passed"]:
         return 1
