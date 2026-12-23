@@ -149,8 +149,9 @@ class FakeCliProtocolTest(unittest.TestCase):
                     pass
                 self.assertIn("finish_told:outage-1", row["result"])
             finally:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=5)
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait(timeout=5)
                 for stream in (proc.stdin, proc.stdout, proc.stderr):
                     stream.close()
 
@@ -540,12 +541,12 @@ class StopTimingTest(unittest.TestCase):
     """What a stop trial writes down, with real processes and a page that is slow to say so."""
 
     def setUp(self):
-        self.procs = [_sleeper(), _sleeper()]
+        self.procs: list[subprocess.Popen] = []
         self.addCleanup(self._kill)
         self.ui, self.env = mock.Mock(), mock.Mock()
         self.trials = page_e2e.Trials(self.env, self.ui, 0.0)
-        for name, value in (("shot", None), ("hold", ("web-op1", self.procs[0].pid)), ("_runner_pid", self.procs[1].pid)):
-            patch = mock.patch.object(self.trials, name, return_value=value)
+        for name in ("shot", "hold", "_runner_pid"):
+            patch = mock.patch.object(self.trials, name)
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -553,6 +554,13 @@ class StopTimingTest(unittest.TestCase):
         for proc in self.procs:
             proc.kill()
             proc.wait()
+
+    def _run_task(self) -> None:
+        """The CLI and task runner of the next trial, in place of the last one's."""
+        self._kill()
+        self.procs = [_sleeper(), _sleeper()]
+        self.trials.hold.return_value = ("web-op1", self.procs[0].pid)
+        self.trials._runner_pid.return_value = self.procs[1].pid
 
     def _slow_page(self) -> None:
         def _click(at_click=None):
@@ -570,9 +578,7 @@ class StopTimingTest(unittest.TestCase):
     def test_exits_are_timed_apart_from_what_the_page_shows(self):
         for step, prefix in ((self.trials.stop, "stop."), (self.trials.stop_settled, "stop.settled_")):
             with self.subTest(step=prefix):
-                self.procs[:] = [_sleeper(), _sleeper()]
-                self.trials.hold.return_value = ("web-op1", self.procs[0].pid)
-                self.trials._runner_pid.return_value = self.procs[1].pid
+                self._run_task()
                 self._slow_page()
                 step(1)
                 got = {name: self.trials.samples[prefix + name] for name in ("display", "runner_exit", "runner_process_exit")}
@@ -585,6 +591,7 @@ class StopTimingTest(unittest.TestCase):
             at_click()
             raise RuntimeError("the page refused")
 
+        self._run_task()
         self.ui.stop.side_effect = _click
         self.env.bridge_proc.pid = self.procs[1].pid
         with self.assertRaisesRegex(RuntimeError, "the page refused"):

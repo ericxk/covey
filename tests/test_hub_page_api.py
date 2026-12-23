@@ -2407,6 +2407,21 @@ class HubHeartbeatTest(unittest.TestCase):
         asyncio.run(hub.refresh_unread_bridges())
         self.assertEqual(self._online(page), [False])
 
+    def test_a_re_read_that_breaks_does_not_end_the_offline_checks(self):
+        hub = types.SimpleNamespace(draining=False, ws_hub=mock.Mock())
+        rounds = 0
+
+        async def _re_read() -> None:
+            nonlocal rounds
+            rounds += 1
+            hub.draining = rounds == 2
+            raise KeyError("unforeseen")
+
+        hub.ws_hub.refresh_unread_bridges = _re_read
+        with mock.patch.object(hub_server, "BRIDGE_LIVENESS_INTERVAL", 0.0), self.assertLogs(hub_server.__name__, "WARNING"):
+            asyncio.run(hub_server.HubServer._bridge_liveness_loop(hub))  # type: ignore[arg-type]
+        self.assertEqual(hub.ws_hub.check_bridge_liveness.call_count, 2)
+
     def test_a_page_that_said_hello_before_the_first_read_gets_that_heartbeat(self):
         hub, bridges = self._hub(self._beat(), bot_ids=())
         page = _CapSession()

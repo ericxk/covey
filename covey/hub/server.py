@@ -265,7 +265,10 @@ class HubServer:
             if self.draining:
                 return
             self.ws_hub.check_bridge_liveness()
-            await self.ws_hub.refresh_unread_bridges()
+            try:
+                await self.ws_hub.refresh_unread_bridges()
+            except Exception as exc:  # noqa: BLE001 - without this loop a silent Bridge is never pushed as offline
+                _LOG.warning("hub bridge heartbeat re-read failed: %s: %s", type(exc).__name__, exc)
 
     async def start(self) -> None:
         """Bind loopback HTTP, optional public HTTPS, 0600 ctrl UDS and 0600 tunnel UDS."""
