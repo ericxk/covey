@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpLeft, X } from 'lucide-react';
-import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
+import { BRANCH_LONG_SOURCE_ROUNDS, type SnapshotProject, type SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useCatalogRow, useSettings, useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
 import { usePaneLocation, usePaneNavigate } from './PaneContext';
@@ -13,6 +13,9 @@ import { LaunchNote, LaunchPanel } from './LaunchPanel';
 import { BREAK_KEY, SEND_KEY } from './composerText';
 import {
   branchOriginLabel,
+  branchOriginPath,
+  branchOriginWord,
+  branchSourceOf,
   clearBranchDraft,
   clipBranchExcerpt,
   parseBranchParams,
@@ -48,10 +51,12 @@ const NewTopicPage: React.FC = () => {
     [parsed.fromTopic, snap?.topics],
   );
   const catalogRow = useCatalogRow(parsed.fromTopic);
-  const localRepos = sourceTopic?.repos?.length
-    ? sourceTopic.repos
-    : (locState?.branchSource?.repos ?? savedDraft?.source?.repos ?? []);
-  const needSourceTurns: boolean = Boolean(parsed.fromTopic && !localRepos.length);
+  // 管家和负责人的对话（kind 才有）：名称、链接和仓库都不看话题记录，后端只带它们自己声明用的仓库
+  const knownSource: BranchSourceHint | undefined = sourceTopic
+    ? branchSourceOf(sourceTopic)
+    : (locState?.branchSource ?? savedDraft?.source);
+  const localRepos = knownSource?.repos ?? [];
+  const needSourceTurns: boolean = Boolean(parsed.fromTopic && !localRepos.length && !knownSource?.kind);
   const { data: sourceTurns } = useTurns(parsed.fromTopic, needSourceTurns);
 
   const [picked, setPicked] = useState<string>(parsed.projectKey || sourceTopic?.project_key || '');
@@ -136,13 +141,20 @@ const NewTopicPage: React.FC = () => {
     );
   }
 
-  const sourceHint: BranchSourceHint | null = parsed.fromTopic
-    ? {
-        key: parsed.fromTopic,
-        number: sourceTopic?.number ?? sourceTurns?.topic?.number ?? locState?.branchSource?.number ?? savedDraft?.source?.number ?? catalogRow?.number ?? null,
-        title: sourceTopic?.title || sourceTurns?.topic?.title || locState?.branchSource?.title || savedDraft?.source?.title || catalogRow?.title || '',
-      }
-    : null;
+  const sourceProject: string = knownSource?.kind === 'lead' ? (knownSource.project_key ?? '') : '';
+  const sourceHint: BranchSourceHint | null = !parsed.fromTopic
+    ? null
+    : knownSource?.kind
+      ? {
+          ...knownSource,
+          key: parsed.fromTopic,
+          title: (snap?.projects ?? []).find((p: SnapshotProject) => p.key === sourceProject)?.title ?? '',
+        }
+      : {
+          key: parsed.fromTopic,
+          number: sourceTopic?.number ?? sourceTurns?.topic?.number ?? locState?.branchSource?.number ?? savedDraft?.source?.number ?? catalogRow?.number ?? null,
+          title: sourceTopic?.title || sourceTurns?.topic?.title || locState?.branchSource?.title || savedDraft?.source?.title || catalogRow?.title || '',
+        };
   const sourceLabel: string = sourceHint ? branchOriginLabel(sourceHint) : '';
   const inheritedRepos = localRepos.length ? localRepos : (sourceTurns?.topic?.repos ?? []);
   const inheritedReposText: string = inheritedRepos.length ? repoLabel(inheritedRepos) : '';
@@ -185,8 +197,8 @@ const NewTopicPage: React.FC = () => {
 
   const backTo: string | undefined = desktop
     ? undefined
-    : parsed.fromTopic
-      ? `/topics/${encodeURIComponent(parsed.fromTopic)}`
+    : sourceHint
+      ? branchOriginPath(sourceHint)
       : selectedContainer
         ? `/projects/${encodeURIComponent(selectedContainer.key)}`
         : '/lobby';
@@ -212,7 +224,7 @@ const NewTopicPage: React.FC = () => {
             <div className="lx-from-card" data-testid="new-topic-branch-bar">
               <div className="lx-from-head">
                 <Link
-                  to={`/topics/${encodeURIComponent(sourceHint.key)}`}
+                  to={branchOriginPath(sourceHint)}
                   className="lx-from-link"
                   data-testid="new-topic-branch-origin"
                 >
@@ -225,7 +237,7 @@ const NewTopicPage: React.FC = () => {
                   type="button"
                   className="lx-from-clear"
                   onClick={clearBranchOrigin}
-                  aria-label="移除原话题背景"
+                  aria-label={`移除${branchOriginWord(sourceHint)}背景`}
                   title="改为普通新话题"
                   data-testid="new-topic-branch-clear"
                 >
@@ -239,7 +251,7 @@ const NewTopicPage: React.FC = () => {
                 </div>
               ) : (
                 <div className="lx-from-sub">
-                  静默支线只在网页工作台更新，不往飞书大厅发顶层卡 · AI 按需查阅原话题只读记录{parsed.fromSeq ? ` · 承接第 ${parsed.fromSeq} 轮` : ''}
+                  静默支线只在网页工作台更新，不往飞书大厅发顶层卡 · AI 按需查阅{sourceHint.kind ? `${sourceLabel}最近 ${BRANCH_LONG_SOURCE_ROUNDS} 轮的` : '原话题'}只读记录{parsed.fromSeq ? ` · 承接第 ${parsed.fromSeq} 轮` : ''}
                   {inheritedReposText ? ` · 参考${inheritedReposText}（只读）` : ''}
                 </div>
               )}
@@ -266,7 +278,7 @@ const NewTopicPage: React.FC = () => {
                     className="lx-from-excerpt-x"
                     onClick={() => setDropExcerpt(true)}
                     aria-label="移除摘录"
-                    title="移除该轮摘录（仍保留原话题背景）"
+                    title={`移除该轮摘录（仍保留${branchOriginWord(sourceHint)}背景）`}
                   >
                     <X size={12} aria-hidden="true" />
                   </button>

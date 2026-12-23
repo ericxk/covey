@@ -47,11 +47,12 @@ from pathlib import Path
 from covey.app import answers
 from covey.app.artifacts import write_result_file
 from covey.app.questions import provenance
-from covey.app.butler.butler_handoff import Asked, asked, build_handoff, carry, make_handoff_ref, model_words, summary
+from covey.app.butler.butler_handoff import (EXCERPT_CHARS, Asked, asked, build_handoff, carry, make_handoff_ref, model_words,
+                                             summary)
 from covey.app.memory import memory_proof
 from covey.core import butler, butler_opened, deliveries, handoff_gate, limits, projects, schedules, state_router, triage, turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
-from covey.core.attachments import attachment_block, dedup_attachments, listed_attachments, message_words
+from covey.core.attachments import attachment_block, dedup_attachments, listed_attachments, message_words, quoted_or_kept
 from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history, history_lines, maybe_save_full_text
 from covey.core.jobs import context_for_job, find_job_record, job_field, job_key, records_dir
@@ -59,7 +60,7 @@ from covey.core.locks import resource_lock
 from covey.core.state import Unreadable, epoch_seconds, read_for_write, read_object, write_json
 from covey.core.statuses import OPEN_QUESTIONS, retry_pending, retry_queued
 from covey.core.store import directory_store
-from covey.core.text import cut, kept_lines
+from covey.core.text import cut, cut_middle, kept_lines
 from covey.core.topics import load_topic, remember_topic_message, route_message, topic_file, topic_label
 
 FIELD = "ask_butler"
@@ -573,15 +574,18 @@ def whole_words(record, words, state_dir=None, *, shown="", steered: Asked = Ask
     return whole if whole and " ".join(whole.split()) != " ".join(str(displayed or "").split()) else ""
 
 
-def butler_prompt(text, label, whole, items=(), background="", back=False, *, lead_project=None) -> str:
+def butler_prompt(text, label, whole, items=(), background="", back=False, *, lead_project=None, keep=()) -> str:
     """What the butler's model reads of the handed-on message ``text``: the message itself, then the owner's words whole when
     there is more of them (``whole_words``), then the topic's ``background`` (``wanted``), then the attachments of his message
     (``items``, by the paths the topic got them at: ``carried``), then either ``LEAD_NOTE`` (anti-bounce for a project lead,
     no auto hand-back in phase 1) or, for an ordinary topic's ask with ``back`` and 协作 on, ``BACK_NOTE``; the card and
-    history show ``text`` alone."""
+    history show ``text`` alone. ``keep``: where words too long to stand in it are kept (core/attachments.py quoted_or_kept)."""
+    def quoted(words):
+        return WHOLE_HEAD.format(label=label) + "\n" + "\n".join("> " + line for line in words.split("\n"))
+
     out = text
     if whole:
-        out += "\n\n" + WHOLE_HEAD.format(label=label) + "\n" + "\n".join("> " + line for line in whole.split("\n"))
+        out += "\n\n" + quoted_or_kept(quoted(whole), lambda: quoted(cut_middle(whole, EXCERPT_CHARS, EXCERPT_CHARS // 3)), keep)
     if background:
         out += "\n\n" + BACKGROUND_HEAD.format(label=label) + "\n" + background
     if items:
@@ -693,7 +697,8 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
         items = carried(state, record, chat, steered=steered)
         text = message_text(label, ask["ask"], words)
         prompt = butler_prompt(text, label, full_words, items,
-                               ask.get("background", ""), back=want_back, lead_project=proj or None)
+                               ask.get("background", ""), back=want_back, lead_project=proj or None,
+                               keep=(state, butler.butler_topic_id(chat), f"ask-{path.stem}"))
         ask_ref = make_handoff_ref(
             "ask_butler", from_room=f"lead:{pid}" if (from_lead and pid) else f"topic:{topic}", to_room="butler",
             from_job_key=key, source_message_id=str(record.get("message_id") or ""),

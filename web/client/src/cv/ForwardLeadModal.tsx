@@ -19,7 +19,7 @@ import {
 import { newOpId, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { RouteCloseGuard } from '@/components/ui/portal';
-import { branchOriginLabel } from './branchContext';
+import { branchOriginLabel, branchOriginPath, branchOriginWord } from './branchContext';
 import { topicAllows } from './groups';
 import { isRunning, isWaiting } from './lib';
 import { usePaneNavigate } from './PaneContext';
@@ -256,7 +256,11 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
     [snap?.topics, target.key],
   );
   const originLabel: string = branchOriginLabel(target);
-  const originTitle: string = originTopic?.title || target.title || originLabel;
+  const originWord: string = branchOriginWord(target);
+  // 负责人对话写明是哪个专项的（来源里的标题就是专项名），和话题页「来自」一样
+  const originTitle: string = target.kind
+    ? [originLabel, target.title].filter(Boolean).join(' · ')
+    : originTopic?.title || target.title || originLabel;
   const originMissing: boolean = !originTopic;
   const originRetired: boolean = Boolean(originTopic?.caps?.readonly_reason);
   const originReadOnly: boolean = originMissing || originRetired || Boolean(originTopic && !topicAllows(originTopic, 'say'));
@@ -362,18 +366,18 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
               },
               qc,
             )
-          : { phase: 'failed' as const, message: '当前支线不支持并回原话题' };
+          : { phase: 'failed' as const, message: `当前支线不支持并回${originWord}` };
       if (res.phase === 'done') {
-        const dest = `/topics/${encodeURIComponent(target.key)}`;
+        const dest = branchOriginPath(target);
         toast.success(
           effectiveMode === 'next_turn'
             ? `已附入 ${originLabel} 下一轮背景`
             : `已发给 ${originLabel} 继续`,
-          { action: { label: '去原话题看', onClick: () => paneNav(dest) } },
+          { action: { label: `去${originWord}看`, onClick: () => paneNav(dest) } },
         );
         onClose();
       } else {
-        toast.error(res.message || '并回原话题没成功，请稍后重试');
+        toast.error(res.message || `并回${originWord}没成功，请稍后重试`);
       }
     } finally {
       setSending(false);
@@ -381,22 +385,22 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
   };
 
   const originSub: string = originMissing
-    ? '原话题不在当前列表中（可能已归档），请先打开原话题确认状态后再并回'
+    ? `${originWord}不在当前列表中（可能已归档），请先打开${originWord}确认状态后再并回`
     : originRetired
-      ? '原话题已停用只读，不能直接并回'
+      ? `${originWord}已停用只读，不能直接并回`
       : originReadOnly
-        ? '原话题当前只读，不能并回'
+        ? `${originWord}当前只读，不能并回`
         : originWaiting
-          ? '原话题在等你确认问题；选“立即发给原话题继续”会自动排队等回答完再跑'
+          ? `${originWord}在等你确认问题；选“立即发给${originWord}继续”会自动排队等回答完再跑`
           : originRunning
-            ? '原话题正在运行；选“附入下一轮背景”不打断它，选“立即继续”会排在当前轮后'
-            : '原话题当前空闲，两种并回方式都可用';
+            ? `${originWord}正在运行；选“附入下一轮背景”不打断它，选“立即继续”会排在当前轮后`
+            : `${originWord}当前空闲，两种并回方式都可用`;
 
   const immediateDesc: string = originWaiting
-    ? '原话题正在等你确认问题，发送后会自动排在问题处理完再继续'
+    ? `${originWord}正在等你确认问题，发送后会自动排在问题处理完再继续`
     : originRunning
-      ? '原话题正在运行，发送后会自动排在当前轮次之后继续'
-      : '发送后立即让原话题开启新一轮继续推进';
+      ? `${originWord}正在运行，发送后会自动排在当前轮次之后继续`
+      : `发送后立即让${originWord}开启新一轮继续推进`;
 
   const submitLabel: string = sending
     ? '并回中…'
@@ -420,7 +424,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
         >
           <div className="shm-body">
             <div className="shm-field">
-              <div className="shm-label">目标原话题</div>
+              <div className="shm-label">{target.kind ? '并回到' : '目标原话题'}</div>
               <div className="shm-row shm-row-static" data-testid="bring-back-target">
                 <div className="shm-row-main">
                   <div className="shm-row-title">
@@ -473,8 +477,8 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
                   distilling
                     ? '正在把支线探索压成 300–600 字结论草稿…'
                     : supportsDistill
-                      ? '点右上角「提炼结论」自动生成 300–600 字初稿，或直接写下要带回原话题的结论'
-                      : '写下要带回原话题的结论或摘要'
+                      ? `点右上角「提炼结论」自动生成 300–600 字初稿，或直接写下要带回${originWord}的结论`
+                      : `写下要带回${originWord}的结论或摘要`
                 }
                 onChange={(e) => {
                   editedRef.current = true;
@@ -526,8 +530,8 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
                   >
                     <span className="shm-mode-dot" aria-hidden="true" />
                     <span className="shm-mode-main">
-                      <span className="shm-mode-t">附入原话题下一轮背景（不立刻重跑）</span>
-                      <span className="shm-mode-s">只挂到原话题背景，等你下次在原话题发话时自动带上</span>
+                      <span className="shm-mode-t">附入{originWord}下一轮背景（不立刻重跑）</span>
+                      <span className="shm-mode-s">只挂到{originWord}背景，等你下次在{originWord}发话时自动带上</span>
                     </span>
                   </button>
                   <button
@@ -543,7 +547,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
                   >
                     <span className="shm-mode-dot" aria-hidden="true" />
                     <span className="shm-mode-main">
-                      <span className="shm-mode-t">立即发给原话题继续</span>
+                      <span className="shm-mode-t">立即发给{originWord}继续</span>
                       <span className="shm-mode-s">{immediateDesc}</span>
                     </span>
                   </button>
@@ -560,11 +564,11 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
                 className="shm-btn"
                 onClick={() => {
                   onClose();
-                  paneNav(`/topics/${encodeURIComponent(target.key)}`);
+                  paneNav(branchOriginPath(target));
                 }}
                 data-testid="bring-back-open-origin"
               >
-                去原话题确认
+                去{originWord}确认
               </button>
             ) : null}
             <button
@@ -661,7 +665,7 @@ export const DiscardBranchModal: React.FC<DiscardBranchModalProps> = ({
                 className="shm-ta"
                 value={reason}
                 maxLength={BRANCH_DISCARD_REASON_MAX}
-                placeholder="例如：这个方向的改造成本偏高，已放弃，原话题继续按主方案推进（可留空）"
+                placeholder={`例如：这个方向的改造成本偏高，已放弃，${branchOriginWord(target)}继续按主方案推进（可留空）`}
                 onChange={(e) => setReason(e.target.value)}
                 data-testid="discard-branch-reason"
               />

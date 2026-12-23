@@ -44,7 +44,7 @@ from pathlib import Path
 _log = logging.getLogger(__name__)
 
 from covey.app.access import group_label, readable_group_chat
-from covey.app.butler import config_basis, butler_handoff
+from covey.app.butler import branching, config_basis, butler_handoff
 from covey.app.launch import repo_peers
 from covey.app.project import dispatch_cards
 from covey.app.memory import memory_picks
@@ -56,7 +56,7 @@ from covey.app.butler.butler_model_choice import resolve
 from covey.app.launch_models import available_models
 from covey.cards.topic_card import topic_card
 from covey.app.butler.relay_targets import said_message as said_message_of
-from covey.core import criteria, desk_state, devices, butler, butler_settings, dispatch_records, projects, reply_check, state_adapter, triage, turn_source
+from covey.core import criteria, desk_state, devices, butler, butler_settings, butler_tracks, dispatch_records, projects, reply_check, state_adapter, triage, turn_source
 from covey.core import lead_only, placement
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.store import directory_store
@@ -1239,8 +1239,9 @@ def _duplicate_start_answer(env, sig: StartSignature, request, lead, chat: str) 
     return None
 
 
-def _start(env, request, chat, args, title, prompt, why):
-    """topic_start's work once its arguments are checked and no same call came first: its plan, then ``_open``."""
+def _start(env, request, chat, args, title, prompt, why, branch=None):
+    """topic_start's work once its arguments are checked and no same call came first: its plan, then ``_open``. ``branch``: the
+    conversation the topic is opened from with its context (app/butler/branching.py ``Source``; topic_fork's of the caller's own)."""
     path = record_path(env.state_dir, request)
     record = read_object(path)
     if record.get("answer"):
@@ -1257,6 +1258,8 @@ def _start(env, request, chat, args, title, prompt, why):
             return reply(False, plan)
         if shown:
             plan["basis"] = shown
+        if branch is not None:
+            plan["repos"] = branching.repos(branch, plan.get("repos"))
         # Every new topic starts at once (a plan saved by an older release before a restart keeps its own ``start``).
         plan["start"] = plan["run_mode"] == "direct" and not plan.get("worktree_wanted")
         # No read-only first turn: the butler's and a lead's ``readonly`` was a model's guess that held nothing back
@@ -1284,6 +1287,7 @@ def _start(env, request, chat, args, title, prompt, why):
                 "prompt_head": prompt_head(prompt), "payload_sig": sig.payload_sig, "in_flight": True,
                 **({"project_id": lead[0]} if lead is not None else {}),
                 **said_by(lead),
+                **(branching.fields(branch, time.time()) if branch is not None else {}),
             }
             save(path, record)
     try:
@@ -1370,6 +1374,11 @@ def _open(env, request, path, record, chat, prompt, args):
     root = record["root_message_id"]
     event = {"chat_id": chat, "message_id": root, "root_id": root}
     label = bind_topic(env, app, request, path, record, args, event, config)
+    branched = record.get("branched_from")
+    if branched and not record.get("branch_written"):
+        branching.write(env.state_dir, record)  # Before its first turn, which reads it (switch_handoff.py branch_handoff).
+        record["branch_written"] = True
+        save(path, record)
     failed = _enqueue(env, app, request, record, chat, prompt, event, token, label)
     if failed:
         return reply(False, f"{label or '话题'}已开，但第一轮没有提交：{failed}（话题里也说了）。",
@@ -1379,7 +1388,8 @@ def _open(env, request, path, record, chat, prompt, args):
              else "，话题串的根是顶层一张小卡（用户这条提问下面已经有一个话题串）" if record.get("area_taken") else "")
     twins = repo_peers.duplicates(env.state_dir, record["topic_id"], plan.get("workdir"), title)
     on = f"，在设备 {plan['device_title']} 上" if plan.get("device_title") else ""
-    text = (f"已开 {named}：直接开工{on}{where}" if plan["start"]
+    text = (f"已从{branching.name_of(branched.get('kind'))}分叉出 {named}，带上了那边的对话记录：直接开工{on}{where}" if branched
+            else f"已开 {named}：直接开工{on}{where}" if plan["start"]
             else f"已开 {named}：启动卡在话题里，等用户点开始{on}{where}"
             + ("（运行方式是独立 worktree，由启动卡创建）" if plan["run_mode"] == "worktree" else "")
             + ("（设备上的工作区只能用原目录运行，设置里的独立 worktree 用不了，启动卡预选了原目录）"
@@ -1539,10 +1549,13 @@ def _enqueue(env, app, request, record, chat, prompt, event, token, label) -> st
     owner, items = handed(env, request, ctx)
     record["handed"] = handed_summary(owner, items)
     content = butler_handoff.shown(owner, prompt, items)
-    sent = butler_handoff.handoff_prompt(butler_handoff.START, label=label, title=record["title"], task=prompt, owner=owner,
-                                       items=items)
+    branched = record.get("branched_from") or {}
+    kind = butler_handoff.FORK if branched else butler_handoff.START
+    sent = butler_handoff.handoff_prompt(kind, label=label, title=record["title"], task=prompt, owner=owner, items=items,
+                                       source=branching.name_of(branched.get("kind")) if branched else "", keep=(env.state_dir, ctx.topic_id, mid))
     source = source_of(env, request, owner)
-    handoff = _handoff_record(env, request, butler_handoff.START, owner, items, prompt, target_topic_id=ctx.topic_id)
+    handoff = _handoff_record(env, request, kind, owner, items, prompt, target_topic_id=ctx.topic_id,
+                              **({"source_topic_id": branched["key"]} if branched else {}))
     full_path = maybe_save_full_text(ctx.history_path, mid, content, sent)
     append_history(ctx.history_path, "user", content,
                    {"message_id": mid, **({"full_text_path": full_path} if full_path else {})})
@@ -1727,6 +1740,7 @@ def topic_send(env, request):
         return done(path, record, {**answer, "text": answer["text"] + picked} if picked else answer)
 
     handoff = _handoff_record(env, request, butler_handoff.NEXT, owner, items, text, target_topic_id=ctx.topic_id)
+    keep = (env.state_dir, ctx.topic_id, mid)  # Where the owner's words go when they are too long to stand in the message.
 
     if queue_behind:
         refused = "" if find_job_record(Path(env.state_dir), mid) else app.submission.precheck(ctx, chat, mid)
@@ -1737,7 +1751,7 @@ def topic_send(env, request):
         if not (find_job_record(Path(env.state_dir), mid) or app.runtime.jobs.settling(mid)):
             content = butler_handoff.shown(owner, text, items)
             sent = butler_handoff.handoff_prompt(butler_handoff.NEXT, label=label, title=title, task=text, owner=owner,
-                                                 items=items, extra=note)
+                                                 items=items, extra=note, keep=keep)
             full_path = maybe_save_full_text(ctx.history_path, mid, content, sent)
             append_history(ctx.history_path, "user", content,
                            {"message_id": mid, **({"full_text_path": full_path} if full_path else {})})
@@ -1754,12 +1768,12 @@ def topic_send(env, request):
 
     if job is not None:
         steer = butler_handoff.handoff_prompt(butler_handoff.STEER, label=label, title=title, task=text, owner=owner,
-                                            items=items, extra=note)
+                                            items=items, extra=note, keep=keep)
         # Should its turn never take them (it ends unread, or refuses them late): the topic's next turn, as the stopped
         # topic gets below, with their 轮次来源 (app/steer/steering.py end_unread_steers).
         again = next_turn(text=butler_handoff.shown(owner, text, items), title=title, source=source,
                           prompt=butler_handoff.handoff_prompt(butler_handoff.NEXT, label=label, title=title, task=text,
-                                                               owner=owner, items=items, extra=note),
+                                                               owner=owner, items=items, extra=note, keep=keep),
                           handoff=handoff)
         try:
             saved = app.steering.deliver_steer(ctx, job, steer, mid, shown=butler_handoff.shown(owner, text, items),
@@ -1800,7 +1814,7 @@ def topic_send(env, request):
             return end(reply(False, f"{started_prefix}{label} 的下一轮没有提交：{refused}", **data))
         content = butler_handoff.shown(owner, text, items)
         sent = butler_handoff.handoff_prompt(butler_handoff.NEXT, label=label, title=title, task=text, owner=owner,
-                                           items=items, extra=note)
+                                           items=items, extra=note, keep=keep)
         full_path = maybe_save_full_text(ctx.history_path, mid, content, sent)
         append_history(ctx.history_path, "user", content,
                        {"message_id": mid, **({"full_text_path": full_path} if full_path else {})})
@@ -1849,6 +1863,18 @@ def held_next(lead) -> str:
 
 # topic_fork ----------------------------------------------------------------------------------------------------
 
+def own_conversation(env, request, name) -> str:
+    """The topic id of the caller's own conversation when ``name`` says that one: 管家 for the butler (the turn may be on any of its
+    tracks), 负责人 for a project's lead; '' for any other. Neither may name the other's: what the owner says to one stays
+    with it, and a topic of a project is its lead's to open."""
+    chat, lead, text = env.chat(), lead_of(env, request), arg_text(name).removesuffix("对话")
+    if lead is not None:
+        own = projects.lead_topic_id(chat, lead[0])
+        return own if text in ("负责人", own) else ""
+    own = text == "管家" or butler_tracks.slot_of(text, chat) is not None
+    return butler_tracks.root_topic_id(chat) if own else ""
+
+
 def topic_fork(env, request):
     chat = env.chat()
     if not chat:
@@ -1864,12 +1890,22 @@ def topic_fork(env, request):
         return reply(False, butler_handoff.choice_error(request.args.get("attachments")))
     if message_refusal(env, request):
         return reply(False, message_refusal(env, request))
+    lead = lead_of(env, request)
+    own = own_conversation(env, request, request.args.get("topic"))
+    if own:
+        # The page's 另开话题 from the same conversation (app/web/web_launch.py), with the task and its card in Feishu.
+        try:
+            branch = branching.source(env.state_dir, chat, own)
+        except ValueError as exc:
+            return reply(False, f"没有分叉：{exc}。")
+        return once_a_turn(env.state_dir, request, "topic_fork", title, prompt,
+                           lambda: _start(env, request, chat, request.args, title, prompt, f"带着{branch.name}的上下文", branch),
+                           rest={**rest_of(request.args, "title", "prompt"), "source": own})
     found = find_topic(env, chat, request.args.get("topic"))
     if isinstance(found, str):
         return reply(False, found)
     app, ctx, _ = found
     label = topic_label(Path(env.state_dir), ctx.topic_id) or arg_text(request.args.get("topic"))
-    lead = lead_of(env, request)
     if projects.enabled() and lead is None and projects.is_member_topic(Path(env.state_dir), ctx.topic_id):
         # A fork of a project's thread would be no thread of it, out of its lead's sight (W2-B): the lead decides.
         return reply(False, f"{label or '这个话题'} 是专项的话题，不能分叉：用 projects_list 查专项的 id，再用 project_send 把话交给"
@@ -1945,7 +1981,7 @@ def _fork(env, request, chat, app, ctx, label, path, token, record, title, promp
             owner, items = handed(env, request, target, extra_seen=(ctx,))
             content = butler_handoff.shown(owner, prompt, items)
             sent = butler_handoff.handoff_prompt(butler_handoff.FORK, label=new_label, title=title, task=prompt, owner=owner,
-                                               items=items, source=label)
+                                               items=items, source=label, keep=(env.state_dir, target.topic_id, mid))
             stamped = source_of(env, request, owner)  # Not ``source``: that is the turn the fork is made from.
             handoff = _handoff_record(env, request, butler_handoff.FORK, owner, items, prompt,
                                       source_topic_id=ctx.topic_id, target_topic_id=fork["topic_id"])

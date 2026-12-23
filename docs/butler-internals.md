@@ -180,7 +180,7 @@
   - 有没结束的任务：作为补充交给最新那个（`deliver_steer`），话题串里出“管家转来你 HH:MM 的补充：”加用户原话。被拒（`SteerRefused`）、不确定（`SteerUncertain`）都照实回答，不重发（规则 6）。
   - 已经停了：串里出“管家转来你 HH:MM 的消息：”，再照话题里的消息处理：有没答的问题时只作为补充暂存（话题里出暂存卡，用户回答时一起带上），不当成回答、也不记成用户的决定；否则开下一轮。还在等启动卡的话题不转。
   - 串里这条转入消息是一张灰底卡，整块可点，跳回用户那句话在聊天区的位置（`cards/answer_card.py` 的 `handoff_card`）；读不到那句话的位置时照旧发文字。卡的消息 ID 记在转交记录的 `thread_message_id`。
-- **`topic_fork`**：从源话题最近一次结束的任务分叉（`app/butler/forks.py` 的 `create_fork`），绑定源话题的配置，复制原生会话。源话题在跑或排队就回错误。
+- **`topic_fork`**：从源话题最近一次结束的任务分叉（`app/butler/forks.py` 的 `create_fork`），绑定源话题的配置，复制原生会话。源话题在跑或排队就回错误。`topic` 填“管家”时不走这里，见 [从管家和负责人对话分叉](butler.md#从管家和负责人对话分叉)：照 `topic_start` 开话题，记录里多 `branched_from` 和 `branch_spec`，绑定话题后写交接（`branch_written` 记下写过）。
 - **话题卡**（`cards/topic_card.py`）：“T12 · 标题”加一行灰字配置，没有按钮，拿到 T 号后整卡更新一次。
 - **幂等**：每次调用在 `<state>/main-thread/opened/<请求>.json` 记做到哪一步（`core/butler_opened.py`）。发送键和第一轮的消息 id（`main-<请求>`）从请求 id 派生；同一个请求再来返回存下的回答。
 

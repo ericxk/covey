@@ -47,8 +47,8 @@ _log = logging.getLogger(__name__)
 
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER,
                                     MEDIA_DIR, ListedAttachment, attachment_block, attachment_summary,
-                                    dedup_attachments, listed_attachments, message_words, received_dir,
-                                    redact_inline_attachments, without_original)
+                                    dedup_attachments, listed_attachments, message_words, quoted_or_kept, received_dir,
+                                    redact_inline_attachments, with_kept_words, without_original)
 from covey.core.deliveries import CLOCK_SLACK, read_delivery, unread, written_since
 from covey.core.jobs import find_job_record
 from covey.core import extensions
@@ -57,7 +57,7 @@ from covey.core.checkpoint import MEMBER_APPROVAL_RULE, MEMBER_DEPLOY_RULE, MEMB
 from covey.core.message_ref import feishu_message_id, unwrap_edit_id
 from covey.core.metrics import timings_of
 from covey.core.state import epoch_seconds
-from covey.core.text import cut, stamp
+from covey.core.text import cut, cut_middle, stamp
 from covey.feishu.message_parts import is_card_fallback_image_file
 
 START, NEXT, STEER, FORK = "start", "next", "steer", "fork"
@@ -285,6 +285,7 @@ def asked(state_dir, job_key) -> Asked:
     if not record:
         return Asked()
     prompt = str(record.get("prompt_text") or record.get("user_text") or "")
+    prompt = with_kept_words(prompt, state_dir)
     first, *merged = prompt.split(MERGED)
     words = [_display_words(record.get("user_text"), first)] + [short_words(part) for part in merged]
     at = _began(record)
@@ -305,7 +306,7 @@ def asked(state_dir, job_key) -> Asked:
         parts.append(Said(str(delivery.get("mid") or ""), word, float(delivery.get("saved_at") or 0) or at,
                           model_words(text), listed(text), _sender(delivery)))  # In its request: taken.
     for delivery in _supplements(state_dir, record, job_key, at):
-        text = str(delivery.get("text") or "")
+        text = with_kept_words(delivery.get("text"), state_dir)
         said.append((short_words(text), float(delivery.get("saved_at") or 0)))
         full.append(model_words(text))
         texts.append(text)
@@ -620,27 +621,55 @@ def quoted_words(text) -> str:
     return quoted_parts(text)[0]
 
 
-def quote_lines(owner: Asked) -> list:
+def quote_lines(owner: Asked, room=0) -> list:
     """The lines that quote the owner's words of ``owner``: each message whole, as the butler read it (W0-3), headed 用户原话 or
     用户随后补充 and its time, what came with his words set apart under MATERIAL_HEAD, MATERIAL_NOTE first when any did (W0-3
-    P1-4); a supplement of attachments only left out (they are in the attachments block)."""
-    quoted, parted = [], []
+    P1-4); a supplement of attachments only left out (they are in the attachments block). ``room``: about that many
+    characters of them instead, for a message whose file has all (``quote_block``): his own words first, what came with them
+    in what is left, the short ones whole and the start and end of the others."""
+    said = []
     for index, (words, at) in enumerate(owner.quoted):
         if index and not words:
             continue
+        extra = ""
         if len(owner.full) == len(owner.said):
             words, extra = materials(owner.said[index][0], owner.full[index])
-        else:
-            extra = ""
-        head = "用户随后补充" if index else "用户原话"
-        clock = stamp(at, "%H:%M", "")
-        parted.append(f"{head}（{clock}）：" if clock else f"{head}：")
-        parted += ["> " + line for line in words.split("\n")] if words else ["（只有附件，没有文字）"]
+        head, clock = "用户随后补充" if index else "用户原话", stamp(at, "%H:%M", "")
+        said.append((f"{head}（{clock}）：" if clock else f"{head}：", words, extra))
+    own, came = [words for _, words, _ in said], [extra for _, _, extra in said]
+    if room:
+        own = _fitted(own, room)
+        came = _fitted(came, room - sum(map(len, own)))
+    quoted = [MATERIAL_NOTE] if any(came) else []
+    for (head, _, _), words, extra in zip(said, own, came):
+        quoted.append(head)
+        quoted += ["> " + line for line in words.split("\n")] if words else ["（只有附件，没有文字）"]
         if extra:
-            parted += [MATERIAL_HEAD, *("> " + line for line in extra.split("\n"))]
-            if not quoted:
-                quoted.append(MATERIAL_NOTE)
-    return quoted + parted
+            quoted += [MATERIAL_HEAD, *("> " + line for line in extra.split("\n"))]
+    return quoted
+
+
+def _fitted(texts, room) -> list:
+    """``texts`` in about ``room`` characters: the short ones whole, the others each an even share of the rest, their start and
+    end with the count of what is left out between (none of one whose share would say nothing)."""
+    out, room = list(texts), max(0, room)
+    for rank, index in enumerate(sorted(range(len(texts)), key=lambda number: len(texts[number]))):
+        text, share = texts[index], room // (len(texts) - rank)
+        if len(text) > share:
+            out[index] = cut_middle(text, share, share // 3) if share >= 60 else f"…（这里省略 {len(text)} 字）…"
+        room -= min(len(text), share)
+    return out
+
+
+EXCERPT_CHARS = 3000  # What of the owner's words a message still quotes when a file has them all (``quote_block``).
+
+
+def quote_block(owner: Asked, keep=()) -> str:
+    """The owner's words of ``owner`` as every hand-on quotes them (``quote_lines``): whole in the message, or past
+    core/attachments.py INLINE_CHARS kept whole in one read-only file of the topic that gets them, with their starts and ends
+    in the message (``quoted_or_kept``, ``keep``: the state directory, that topic, the message's key). ``asked`` reads the whole
+    back, so words handed on twice are still all there."""
+    return quoted_or_kept("\n".join(quote_lines(owner)), lambda: "\n".join(quote_lines(owner, EXCERPT_CHARS)), keep)
 
 
 PLAIN_DELIVERY_ANCHOR = (
@@ -649,23 +678,20 @@ PLAIN_DELIVERY_ANCHOR = (
 )
 
 
-def handoff_prompt(kind, *, label, title, task, owner: Asked, items=(), extra="", source="") -> str:
+def handoff_prompt(kind, *, label, title, task, owner: Asked, items=(), extra="", source="", keep=()) -> str:
     """What the topic's model gets: the Bridge's ``note``, the butler's task (its ``extra`` line after it), the owner's
     words quoted, and the attachments block of ``items`` (those handed on, by their paths: ``carry``). A lead's (``owner.lead``) hands on
     its task; with the owner in its turn (app/butler/butler_topics.py handed and lead_heard: ``owner.said``) his words of that
-    turn are quoted after it, headed LEAD_QUOTE."""
+    turn are quoted after it, headed LEAD_QUOTE. ``keep``: where words too long to stand in it are kept (``quote_block``)."""
     who = "负责人" if owner.lead else "管家"
     parts = [note(kind, label=label, title=title, owner=owner, source=source),
              f"任务说明（{who}整理）：\n" + task + (f"\n{who}补充：{extra}" if extra else "")]
     if owner.lead and (owner.words or owner.model_words):
-        parts.append("\n".join([LEAD_QUOTE, *quote_lines(owner)]))
+        parts.append(LEAD_QUOTE + "\n" + quote_block(owner, keep))
     if owner.lead and items:
         parts.append(f"负责人转给你的附件：{summary(items)}（见下方“收到的附件”）")
     if not owner.lead and (owner.words or owner.model_words or items):
-        quoted = quote_lines(owner)
-        if items:
-            quoted.append(f"附件：{summary(items)}（见下方“收到的附件”）")
-        parts.append("\n".join(quoted))
+        parts.append(quote_block(owner, keep) + (f"\n附件：{summary(items)}（见下方“收到的附件”）" if items else ""))
     if items:
         parts.append("\n".join(attachment_block(items)))
     if kind != STEER:

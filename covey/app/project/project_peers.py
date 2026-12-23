@@ -31,7 +31,7 @@ from pathlib import Path
 
 from covey.app.butler import butler_asks, butler_projects, butler_topics
 from covey.app.butler.butler_env import reply
-from covey.app.butler.butler_handoff import Asked, build_handoff, quote_lines
+from covey.app.butler.butler_handoff import Asked, build_handoff, quote_block
 from covey.app.project import project_loop
 from covey.core import collab_records, projects, state_router, turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
@@ -127,7 +127,8 @@ def send(env, request, pid, record, *, owner) -> dict:
         words = butler_asks.owner_words(state, topic, said, request.job_key) if said and not heard.said else ""
         heard = Asked(said=((words, 0),)) if words else heard
     if heard.said:
-        parts.append("\n".join([f"用户在专项「{own}」那一轮的原话（全文，和上面的说明一起核对）：", *quote_lines(heard)]))
+        parts.append(f"用户在专项「{own}」那一轮的原话（全文，和上面的说明一起核对）：\n"
+                     + quote_block(heard, (state, lead_topic, mid)))
     prompt = "\n\n".join(parts)
     shown = SHOWN.format(name=own, how="征询" if back else "移交", ask=ask)
     handoff = build_handoff("project_peer_send", by="lead", task_text=ask,

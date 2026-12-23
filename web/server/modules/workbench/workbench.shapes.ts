@@ -832,7 +832,10 @@ export function branchedFromOf(v: unknown): TopicBranchOrigin | undefined {
   const rawNum: unknown = d.number;
   const number: number | null = typeof rawNum === 'number' && Number.isInteger(rawNum) && rawNum > 0 ? rawNum : null;
   const title: string = clip(d.title, 120);
-  return { key, number, title };
+  const kind: string = str(d.kind).trim();
+  if (kind !== 'butler' && kind !== 'lead') return { key, number, title };
+  const projectKey: string = kind === 'lead' ? str(d.project_key).trim() : '';
+  return { key, number, title, kind, ...(projectKey ? { project_key: projectKey } : {}) };
 }
 
 /** 支线状态 {state, updated_at?, mode?, discard_reason?}；形状不对时返回 undefined */

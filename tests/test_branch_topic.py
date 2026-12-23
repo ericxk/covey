@@ -309,7 +309,8 @@ class BranchTopicTests(LaunchCase):
                 web_launch.launch(self.env, "op-bool-seq", CHAT, {**base_payload, "from_topic": self.src_id, "from_seq": True})
             with self.assertRaisesRegex(ValueError, "最多 4000 字"):
                 web_launch.launch(self.env, "op-long-exc", CHAT, {**base_payload, "from_topic": self.src_id, "excerpt": "字" * 4001})
-            with self.assertRaisesRegex(ValueError, "管家对话"):
+            # The butler nobody has said anything to yet; one with a conversation may be branched from (test_branch_from_talks.py).
+            with self.assertRaisesRegex(ValueError, "不存在或无法读取"):
                 web_launch.launch(self.env, "op-butler", CHAT, {**base_payload, "from_topic": butler_topic_id(CHAT)})
 
             # Topic belonging to another chat is refused.

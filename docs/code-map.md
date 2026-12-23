@@ -48,6 +48,7 @@
 | 文件 | 管什么 |
 | --- | --- |
 | `app/butler/batch_switch.py` | 批量换配置: the butler or a project's lead proposes switching several topics to another Harness, model or budget … |
+| `app/butler/branching.py` | 带上下文另开话题: opening a topic from another conversation of the owner's, with that conversation to read |
 | `app/butler/butler.py` | The butler's session, unless COVEY_BUTLER=0 |
 | `app/butler/butler_asks.py` | 话题转交管家: what the owner asks of a topic that only the butler can do (open a project, put this topic into one … |
 | `app/butler/butler_env.py` | What a butler tool handler gets besides its request |

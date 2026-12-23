@@ -2019,10 +2019,17 @@ export interface TopicBranchOrigin {
   key: string;
   number: number | null;
   title: string;
+  /** 来自管家对话（butler）或专项负责人对话（lead）时才带；不带就是普通话题 */
+  kind?: Exclude<TopicKind, 'topic'>;
+  /** 来自负责人对话时，它的专项 */
+  project_key?: string;
 }
 
 /** 网页带上下文另开话题时附带摘录的最大字数（与 Bridge web_launch.EXCERPT_CHARS 一致） */
 export const BRANCH_EXCERPT_MAX = 4000;
+
+/** 从管家或负责人对话另开时带最近多少轮（与 Bridge switch_handoff.LONG_SOURCE_ROUNDS 一致） */
+export const BRANCH_LONG_SOURCE_ROUNDS = 100;
 
 /** 共创支线状态与并回模式常量（协议 v114 可选能力，向后兼容） */
 export const BRANCH_STATES = ['exploring', 'merged', 'discarded'] as const;
@@ -3821,6 +3828,8 @@ export interface LaunchData {
   supports_project?: boolean;
   /** 是否支持带上下文另开话题（旧版 Covey 不推；保持 v112 双向兼容） */
   supports_branch?: boolean;
+  /** 能从哪几种对话带上下文另开（旧版 Covey 不推，当只有普通话题） */
+  branch_sources?: TopicKind[];
   /** 未满足 bridge_tools 安全标准而被管家/负责人换配置下拉过滤的已启用选项 */
   role_filtered?: FilteredOption[];
   preselect: LaunchPreselect;

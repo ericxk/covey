@@ -137,7 +137,8 @@ import {
 import { TurnActionsCtx, syncTopicStatusIndex, type TurnActions } from './AnswerFoot';
 import { ExcerptFloat } from './Md';
 import { pairTopicWakeTriggers } from './autoWake';
-import { branchOriginLabel, buildBranchNewPath, canBranchFromTopic, clipBranchExcerpt, saveBranchDraft } from './branchContext';
+import { branchOriginLabel, branchSourceOf, buildBranchNewPath, canBranchFromTopic, clipBranchExcerpt, saveBranchDraft } from './branchContext';
+import { PendingBranchBanner } from './PendingBranchBanner';
 import { stripLegacyGreyNote } from './replyVariant';
 import type { ShareRound, ShareSpeaker } from './shareFormat';
 
@@ -520,7 +521,6 @@ const ConversationInner: React.FC<ConversationProps & {
     }
   }, [topicKey]);
   const { data: convSettings } = useSettings();
-  const canLaunchBranch: boolean = Boolean(convSettings?.data?.launch?.supports_branch);
   const branchRef = useRef<{
     groups: Group[];
     topic: SnapshotTopic | undefined;
@@ -1329,7 +1329,8 @@ const ConversationInner: React.FC<ConversationProps & {
   }, [shareKey, forwardKey, bringBackKey, groups, mode, topicWho, topicFace, room, snap, getLatestSnap, butlerKey, who, topic]);
 
   branchRef.current = { groups, topic, topicKey, nav, openBranchInSplit: convOpenBranchInSplit, paneId: convPaneId, desktop, wide };
-  const branchEligible: boolean = mode === 'topic' && !room && canBranchFromTopic(topic, canLaunchBranch);
+  // 话题页，以及管家、负责人自己的对话（房间里别的话题发来的消息不算，见 AnswerFoot branchKey）
+  const branchEligible: boolean = (room ? hasOwnRoomAsk : mode === 'topic') && canBranchFromTopic(topic, convSettings?.data?.launch);
   const isActiveBranchTopic: boolean = Boolean(
     mode === 'topic'
     && !room
@@ -1355,17 +1356,15 @@ const ConversationInner: React.FC<ConversationProps & {
           onBranch: (k: string) => {
             const cur = branchRef.current;
             const hit = cur.groups.find((g: Group) => g.agent?.key === k || g.owner.some((o) => o.key === k));
-            const seq: number | undefined = hit?.agent?.seq ?? hit?.owner[0]?.seq;
+            const row = (hit?.agent ?? hit?.owner[0]) as RoomTurn | undefined;
+            // 房间里的行重新编过号，用它在自己对话里的轮次；管家几路各编各的号，说不清第几轮就不带
+            const seq: number | undefined = cur.topic?.kind === 'butler' ? undefined : (row?.orig_seq ?? row?.seq);
             const rawExcerpt: string = stripLegacyGreyNote(String(hit?.agent?.body || ''))
               || hit?.owner.map((o) => String(o.display ?? o.body ?? '')).join('\n')
               || '';
             const excerpt: string = clipBranchExcerpt(rawExcerpt, 1600);
-            const srcHint = {
-              key: cur.topicKey,
-              number: cur.topic?.number ?? null,
-              title: cur.topic?.title || '',
-              ...(cur.topic?.repos?.length ? { repos: cur.topic.repos } : {}),
-            };
+            if (!cur.topic) return;
+            const srcHint = branchSourceOf(cur.topic);
             saveBranchDraft({
               from_topic: cur.topicKey,
               ...(typeof seq === 'number' && seq >= 1 ? { from_seq: seq } : {}),
@@ -1386,6 +1385,7 @@ const ConversationInner: React.FC<ConversationProps & {
             }
             void cur.nav?.(path, { state: locState });
           },
+          branchKey: topicKey,
         }
       : {}),
     ...(bringBackLabel
@@ -1394,7 +1394,7 @@ const ConversationInner: React.FC<ConversationProps & {
           bringBackLabel,
         }
       : {}),
-  }), [branchEligible, bringBackLabel]);
+  }), [branchEligible, topicKey, bringBackLabel]);
 
   const askEl = useRef<HTMLDivElement>(null);
   const askMounted: boolean = !!question && (hold || (!!data && !isPlaceholderData));
@@ -2290,6 +2290,7 @@ const ConversationInner: React.FC<ConversationProps & {
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>
         </div>
       ) : null}
+      {hold || isActivityRoom ? null : <PendingBranchBanner notes={topic?.pending_branch_notes} />}
       {composerLead}
       {!readonly && !showQuestionYield && answering && chatAside ? (
         <QuestionAsideBanner

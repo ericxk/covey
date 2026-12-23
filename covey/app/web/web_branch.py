@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from covey.app import assist
-from covey.app.butler import track_judge
+from covey.app.butler import branching, track_judge
 from covey.app.butler.track_judge import Failed
 from covey.app.launch import switch_handoff
 from covey.app.panels import bg_commands, pins
@@ -220,31 +220,36 @@ def _load_branch(state_dir: Path, chat: str, topic_id: str, *, allow_discarded: 
     return data, branched
 
 
-def _validate_origin(state_dir: Path, chat: str, origin_key: str, *, source_topic_id: str = "") -> dict:
+def _validate_origin(state_dir: Path, chat: str, origin_key: str, *, source_topic_id: str = "") -> str:
+    """What the origin is called (app/butler/branching.py ``name_of``) when a branch's conclusion may go back to it: a topic of the
+    chat, the butler's conversation, or the lead's of a project still on; ValueError says why not."""
     try:
         branch_context.pending_path(state_dir, origin_key)
     except ValueError:
         raise ValueError("原话题不合法，不能直接并回") from None
     if source_topic_id and origin_key == source_topic_id:
         raise ValueError("支线不能把自己并回给自己")
-    if is_butler_root_or_track(origin_key, chat):
-        raise ValueError("原话题不合法，不能直接并回")
     try:
         origin = load_topic(state_dir, origin_key)
     except (OSError, ValueError):
         raise ValueError("原话题不存在或无法读取") from None
     if not isinstance(origin, dict) or origin.get("chat_id") != chat:
         raise ValueError("原话题不认识，或不在你的私聊里")
-    if bool(origin.get("main_thread")) or bool(origin.get("proxy")) or bool(origin.get("answer_only")):
+    kind = branching.kind_of(state_dir, chat, origin_key, origin)
+    if bool(origin.get("proxy")) or bool(origin.get("answer_only")) or (origin.get("main_thread") and kind != branching.BUTLER):
         raise ValueError("原话题不支持接收支线并回")
     if str(origin.get("retired") or "").strip():
         raise ValueError("原话题已停用，不能并回")
     origin_branch = origin.get("branch") if isinstance(origin.get("branch"), dict) else {}
     if origin_branch.get("state") == "discarded":
         raise ValueError("原话题已被舍弃归档，不能并回")
-    if _is_registered_lead(state_dir, chat, origin_key, origin):
-        raise ValueError("原话题是专项负责人对话，不支持直接并回")
-    return origin
+    if not kind:
+        raise ValueError("原来的负责人对话已经封存，不能并回")
+    if kind == branching.LEAD:
+        record = projects.lead_record(state_dir, origin_key, chat)
+        if projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED):
+            raise ValueError("原来的专项已经结束，不能并回")
+    return branching.name_of(kind, topic_number(state_dir, origin_key))
 
 
 def _latest_checkpoint_summary(state_dir: Path, topic_id: str, chat: str) -> dict:
@@ -381,8 +386,7 @@ def _build_corpus(env, state_dir: Path, chat: str, topic_id: str, topic_data: di
     if not convo_lines and not cp_lines and not digest_note:
         return "", 0, ""
 
-    origin_num = branched.get("number")
-    origin_head = f"T{origin_num}" if type(origin_num) is int and origin_num > 0 else str(branched.get("key") or "")[:12]
+    origin_head = branching.name_of(branched.get("kind"), branched.get("number"), str(branched.get("key") or ""))
     origin_title = _desensitize(str(branched.get("title") or "").strip(), state_dir)
     branch_num = topic_number(state_dir, topic_id)
     branch_head = f"T{branch_num}" if type(branch_num) is int and branch_num > 0 else topic_id[:12]
@@ -529,14 +533,12 @@ def merge(ops, state_dir: Path, chat: str, row: dict, payload: dict) -> tuple[st
 
     topic_data, branched = _load_branch(state_dir, chat, topic_id)
     origin_key = str(branched["key"]).strip()
-    _validate_origin(state_dir, chat, origin_key, source_topic_id=topic_id)
+    origin_label = _validate_origin(state_dir, chat, origin_key, source_topic_id=topic_id)
 
     now = time.time()
     branch_num = topic_number(state_dir, topic_id)
     branch_title = _desensitize(topic_title(state_dir, topic_id), state_dir)
     branch_label = f"T{branch_num}" if type(branch_num) is int and branch_num > 0 else "支线"
-    origin_num = branched.get("number") or topic_number(state_dir, origin_key)
-    origin_label = f"T{origin_num}" if type(origin_num) is int and origin_num > 0 else "原话题"
     fp = hashlib.sha256(f"{origin_key}\0{mode}\0{text}\0{','.join(reuse_ids)}".encode("utf-8")).hexdigest()
 
     if mode == "next_turn":
@@ -717,7 +719,7 @@ def discard(ops, state_dir: Path, chat: str, row: dict, payload: dict) -> tuple[
     # Write optional reason to origin BEFORE marking branch discarded so transient write errors remain retryable.
     if reason and not already_discarded:
         try:
-            _validate_origin(state_dir, chat, origin_key, source_topic_id=topic_id)
+            origin_label = _validate_origin(state_dir, chat, origin_key, source_topic_id=topic_id)
             branch_num = topic_number(state_dir, topic_id)
             branch_title = _desensitize(topic_title(state_dir, topic_id), state_dir)
             branch_context.add_pending(
@@ -731,8 +733,6 @@ def discard(ops, state_dir: Path, chat: str, row: dict, payload: dict) -> tuple[
                 at=now,
             )
             touched.append(origin_key)
-            origin_num = branched.get("number") or topic_number(state_dir, origin_key)
-            origin_label = f"T{origin_num}" if type(origin_num) is int and origin_num > 0 else "原话题"
             origin_note = f"，并已将不采纳原因记入 {origin_label} 下一轮参考"
         except ValueError as exc:
             ops.runtime.log(f"branch discard reason not attached origin={origin_key[:12]}: {exc}")

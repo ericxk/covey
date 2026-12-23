@@ -1234,7 +1234,7 @@ class Runs:
         lead = self.lead_turn(ctx, job)
         memory_fix = not lead and memory_turn.fix_rule(ctx, job, owner)
         from covey.core import branch_context
-        branch_block, pending_ids = ("", []) if lead else branch_context.prompt_block(ctx.state_dir, topic)
+        branch_block, pending_ids = branch_context.prompt_block(ctx.state_dir, topic)
         job.pending_branch_ids = tuple(pending_ids)
         return turn_tail(memory_turn.tail(ctx, job, owner, lead=lead),
                          repos_turn.tail(ctx, job), note_docs_block(ctx.state_dir, topic), self.night_auto_note(ctx, job),

@@ -3,7 +3,11 @@ text lists: its own under ATTACHMENTS_HEADER, a quoted or forwarded message's on
 
 A file the Bridge saved is read where it was saved: in the state directory's incoming_media or a topic's (``received_dir``).
 A topic handed another topic's files (app/butler/butler_handoff.py ``carry``) gets their paths, never a copy; its Harness reads them
-from there (``native_image_attachments``, ``referenced_files`` with ``state_dir``)."""
+from there (``native_image_attachments``, ``referenced_files`` with ``state_dir``).
+
+The words a hand-on quotes are kept the same way when they are long (``quoted_or_kept``): one read-only file in the
+incoming_media of the topic that gets them, which every Harness reads as it reads a file sent to that topic, so none is
+given a wider reach for it. ``original_file`` is the one check of such a path, for writing it and for reading it back."""
 from __future__ import annotations
 
 import base64
@@ -15,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from covey.core.paths import expand_user
+from covey.core.state import write_private_text
 
 _log = logging.getLogger(__name__)
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
@@ -419,14 +424,93 @@ def listed_attachments(text: str) -> list[ListedAttachment]:
 # saying whether what the text leaves out is there: a file of this machine, for the model alone.
 ORIGINAL_HEAD = "合并转发原始记录（含上面省略的部分）："
 _ORIGINAL_NAME = ORIGINAL_HEAD.partition("（")[0]
-_ORIGINAL_LINE = re.compile(r"(?:\A|\n+)[ \t>]*" + _ORIGINAL_NAME + r"（[^）\n]*）：`[^`\n]*`?[ \t]*(?=\n|\Z)")
+# The same for the words a hand-on quotes when they are too long to stand in it (``quoted_or_kept``): this line, the parts of
+# them the message does have, and KEPT_END.
+KEPT_HEAD = "原话全文附件（共 {count} 字，只读；下面只引开头和结尾，动手前先读完它）："
+KEPT_NAME = KEPT_HEAD.partition("（")[0]
+KEPT_END = "（原话摘到这里，全文见上面的附件）"
+INLINE_CHARS = 4000  # A quote up to this long stands in the message whole.
+_KEPT_FILE = re.compile(r"original-[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.md")
+_KEPT_LINE = re.compile(re.escape(KEPT_NAME) + r"（[^）\n]*）：`([^`\n]+)`")
+_ORIGINAL_LINE = re.compile(r"(?:\A|\n+)[ \t>]*(?:(?:" + _ORIGINAL_NAME + "|" + KEPT_NAME
+                            + r")（[^）\n]*）：`[^`\n]*`?|" + re.escape(KEPT_END) + r")[ \t]*(?=\n|\Z)")
 
 
 def without_original(text) -> str:
-    """``text`` as people are shown it: without the lines that name the file a merged forward is kept in (ORIGINAL_HEAD).
-    Every place that shows a message's model text goes through here; what a model reads keeps them."""
+    """``text`` as people are shown it: without the lines that name the file a merged forward (ORIGINAL_HEAD) or a hand-on's
+    quote (KEPT_HEAD) is kept in. Every place that shows a message's model text goes through here; what a model reads keeps
+    them."""
     text = str(text or "")
-    return _ORIGINAL_LINE.sub("", text) if _ORIGINAL_NAME in text else text
+    return _ORIGINAL_LINE.sub("", text) if _ORIGINAL_NAME in text or KEPT_NAME in text else text
+
+
+def original_file(path, state_dir) -> Path | None:
+    """``path`` resolved when it is where a hand-on's quote may be kept: ``original-<key>.md`` directly in the incoming_media of
+    a topic of ``state_dir`` (``received_dir``), itself no symbolic link and reached through none that leads elsewhere; None
+    for any other. The file need not be there."""
+    path = Path(str(path or ""))
+    try:
+        if not path.is_absolute() or path.is_symlink() or not _KEPT_FILE.fullmatch(path.name):
+            return None
+        found = path.resolve()
+        topics = Path(state_dir).resolve() / "topics"
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return None
+    return found if received_dir(found, state_dir) and found.parent.parent.parent == topics else None
+
+
+def keep_words(state_dir, topic_id, key, text) -> Path | None:
+    """``text`` kept whole for the topic ``topic_id`` as a read-only file (``original_file``) named by ``key``, the message it goes
+    with: written once, again only when a second try has other words. None, said in the log, when the place is refused or
+    cannot be written; the caller then sends the words themselves."""
+    asked = Path(state_dir) / "topics" / str(topic_id or "") / MEDIA_DIR / f"original-{key}.md"
+    path = original_file(asked.absolute(), state_dir)
+    if path is None or path.parent.parent.name != str(topic_id):
+        _log.warning("original not kept: refused place topic=%s key=%s", topic_id, key)
+        return None
+    try:
+        if not path.is_file() or path.read_text(encoding="utf-8") != text:
+            write_private_text(path, text)
+        path.chmod(0o400)
+    except (OSError, UnicodeDecodeError) as exc:
+        _log.warning("original not kept path=%s: %s", path, type(exc).__name__)
+        return None
+    return path
+
+
+def quoted_or_kept(text, excerpt, keep=()) -> str:
+    """The words ``text`` a message quotes, as it gives them to its model: themselves up to INLINE_CHARS, else where they are
+    kept whole (``keep_words``) and what ``excerpt()`` picks of them. The one place that decides which. ``keep``:
+    (state directory, the topic that gets the message, the message's key); without it, or when they cannot be kept, the
+    words themselves whatever their length: they are never cut without a file that has the rest."""
+    if len(text) <= INLINE_CHARS or not keep:
+        return text
+    path = keep_words(*keep, text)
+    if path is None:
+        return text
+    return "\n".join((f"{KEPT_HEAD.format(count=len(text))}`{path}`", excerpt(), KEPT_END))
+
+
+def with_kept_words(text, state_dir) -> str:
+    """``text`` with each quote that was kept in a file (``quoted_or_kept``) put back whole, for the Bridge to read the words out
+    of or hand them on again. One whose file is not where it may be (``original_file``) or is gone stays as it is: the parts
+    of the words the message has."""
+    text = str(text or "")
+    if KEPT_NAME not in text or KEPT_END not in text:
+        return text
+    lines, out, at = text.split("\n"), [], 0
+    while at < len(lines):
+        named = _KEPT_LINE.fullmatch(lines[at])
+        end = next((n for n in range(at + 1, len(lines)) if lines[n] == KEPT_END), 0) if named else 0
+        path = original_file(named[1], state_dir) if end else None
+        try:
+            whole = path.read_text(encoding="utf-8") if path is not None else None
+        except (OSError, UnicodeDecodeError) as exc:
+            _log.warning("kept original not read path=%s: %s", path, type(exc).__name__)
+            whole = None
+        out.append(lines[at] if whole is None else whole)
+        at = at + 1 if whole is None else end + 1
+    return "\n".join(out)
 
 
 # The blocks enrich_incoming_event adds after what the user wrote, each on a line of its own.

@@ -161,11 +161,12 @@ def lead_target(env, record):
     return None if found is None else (found.app, found.ctx)
 
 
-def lead_prompt(name, text, owner, items=(), *, cross_project=None) -> str:
+def lead_prompt(name, text, owner, items=(), *, cross_project=None, keep=()) -> str:
     """What the lead's model gets when the butler hands it the owner's words (the Bridge's note, the butler's task text, the
     owner's own words quoted) and his files (``items``, by the paths the Bridge saved them at, listed as a message sent to
     it lists them): a turn the owner started, not a wake-up. When ``cross_project`` marks a ``back=True`` consultation,
-    instructs the target lead to answer directly without bouncing back via ``project_ask_butler``."""
+    instructs the target lead to answer directly without bouncing back via ``project_ask_butler``. ``keep``: where words too
+    long to stand in it are kept (butler_handoff.py ``quote_block``)."""
     from covey.app.butler import butler_handoff
     from covey.core.attachments import attachment_block
 
@@ -184,7 +185,7 @@ def lead_prompt(name, text, owner, items=(), *, cross_project=None) -> str:
                       f"你这一轮答完后，Bridge 会自动把你的结论摘要和全文路径写回专项「{src_name}」收件箱并唤醒对方负责人，同时正常回复用户。")
     parts = [lead_head, "管家整理的说明：\n" + text]
     if owner.words or owner.model_words:
-        parts.append("\n".join(butler_handoff.quote_lines(owner)))
+        parts.append(butler_handoff.quote_block(owner, keep))
     if items:
         parts.append("\n".join(attachment_block(items)))
     return "\n\n".join(parts)
@@ -293,7 +294,7 @@ def _send(env, request, chat, state, text, path, token):
                                              source="owner_file", topic_id=lead)
             except Exception as exc:  # noqa: BLE001 - handoff continues if archival fails
                 env.runtime.log(f"project_send library archive failed: {type(exc).__name__}")
-    sent = lead_prompt(name, text, owner, items, cross_project=cross_ask)
+    sent = lead_prompt(name, text, owner, items, cross_project=cross_ask, keep=(state, lead, mid))
     taken = (f"收进专项的话题：{'、'.join(joined)}（不打断它们）。" if joined else "") + (
         f"没收进：{'；'.join(unjoined)}。把这些告诉用户。" if unjoined else "")
     back_note = (f"这是跨专项征询，专项「{name}」负责人答完这一轮后，Bridge 会自动把它的结论摘要和全文路径交回专项"

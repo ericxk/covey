@@ -2,7 +2,15 @@
  * 网页「带上下文另开话题 + 结论带回原话题」的纯数据工具（单测可直接导入验证）。
  * 负责 URL 参数编解码、摘录安全裁剪、入口可见性判定与页面间临时草稿传递（不含任何底层术语）。
  */
-import { BRANCH_EXCERPT_MAX, BRANCH_TOPIC_KEY_RE, type SnapshotTopic, type TopicBranchOrigin, type TopicRepo } from '@shared/api.interface';
+import {
+  BRANCH_EXCERPT_MAX,
+  BRANCH_TOPIC_KEY_RE,
+  type LaunchData,
+  type SnapshotTopic,
+  type TopicBranchOrigin,
+  type TopicRepo,
+} from '@shared/api.interface';
+import { convPath } from './convPath';
 
 export interface BranchLaunchContext {
   from_topic: string;
@@ -10,10 +18,7 @@ export interface BranchLaunchContext {
   excerpt?: string;
 }
 
-export interface BranchSourceHint {
-  key: string;
-  number: number | null;
-  title: string;
+export interface BranchSourceHint extends TopicBranchOrigin {
   repos?: TopicRepo[];
 }
 
@@ -75,10 +80,43 @@ export function parseBranchParams(search: string): ParsedBranchParams {
   return { fromTopic, fromSeq, projectKey };
 }
 
-/** 原话题短标签：优先 T 编号，未编号时退回「原话题」 */
-export function branchOriginLabel(origin: Pick<TopicBranchOrigin, 'number' | 'title'> | null | undefined): string {
+/** 来源的短标签：管家对话、负责人对话，普通话题优先 T 编号，未编号时退回「原话题」（和 Covey 的 branching.name_of 同一套叫法） */
+export function branchOriginLabel(origin: Pick<TopicBranchOrigin, 'number' | 'title' | 'kind'> | null | undefined): string {
+  if (origin?.kind === 'butler') return '管家对话';
+  if (origin?.kind === 'lead') return '负责人对话';
   const num = origin?.number;
   return typeof num === 'number' && Number.isInteger(num) && num > 0 ? `T${num}` : '原话题';
+}
+
+/** 说明文字里怎么称呼来源：管家对话、负责人对话，普通话题一律「原话题」 */
+export function branchOriginWord(origin: Pick<TopicBranchOrigin, 'number' | 'title' | 'kind'>): string {
+  return origin.kind ? branchOriginLabel(origin) : '原话题';
+}
+
+/** 来源在哪一页：管家对话在大厅，负责人对话在它的专项页，普通话题在话题页 */
+export function branchOriginPath(origin: Pick<TopicBranchOrigin, 'key' | 'kind' | 'project_key'>): string {
+  return convPath(origin.kind ?? 'topic', origin.key, origin.project_key ?? null);
+}
+
+/** 从哪个对话另开：带给新话题页的来源提示。管家对话只有一个，负责人对话按专项名认（新话题页从快照里取），都不带标题和仓库 */
+export function branchSourceOf(
+  topic: Pick<SnapshotTopic, 'key' | 'number' | 'title' | 'kind' | 'project_key' | 'repos'>,
+): BranchSourceHint {
+  if (topic.kind !== 'topic') {
+    return {
+      key: topic.key,
+      number: null,
+      title: '',
+      kind: topic.kind,
+      ...(topic.kind === 'lead' && topic.project_key ? { project_key: topic.project_key } : {}),
+    };
+  }
+  return {
+    key: topic.key,
+    number: topic.number ?? null,
+    title: topic.title || '',
+    ...(topic.repos?.length ? { repos: topic.repos } : {}),
+  };
 }
 
 /** 判断 launchOnly 发射态输入框是否允许提交（显式尊重 canSubmit === false，用于旧版后端不支持支线时阻断发送与回车） */
@@ -91,12 +129,15 @@ export function canLaunchSubmit(opts: {
   return opts.canSubmit !== false && Boolean(opts.text.trim()) && !opts.sending && opts.attachmentsReady;
 }
 
-/** 判断话题是否允许作为「带上下文另开话题」的来源（仅私聊非退役普通话题且后端声明 supports_branch） */
-export function canBranchFromTopic(topic: SnapshotTopic | undefined, supportsBranch: boolean): boolean {
+/** 判断一个对话能不能作为「带上下文另开话题」的来源：私聊里没退役的普通话题，以及后端在 branch_sources 里写明的管家、负责人对话 */
+export function canBranchFromTopic(
+  topic: SnapshotTopic | undefined,
+  launch: Pick<LaunchData, 'supports_branch' | 'branch_sources'> | null | undefined,
+): boolean {
   return Boolean(
-    supportsBranch
+    launch?.supports_branch
     && topic
-    && topic.kind === 'topic'
+    && (topic.kind === 'topic' || launch.branch_sources?.includes(topic.kind))
     && !topic.chat
     && !topic.outside
     && !topic.caps?.readonly_reason,

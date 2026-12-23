@@ -490,6 +490,8 @@ export interface TurnActions {
   onShare: (turnKey: string) => void;
   onForward: (turnKey: string) => void;
   onBranch?: (turnKey: string) => void;
+  /** 能带上下文另开的是哪个对话：管家和负责人的页面里也有别的话题发来的消息，那些去它自己的页面另开 */
+  branchKey?: string;
   onBringBack?: (turnKey: string) => void;
   bringBackLabel?: string;
 }
@@ -508,6 +510,7 @@ export const AnswerFoot: React.FC<{
 }> = React.memo(function AnswerFoot({ turn, copy: what, process, onQuote }) {
   const desktop: boolean = useIsDesktop();
   const actions = useContext(TurnActionsCtx);
+  const onBranch = !turn.topic_key || turn.topic_key === actions?.branchKey ? actions?.onBranch : undefined;
   const excerptCtx = useContext(NoteExcerptCtx);
   const [done, setDone] = useState<boolean>(false);
   const [memOpen, setMemOpen] = useState<boolean>(false);
@@ -670,8 +673,8 @@ export const AnswerFoot: React.FC<{
                             <Forward aria-hidden="true" />
                             <span>转发给负责人</span>
                           </MenuItem>
-                          {actions.onBranch ? (
-                            <MenuItem data-testid="turn-branch" onClick={() => actions.onBranch?.(turn.key)}>
+                          {onBranch ? (
+                            <MenuItem data-testid="turn-branch" onClick={() => onBranch(turn.key)}>
                               <MessageSquarePlus aria-hidden="true" />
                               <span>另开话题聊</span>
                             </MenuItem>
@@ -803,14 +806,14 @@ export const AnswerFoot: React.FC<{
                       <span className="tm-item-sub">把这条结论转交给指定专项负责人</span>
                     </span>
                   </button>
-                  {actions.onBranch ? (
+                  {onBranch ? (
                     <button
                       type="button"
                       className="tm-item"
                       data-testid="turn-branch"
                       onClick={() => {
                         setSheetOpen(false);
-                        actions.onBranch?.(turn.key);
+                        onBranch(turn.key);
                       }}
                     >
                       <MessageSquarePlus aria-hidden="true" />

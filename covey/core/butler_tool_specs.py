@@ -194,7 +194,8 @@ TOOLS = (
     {"name": "topic_fork",
      "description": "从已有话题分叉出新话题，带着原话题的背景做另一件事，原话题不受影响。",
      "input_schema": {"type": "object", "required": ["topic", "title", "prompt"], "properties": {
-         "topic": TOPIC, "title": {"type": "string", "description": f"新话题的中文标题，{limits.TOPIC_DISPATCH_TITLE_CHARS} 字内"},
+         "topic": {"type": "string", "description": "同 topic_send；带着你和用户的对话另开就填“管家”"},
+         "title": {"type": "string", "description": f"新话题的中文标题，{limits.TOPIC_DISPATCH_TITLE_CHARS} 字内"},
          "prompt": {"type": "string", "description": TASK},
          "attachments": ATTACHMENTS,
          "message": MESSAGE_SHORT,
@@ -356,9 +357,9 @@ PROJECT_TOOLS = (
          "memory": MEMORY_ARG,
          "approval": APPROVAL_ARG}}},
     {"name": "project_topic_fork",
-     "description": "从已停话题分叉新话题做另一件事（在跑不可分叉）；title/prompt 同 project_topic_start。",
+     "description": "从已停话题分叉做另一件事（在跑的不行）；其余同 project_topic_start。",
      "input_schema": {"type": "object", "required": ["thread", "title", "prompt"], "properties": {
-         "thread": THREAD,
+         "thread": {"type": "string", "description": "T 号；你自己的对话填“负责人”"},
          "title": {"type": "string"},
          "prompt": {"type": "string"},
          "attachments": LEAD_ATTACHMENTS,

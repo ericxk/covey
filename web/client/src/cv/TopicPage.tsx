@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { AppWindow, ArrowUpLeft, BookOpen, ChevronLeft, ChevronRight, CornerUpLeft, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MessageSquarePlus, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, Sparkles, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { toast } from 'sonner';
-import type { BrowserControl, PendingBranchNote, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { BrowserControl, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { openQuestionsByTopicOf, projectMapOf, topicMapOf, turnsKey, useCatalogRow, useSettings, useSnapshotLive, useSnapshotSelect, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
@@ -53,7 +53,7 @@ import {
 } from './PaneContext';
 import { ArchiveFetch, clearTopicFetchSession, fetchFromChat, fetchWanted } from './ArchiveFetch';
 import { formatUnsyncedTabTitle, parseTopicHint, readTopicHint, rememberTopicHint, type TopicHint } from './archiveFetchState';
-import { branchOriginLabel, buildBranchNewPath, canBranchFromTopic, saveBranchDraft } from './branchContext';
+import { branchOriginLabel, branchOriginPath, branchOriginWord, branchSourceOf, buildBranchNewPath, canBranchFromTopic, saveBranchDraft } from './branchContext';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { OwnerSendTopicBanner } from './OwnerSendCard';
 import { TopicDeliveryCapsule } from './TopicDeliveryCapsule';
@@ -76,49 +76,6 @@ const HandBackModalLazy = React.lazy(() =>
   import('./CustodyHandBack').then((m) => ({ default: m.HandBackModal })),
 );
 
-/** 原话题输入框上方的待注入支线背景提示带（附入下一轮背景的并回结论或舍弃参考） */
-const PendingBranchBanner: React.FC<{ notes: readonly PendingBranchNote[] | undefined }> = ({ notes }) => {
-  const [expanded, setExpanded] = useState<boolean>(false);
-  if (!notes || !notes.length) return null;
-  return (
-    <div className="br-pending" role="status" data-testid="pending-branch-banner">
-      <div className="br-pending-head">
-        <span className="br-pending-title">
-          <Sparkles size={13} aria-hidden="true" />
-          <span>已附入 {notes.length} 条支线背景，下一轮发送时自动带上</span>
-        </span>
-        <button
-          type="button"
-          className="br-pending-toggle"
-          onClick={() => setExpanded((v) => !v)}
-          data-testid="pending-branch-toggle"
-        >
-          {expanded ? '收起' : '查看内容'}
-        </button>
-      </div>
-      {expanded ? (
-        <div className="br-pending-list" data-testid="pending-branch-list">
-          {notes.map((item: PendingBranchNote) => {
-            const kindWord: string = item.kind === 'discard_reason' ? '已舍弃参考' : '并回结论';
-            return (
-              <div key={item.id} className="br-pending-row">
-                <div className="br-pending-meta">
-                  {item.source_number ? (
-                    <TopicChip number={item.source_number} topicKey={item.source_key || undefined} />
-                  ) : (
-                    '支线'
-                  )}
-                  {item.source_title ? <> · <TopicText text={item.source_title} /></> : null}（{kindWord}）
-                </div>
-                <div className="br-pending-tx"><TopicText text={item.text} /></div>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-    </div>
-  );
-};
 import {
   ScopeAutonomyIcon,
   TopicAutonomyChip,
@@ -455,14 +412,9 @@ const TopicHead = React.memo(function TopicHead({
   const meta: string = [groupLine(t), engineText(t), place, started].filter(Boolean).join(' · ');
   const act: HeadAction | null = headAction(tn);
   const shown: HeadAction | null = act && topicAllows(t, act.target === 'question' ? 'answer' : 'recover') ? act : null;
-  const canBranchTopic: boolean = canBranchFromTopic(t, Boolean(launch?.supports_branch));
+  const canBranchTopic: boolean = canBranchFromTopic(t, launch);
   const openBranchTopic = (): void => {
-    const srcHint = {
-      key: t.key,
-      number: t.number ?? null,
-      title: t.title || '',
-      ...(t.repos?.length ? { repos: t.repos } : {}),
-    };
+    const srcHint = branchSourceOf(t);
     saveBranchDraft({ from_topic: t.key, source: srcHint });
     const path: string = buildBranchNewPath({ topicKey: t.key, projectKey: t.project_key });
     const locState = { branchSource: srcHint };
@@ -485,14 +437,14 @@ const TopicHead = React.memo(function TopicHead({
       <Pill tone={tn} text={desktop ? stateText : word} />
       {origin ? (
         <Link
-          to={`/topics/${encodeURIComponent(origin.key)}`}
+          to={branchOriginPath(origin)}
           state={{ topicHint: { number: origin.number, title: origin.title } }}
           onClick={() => rememberTopicHint(origin.key, { number: origin.number, title: origin.title })}
           className="tag a-hfrom"
           data-testid="topic-branched-from"
           title={origin.title
-            ? `来自 ${originLabel} · ${origin.title}（点击回到原话题）`
-            : `来自 ${originLabel}（点击回到原话题）`}
+            ? `来自 ${originLabel} · ${origin.title}（点击回到${branchOriginWord(origin)}）`
+            : `来自 ${originLabel}（点击回到${branchOriginWord(origin)}）`}
         >
           <ArrowUpLeft aria-hidden="true" />
           <span>来自 {originLabel}{t.branch?.state === 'merged' ? ' · 已并回' : t.branch?.state === 'discarded' ? ' · 已舍弃' : ''}</span>
@@ -581,7 +533,7 @@ const TopicHead = React.memo(function TopicHead({
           {origin ? (
             <div className="m-conv-proj-row">
               <Link
-                to={`/topics/${encodeURIComponent(origin.key)}`}
+                to={branchOriginPath(origin)}
                 state={{ topicHint: { number: origin.number, title: origin.title } }}
                 className="m-conv-proj-link"
                 data-testid="mobile-expand-branched-from"
@@ -836,7 +788,7 @@ const TopicHead = React.memo(function TopicHead({
         <div className="br-strip" data-testid="mobile-topic-branched-from">
           <div className="br-strip-left">
             <Link
-              to={`/topics/${encodeURIComponent(origin.key)}`}
+              to={branchOriginPath(origin)}
               state={{ topicHint: { number: origin.number, title: origin.title } }}
               onClick={() => rememberTopicHint(origin.key, { number: origin.number, title: origin.title })}
               className="br-strip-link"
@@ -1625,8 +1577,7 @@ const TopicPage: React.FC = () => {
   const custody: TopicCustodyFlags = useMemo(() => topicCustodyFlags(t, topicProject, webOps), [t, topicProject, webOps]);
   const openHandBack = useCallback((): void => setHandBackOpen(true), []);
   const takeOver = useTakeOver(key);
-  const splitLaunchSupported: boolean = Boolean(useSettings().data?.data?.launch?.supports_branch);
-  const canSplitBranch: boolean = canBranchFromTopic(t, splitLaunchSupported);
+  const canSplitBranch: boolean = canBranchFromTopic(t, useSettings().data?.data?.launch);
   const isActiveBranch: boolean = Boolean(t?.branched_from && t.kind === 'topic' && t.branch?.state !== 'discarded' && !t.caps?.readonly_reason);
   const supportsBranchDistill: boolean = Boolean(isActiveBranch && canDo(webOps, 'branch_distill') && topicAllows(t, 'branch_distill'));
   const supportsBranchMerge: boolean = Boolean(isActiveBranch && canDo(webOps, 'branch_merge') && topicAllows(t, 'branch_merge'));
@@ -1638,7 +1589,7 @@ const TopicPage: React.FC = () => {
   const triggerBranchDiscard = useCallback((): void => setBranchDiscardOpen(true), []);
   const handleBranchDiscarded = useCallback((): void => {
     if (!t) return;
-    const dest: string = t.branched_from?.key ? `/topics/${encodeURIComponent(t.branched_from.key)}` : '/';
+    const dest: string = t.branched_from?.key ? branchOriginPath(t.branched_from) : '/';
     if (desktop && inSplit) {
       const next = closePaneTab(`topic:${t.key}`, paneId, { force: true, recordHistory: false });
       void routerNav(paneTargetPath(focusedPaneOf(next).target), { replace: true });
@@ -1656,12 +1607,7 @@ const TopicPage: React.FC = () => {
   }, [t, desktop, inSplit, paneId, routerNav, nav]);
   const openSplitBranch = useCallback((): void => {
     if (!t) return;
-    const srcHint = {
-      key: t.key,
-      number: t.number ?? null,
-      title: t.title || '',
-      ...(t.repos?.length ? { repos: t.repos } : {}),
-    };
+    const srcHint = branchSourceOf(t);
     saveBranchDraft({ from_topic: t.key, source: srcHint });
     const path: string = buildBranchNewPath({ topicKey: t.key, projectKey: t.project_key });
     const locState = { branchSource: srcHint };
@@ -1763,7 +1709,7 @@ const TopicPage: React.FC = () => {
           <div className="br-strip" data-testid="split-branch-strip">
             <div className="br-strip-left">
               <Link
-                to={`/topics/${encodeURIComponent(t.branched_from.key)}`}
+                to={branchOriginPath(t.branched_from)}
                 state={{ topicHint: { number: t.branched_from.number, title: t.branched_from.title } }}
                 onClick={() => rememberTopicHint(t.branched_from!.key, { number: t.branched_from!.number, title: t.branched_from!.title })}
                 className="br-strip-link"
@@ -1841,12 +1787,7 @@ const TopicPage: React.FC = () => {
           composerAppendSignal={composerAppendSignal}
           readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}
           composerLead={
-            !hold ? (
-              <>
-                <PendingBranchBanner notes={t?.pending_branch_notes} />
-                <TopicAutoWakeBar topic={t} />
-              </>
-            ) : undefined
+            !hold ? <TopicAutoWakeBar topic={t} /> : undefined
           }
           // 顶部仅在显式开启旧版只读代发草稿时露轻巧无框提示带，在等的长命令/回看/周期任务统一在输入框上方常驻
           lead={

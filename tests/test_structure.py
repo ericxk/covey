@@ -4142,6 +4142,38 @@ class HiddenBranchSingleSourceTest(unittest.TestCase):
         self.assertEqual(self.pairs([("covey/core/x.py", bad)]), ["covey/core/x.py::Board.rows"])
 
 
+class HandedWordsKeptTest(unittest.TestCase):
+    """每一处把用户原话转给别的会话的消息（QUOTING 里的几个函数）都给出 ``keep``：原话超过 4,000 字时存在接收方的附件目录里
+    （core/attachments.py ``quoted_or_kept``）。漏给就整段塞进消息；另写一处存原话或核对路径的，也在这里拦下。"""
+
+    QUOTING = frozenset({"handoff_prompt", "lead_prompt", "butler_prompt", "quote_block", "quoted_or_kept"})
+
+    @classmethod
+    def calls_without_keep(cls, sources):
+        found = []
+        for rel, source in sources:
+            for node in ast.walk(ast.parse(source)):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+                places = {"quote_block": 2, "quoted_or_kept": 3}.get(name)
+                if name in cls.QUOTING and not any(word.arg == "keep" for word in node.keywords) and not (places and len(node.args) >= places):
+                    found.append(f"{rel}:{node.lineno} {name}")
+        return found
+
+    def test_every_hand_on_says_where_long_words_are_kept(self):
+        sources = [(rel, source) for rel, source in gated_sources() if rel.startswith("covey/")]
+        self.assertEqual(self.calls_without_keep(sources), [], "传 keep=(状态目录, 接收方话题, 消息键)")
+        called = {word for _, source in sources for word in self.QUOTING if f"{word}(" in source}
+        self.assertEqual(called, self.QUOTING)  # 改了名字，这里也要跟着改。
+        named = sorted(rel for rel, source in sources if "原话全文附件" in source or 'original-{' in source)
+        self.assertEqual(named, ["covey/core/attachments.py"])
+
+    def test_the_scan_finds_a_call_that_leaves_it_out(self):
+        bad = "h.handoff_prompt('start', owner=o)\nquote_block(o)\nquote_block(o, place)\nbutler_prompt(t, l, w, keep=place)\n"
+        self.assertEqual(self.calls_without_keep([("covey/x.py", bad)]), ["covey/x.py:1 handoff_prompt", "covey/x.py:2 quote_block"])
+
+
 class PageDbIsolationTest(unittest.TestCase):
     """Any business decision must read authoritative files, never the host-local page DB: only ``hub/``,
     ``core/page_copy.py``, ``app/web/page_inbox.py``, ``service/state_host.py``, ``service/manager.py`` and

@@ -44,7 +44,7 @@ import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useLocation, useNavigate, type NavigateOptions, type To } from 'react-router-dom';
 import { useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
-import { branchOriginLabel } from './branchContext';
+import { branchOriginLabel, branchOriginPath, branchOriginWord } from './branchContext';
 import { rememberTopicHint } from './archiveFetchState';
 import { isOutsideTopic, topicAllows } from './groups';
 import {
@@ -748,13 +748,13 @@ export const SplitPaneMoreMenu: React.FC<{
                         const origin = topic.branched_from!;
                         rememberTopicHint(origin.key, { number: origin.number, title: origin.title });
                         close();
-                        paneNav(`/topics/${encodeURIComponent(origin.key)}`, {
+                        paneNav(branchOriginPath(origin), {
                           state: { topicHint: { number: origin.number, title: origin.title } },
                         });
                       }}
                     >
                       <ArrowUpLeft className="sp-more-ic" aria-hidden="true" />
-                      <span className="sp-more-tx">来自 {branchOriginLabel(topic.branched_from)}（回原话题）</span>
+                      <span className="sp-more-tx">来自 {branchOriginLabel(topic.branched_from)}（回{branchOriginWord(topic.branched_from)}）</span>
                     </button>
                   ) : null}
                   {activeTopicActions?.onBranchMerge ? (

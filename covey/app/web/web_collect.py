@@ -2710,9 +2710,11 @@ class Collector:
             body["board"] = board_value
         if data.get("custom_title") and not (butler or project):
             body["title_custom"] = True  # v60: the owner named it (core/topics.py set_topic_title); ``title`` is that name.
+        from covey.core import branch_context
+        pending_notes = branch_context.snapshot_pending(state, topic)  # Also of the butler's and a lead's conversation.
+        if pending_notes:
+            body["pending_branch_notes"] = pending_notes
         if kind == "topic":
-            from covey.core import branch_context
-
             body.update(autonomy_fields(state, topic, data, self.autonomy_now(state)))  # v102: its 托管 setting and 范围.
             origin = data.get("branched_from")
             origin_key = str(origin.get("key") or "").strip() if isinstance(origin, dict) else ""
@@ -2722,13 +2724,12 @@ class Collector:
                     "key": origin_key,
                     "number": raw_num if type(raw_num) is int and raw_num > 0 else None,
                     "title": cut(origin.get("title"), 120),
+                    # The butler's or a lead's conversation (app/butler/branching.py): the page names it and links to its room.
+                    **{name: origin[name] for name in ("kind", "project_key") if isinstance(origin.get(name), str)},
                 }
             branch_meta = branch_context.branch_meta_view(data.get("branch"))
             if branch_meta is not None:
                 body["branch"] = branch_meta
-            pending_notes = branch_context.snapshot_pending(state, topic)
-            if pending_notes:
-                body["pending_branch_notes"] = pending_notes
             if not data.get("proxy") and desk_view is not None:
                 body["desk_state"] = desk_view.state
                 if desk_view.state == desk_state.STATE_CLOSED:

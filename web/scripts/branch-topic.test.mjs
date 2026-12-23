@@ -20,6 +20,7 @@ import {
   branchMetaOf,
   pendingBranchNotesOf,
 } from '../server/modules/workbench/workbench.shapes.ts';
+import { snapTopic } from '../server/modules/workbench/workbench.snapshot.ts';
 import { checkOutbox } from '../server/modules/workbench/workbench.outbox-check.ts';
 
 const NEW_LAUNCH = {
@@ -73,14 +74,21 @@ test('branchContext：URL 构造、解析、摘录截断与可见性判定', () 
   assert.ok(clipped.endsWith('…'));
 
   const ordinary = { key: 'a1b2c3d4e5f60000', kind: 'topic' };
-  assert.equal(B.canBranchFromTopic(ordinary, true), true);
-  assert.equal(B.canBranchFromTopic(ordinary, false), false);
-  assert.equal(B.canBranchFromTopic({ ...ordinary, caps: { readonly_reason: 'desk' } }, true), false);
-  assert.equal(B.canBranchFromTopic({ ...ordinary, caps: { readonly_reason: 'harness' } }, true), false);
-  assert.equal(B.canBranchFromTopic({ key: 'b1', kind: 'butler' }, true), false);
-  assert.equal(B.canBranchFromTopic({ key: 'l1', kind: 'lead' }, true), false);
-  assert.equal(B.canBranchFromTopic({ key: 'g1', kind: 'topic', chat: { key: 'c1', name: '群' } }, true), false);
-  assert.equal(B.canBranchFromTopic({ key: 'o1', kind: 'topic', outside: { title: '外部', chat_type: 'p2p' } }, true), false);
+  const now = { supports_branch: true, branch_sources: ['topic', 'butler', 'lead'] };
+  assert.equal(B.canBranchFromTopic(ordinary, now), true);
+  assert.equal(B.canBranchFromTopic(ordinary, { supports_branch: false, branch_sources: ['topic'] }), false);
+  assert.equal(B.canBranchFromTopic(ordinary, undefined), false);
+  assert.equal(B.canBranchFromTopic({ ...ordinary, caps: { readonly_reason: 'desk' } }, now), false);
+  assert.equal(B.canBranchFromTopic({ ...ordinary, caps: { readonly_reason: 'harness' } }, now), false);
+  assert.equal(B.canBranchFromTopic({ key: 'g1', kind: 'topic', chat: { key: 'c1', name: '群' } }, now), false);
+  assert.equal(B.canBranchFromTopic({ key: 'o1', kind: 'topic', outside: { title: '外部', chat_type: 'p2p' } }, now), false);
+  // 管家和负责人的对话：新 Covey 写明了才给入口，旧 Covey 只有 supports_branch，仍只许普通话题
+  for (const kind of ['butler', 'lead']) {
+    assert.equal(B.canBranchFromTopic({ key: 'b1', kind }, now), true);
+    assert.equal(B.canBranchFromTopic({ key: 'b1', kind }, { supports_branch: true }), false);
+    assert.equal(B.canBranchFromTopic({ key: 'b1', kind, caps: { readonly_reason: 'harness' } }, now), false);
+  }
+  assert.equal(B.canBranchFromTopic(ordinary, { supports_branch: true }), true);
 
   B.saveBranchDraft({
     from_topic: 'a1b2c3d4e5f60000',
@@ -93,6 +101,29 @@ test('branchContext：URL 构造、解析、摘录截断与可见性判定', () 
   assert.deepEqual(saved?.source?.repos, [{ name: 'covey', mode: 'read' }]);
   B.clearBranchDraft('a1b2c3d4e5f60000', 3);
   assert.equal(B.readBranchDraft('a1b2c3d4e5f60000', 3), null);
+});
+
+test('来源是管家或负责人对话：叫法、链接和带给新话题页的提示只有一份规则', () => {
+  const butler = { key: 'a1b2c3d4e5f60000', number: null, title: '', kind: 'butler' };
+  const lead = { key: 'b1b2c3d4e5f60000', number: null, title: '产品与体验', kind: 'lead', project_key: 'p1' };
+  const topic = { key: 'c1b2c3d4e5f60000', number: 12, title: '原题' };
+  assert.deepEqual([butler, lead, topic].map(B.branchOriginLabel), ['管家对话', '负责人对话', 'T12']);
+  assert.deepEqual([butler, lead, topic].map(B.branchOriginWord), ['管家对话', '负责人对话', '原话题']);
+  assert.deepEqual([butler, lead, topic].map(B.branchOriginPath), ['/butler', '/projects/p1/chat', '/topics/c1b2c3d4e5f60000']);
+  for (const origin of [butler, lead, topic]) assert.ok(S.parsePaneTarget(B.branchOriginPath(origin)), '分屏要认得这个地址');
+
+  // 管家的话题记录有标题、有仓库，都不带过去：后端只带它声明用的仓库，页面不能说多
+  const repos = [{ name: 'covey', mode: 'read', rules_read: false }];
+  assert.deepEqual(B.branchSourceOf({ key: 'k', number: null, title: '管家', kind: 'butler', project_key: null, repos }), { key: 'k', number: null, title: '', kind: 'butler' });
+  assert.deepEqual(B.branchSourceOf({ key: 'k', number: null, title: 'x', kind: 'lead', project_key: 'p1', repos }), { key: 'k', number: null, title: '', kind: 'lead', project_key: 'p1' });
+  assert.deepEqual(B.branchSourceOf({ key: 'k', number: 3, title: '题', kind: 'topic', project_key: null, repos }), { key: 'k', number: 3, title: '题', repos });
+
+  // 来源链接只从 branchOriginPath 出：手写 /topics/<来源> 会把管家、负责人的支线带到一个打不开的话题页
+  for (const rel of ['TopicPage.tsx', 'NewTopic.tsx', 'SplitPaneMoreMenu.tsx', 'ForwardLeadModal.tsx']) {
+    const src = readFileSync(new URL(`../client/src/cv/${rel}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /\/topics\/\$\{encodeURIComponent\((?:t\.branched_from|origin|target|sourceHint|parsed\.fromTopic)\b/u, rel);
+    assert.match(src, /branchOriginPath\(/u, rel);
+  }
 });
 
 test('launchPayload：带上下文另开时附加可选字段，普通新话题不污染键集合', () => {
@@ -162,6 +193,19 @@ test('branchedFromOf 与 withTurnsConfig：合法透出、非法丢弃、轻快�
   assert.deepEqual(
     branchedFromOf({ key: 'a1b2c3d4e5f60000', number: 0, title: '' }),
     { key: 'a1b2c3d4e5f60000', number: null, title: '' },
+  );
+  // 管家、负责人对话的来源带 kind（负责人再带专项）；别的值不认，当普通话题
+  assert.deepEqual(
+    branchedFromOf({ key: 'a1b2c3d4e5f60000', number: null, title: '', kind: 'butler', project_key: 'p1' }),
+    { key: 'a1b2c3d4e5f60000', number: null, title: '', kind: 'butler' },
+  );
+  assert.deepEqual(
+    branchedFromOf({ key: 'a1b2c3d4e5f60000', number: null, title: '专项', kind: 'lead', project_key: 'p1' }),
+    { key: 'a1b2c3d4e5f60000', number: null, title: '专项', kind: 'lead', project_key: 'p1' },
+  );
+  assert.deepEqual(
+    branchedFromOf({ key: 'a1b2c3d4e5f60000', number: 4, title: 'x', kind: 'group' }),
+    { key: 'a1b2c3d4e5f60000', number: 4, title: 'x' },
   );
   assert.equal(branchedFromOf({ key: '../bad', number: 1, title: 'x' }), undefined);
   assert.equal(branchedFromOf({ key: 'A1B2C3D4E5F60000', number: 1, title: '大写拒绝' }), undefined);
@@ -365,6 +409,14 @@ test('branch_distill / branch_merge / branch_discard 校验与快照字段整形
   );
   assert.deepEqual(hydrated?.branch, { state: 'exploring' });
   assert.equal(hydrated?.pending_branch_notes?.length, 1);
+});
+
+test('快照：待带进下一轮的支线背景，话题、管家和负责人的对话都有', () => {
+  const note = { id: 'n1', kind: 'merge', source_key: 'a1b2c3d4e5f60000', source_number: 11, source_title: '支线', preview: '摘要', text: '完整结论', at: 100 };
+  for (const kind of ['topic', 'butler', 'lead']) {
+    const row = snapTopic({ key: 'f'.repeat(32), kind, title: '对话', state: '空闲', updated_at: 200, pending_branch_notes: [note] });
+    assert.deepEqual(row.pending_branch_notes?.map((n) => n.text), ['完整结论'], kind);
+  }
 });
 
 test('T2907 遗留边界：launchOnly 支线在旧版后端缺 supports_branch 时显式阻断发送与回车', () => {

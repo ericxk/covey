@@ -15,7 +15,7 @@ import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
-from covey.core import state_adapter
+from covey.core import butler_tracks, file_cache, state_adapter
 from covey.core.locks import LOCK, resource_lock
 from covey.core.state import Unreadable, read_for_write, read_object, update_json, write_json
 from covey.core.text import cut
@@ -143,6 +143,16 @@ def _read_pending_doc(state_dir: Path | str, topic_id: str) -> tuple[list[dict],
     return out, omitted
 
 
+def _heard_by(state_dir: Path | str, topic_id: str) -> str:
+    """The topic whose notes a turn of ``topic_id`` reads: the butler's own for a turn on one of its parallel tracks, which is the
+    one conversation the owner put the note into; ``topic_id`` itself for any other."""
+    try:
+        chat = file_cache.read_object_cached(topic_file(Path(state_dir), _validate_topic_id(topic_id)), copy_result=False).get("chat_id")
+    except ValueError:
+        return str(topic_id)  # No topic's id: ``pending_path`` refuses it.
+    return str(topic_id) if butler_tracks.slot_of(topic_id, chat) is None else butler_tracks.root_topic_id(chat)
+
+
 def list_pending(state_dir: Path, topic_id: str) -> list[dict]:
     """Read pending branch notes for ``topic_id`` (read-only, never raises on missing file)."""
     items, _ = _read_pending_doc(state_dir, topic_id)
@@ -264,6 +274,7 @@ def consume_pending(state_dir: Path, topic_id: str, item_ids: Sequence[str]) -> 
     wanted = {str(x).strip() for x in item_ids if str(x).strip()}
     if not wanted or not state_dir or not topic_id:
         return 0
+    topic_id = _heard_by(state_dir, topic_id)
     try:
         path = pending_path(Path(state_dir), str(topic_id))
     except ValueError:
@@ -294,7 +305,7 @@ def consume_pending(state_dir: Path, topic_id: str, item_ids: Sequence[str]) -> 
 
 def pending_attachments_note(state_dir: Path | str, topic_id: str, item_ids: Sequence[str] | None = None) -> str:
     """Return raw copied attachment lines for pending branch notes so ``Runs._image_attachments`` mounts them natively."""
-    items = list_pending(state_dir, topic_id)
+    items = list_pending(state_dir, _heard_by(state_dir, topic_id))
     if not items:
         return ""
     wanted = {str(x).strip() for x in item_ids if str(x).strip()} if item_ids is not None else None
@@ -326,7 +337,7 @@ def _quote_untrusted_text(text: str) -> str:
 
 def prompt_block(state_dir: Path, topic_id: str) -> tuple[str, list[str]]:
     """Build the turn-tail prompt block for pending branch notes with untrusted-data boundary and return ``(block, ids)``."""
-    items, omitted = _read_pending_doc(Path(state_dir), str(topic_id))
+    items, omitted = _read_pending_doc(Path(state_dir), _heard_by(state_dir, topic_id))
     if not items:
         return "", []
     boundary = (

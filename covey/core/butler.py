@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from covey.core.attachments import KEPT_NAME
 from covey.core.roster import BUTLER_ORDER
 from covey.core import env as cenv
 from covey.core import butler_tracks, collab, metrics, projects, topic_first
@@ -405,6 +406,8 @@ def handover_words(text) -> str:
     said = lines[1].removeprefix(said_head) if len(lines) > 1 and lines[1].startswith(said_head) else ""
     rest = lines[3 if said else 2:]  # After the topic's note.
     if rest and not rest[0]:
+        rest = rest[1:]
+    if rest and rest[0].startswith(KEPT_NAME):  # His words are in a file that is gone: what the message has of them.
         rest = rest[1:]
     if rest and rest[0].startswith(HANDOVER_WHOLE.format(label=label)):
         quoted = itertools.takewhile(lambda line: line.startswith(">"), rest[1:])

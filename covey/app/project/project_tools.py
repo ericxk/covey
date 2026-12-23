@@ -624,6 +624,25 @@ def project_topic_send(env, request):
     return answer
 
 
+def member_source(env, record, chat, thread) -> tuple:
+    """(the id of the project's topic ``thread`` that a fork starts from, None), or ('', the answer that says why not)."""
+    found = butler_topics.find_topic(env, chat, thread)
+    if isinstance(found, str):
+        return "", reply(False, found)
+    source_topic = found[1].topic_id
+    if source_topic not in (record.get("threads") or ()) or butler.is_lead(source_topic, chat):
+        label = topic_label(Path(env.state_dir), source_topic) or source_topic[:8]
+        return "", reply(False, f"{label} 不是这个专项的成员话题，不能从这里分叉。")
+    if desk_state.effective_custody(env.state_dir, source_topic) == desk_state.CUSTODY_OWNER:
+        src_app, src_ctx = found[0], found[1]
+        src_records = butler_topics.chat_records(env.state_dir, source_topic, chat)
+        if (butler_topics.live_turn(src_app, src_ctx, chat) is not None
+                or any(r.get("status") in (*RUNNING, "waiting_user") for r in src_records)):
+            label = topic_label(Path(env.state_dir), source_topic) or source_topic[:8]
+            return "", reply(False, custody.OWNER_DRIVEN_FORK_RUNNING_REFUSAL.format(label=label), refused="owner_driven")
+    return source_topic, None
+
+
 def project_topic_fork(env, request):
     pid, record = lead(env, request)
     active(record, "分叉话题")
@@ -639,26 +658,17 @@ def project_topic_fork(env, request):
                      refused="approval")
     place = place_of(record, request.args)
     chat = env.chat()
-    found = butler_topics.find_topic(env, chat, request.args.get("thread"))
-    if isinstance(found, str):
-        return reply(False, found)
-    source_topic = found[1].topic_id
-    if source_topic not in (record.get("threads") or ()) or butler.is_lead(source_topic, chat):
-        label = topic_label(Path(env.state_dir), source_topic) or source_topic[:8]
-        return reply(False, f"{label} 不是这个专项的成员话题，不能从这里分叉。")
-    if desk_state.effective_custody(env.state_dir, source_topic) == desk_state.CUSTODY_OWNER:
-        src_app, src_ctx = found[0], found[1]
-        src_records = butler_topics.chat_records(env.state_dir, source_topic, chat)
-        if (butler_topics.live_turn(src_app, src_ctx, chat) is not None
-                or any(r.get("status") in (*RUNNING, "waiting_user") for r in src_records)):
-            label = topic_label(Path(env.state_dir), source_topic) or source_topic[:8]
-            return reply(False, custody.OWNER_DRIVEN_FORK_RUNNING_REFUSAL.format(label=label), refused="owner_driven")
+    source_topic = butler_topics.own_conversation(env, request, request.args.get("thread"))
+    if not source_topic:
+        source_topic, refused = member_source(env, record, chat, request.args.get("thread"))
+        if refused is not None:
+            return refused
     args = {"topic": source_topic, "title": request.args.get("title"),
             "prompt": unforged(request.args.get("prompt")), "memory": request.args.get("memory"),
             **({"attachments": request.args["attachments"]} if "attachments" in request.args else {})}
     answer = butler_topics.topic_fork(env, dataclasses.replace(request, args=args))
     topic = answer.get("data", {}).get("topic_id")
-    if topic:
+    if topic and not answer["data"].get("repeated"):  # One opened already keeps its place in the project.
         projects.add_member(env.state_dir, pid, topic)
         answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place) + squeezed(env, pid, topic, place)}
         acted(env, pid, request, "fork")

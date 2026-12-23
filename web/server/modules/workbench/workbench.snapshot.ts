@@ -465,6 +465,9 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   // v59 置顶：只有普通话题有
   const pinnedAt = finiteNumber(r.pinned_at);
   if ((r.kind === 'topic' || !r.kind) && pinnedAt !== null && pinnedAt > 0) out.pinned_at = pinnedAt;
+  // 支线并回、还没带进下一轮的背景：管家和负责人的对话也有
+  const pendingBranch = pendingBranchNotesOf(r.pending_branch_notes);
+  if (pendingBranch) out.pending_branch_notes = pendingBranch;
   // v43 话题用到的仓库与 v61 群里的话题：所在的群、谁开的、能做哪些操作（只有普通话题有）
   if (r.kind === 'topic' || !r.kind) {
     const repos = reposOf(r.repos);
@@ -473,8 +476,6 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     if (branchedFrom) out.branched_from = branchedFrom;
     const branchMeta = branchMetaOf(r.branch);
     if (branchMeta) out.branch = branchMeta;
-    const pendingBranch = pendingBranchNotesOf(r.pending_branch_notes);
-    if (pendingBranch) out.pending_branch_notes = pendingBranch;
     const chat = chatOf(r.chat);
     if (chat) out.chat = chat;
     const starter = starterOf(r.started_by);

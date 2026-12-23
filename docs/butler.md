@@ -199,7 +199,7 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 | `repos_edit` | `action`（`add` 记下、`set` 改用途或状态、`remove` 去掉）、`path`（`add` 的绝对路径，设备上的写 `别名:/绝对路径`）或 `name`、可选 `note`、`status`（`set` 的 `active`、`readonly`、`frozen`） | 用户明说要记住、改、去掉一个常用路径时当场改，回执是那一句“已记下常用路径：foo（推荐服务）”，没给用途时按它的 README、`AGENTS.md` 开头补一句（`app/butler/butler_tools.py` 的 `repos_edit`，经 `app/launch/path_notes.py` 的 `apply_edit` 和 `core/path_memory.py` 执行）；设备要已在设备名单里，设备本身的可写、只读不改；管家这一轮的任务记录里也记一行（`repo_notes`），答案卡另发时带「不对」 |
 | `topic_start` | title*、prompt*、user_requested*、why*、repos、workspace、local、memory、attachments、message、criteria、harness、model、effort、basis | 为新的事开话题，从主目录直接开工；`local: false` 是用不上本机仓库和文件的外部话题（见[外部话题](#外部话题)）；`memory` 是带给它的记忆短码（见[派活时挑带](#派活时挑带)）；`repos` 是要用的仓库（`[{name, mode: read|write}]`，最多 10 项，冻结或只读的仓库不能写）；旧参数 `workspace` 当作一项只读仓库；`message` 见[一轮几条消息](#一轮几条消息)；填了 harness、model、effort 要写 basis（见下面[点名配置的依据](#点名配置的依据)） |
 | `topic_send` | topic*、text*、note、title、criteria、attachments、message、memory | 把用户的话追加给已有话题；`memory` 同 `topic_start`，追加进它带的那几条 |
-| `topic_fork` | topic*、title*、prompt*、attachments、message、memory | 从已有话题分叉 |
+| `topic_fork` | topic*、title*、prompt*、attachments、message、memory | 从已有话题分叉；`topic` 填“管家”是带着管家和用户的对话另开一个话题 |
 | `question_answer` | topic*、answers* | 转交用户本人明确说的选项（负责人按已有决定答同一问题用 `project_answer`） |
 | `topic_priority` | topic*、remove | 看板本组内提前，或撤下（任务照跑） |
 | `topic_stop` | topic*、why | 真停掉一个普通话题：排队和在跑的任务停下，等你回答的问题和没开工的启动卡收掉，排着的自动重试和到点回来看取消；话题还在，在里面说一句就接着做。专项的话题不停，回一句交给负责人 |
@@ -239,7 +239,7 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 - **设备上的工作区**（`别名:路径`，或写成这样的已存工作区）：不开话题（`device_refusal`），多设备开着关着都一样，devices.json 不读、设备不问；回复写“执行设备入口已下线：新话题都从主目录启动…开话题时不写 workspace（要用的仓库写进 repos），开好后话题里用 covey device 访问 <别名>”。设置里的新话题工作区是设备工作区的，不再照它开，话题从主目录开。`workspaces_list` 在设备工作区后面写“不能在这里开话题”和该怎么用。以前开在设备工作区的专项，负责人留在 Bridge 本机，状态包写明新话题从主目录开、用 `covey device`。已经在设备上的旧话题照旧续接。
 - **`topic_send`**：话题有没结束的任务时作为补充交给它，已经停了就作为下一条消息。补充的送达记录带着“没读到时排成什么”（`requeue`：下一轮的 NEXT 说明、标题、来源 `relay`/`lead`，`topic: true`，`next_turn`）：那一轮在读到之前结束、或晚到的“没发出”，就排成这个话题的下一轮，来源不变；话题这时在等用户答题就改为暂存，不开新一轮（`app/steer/steering.py` 的第四条出路，[补充投递](architecture.md#补充投递)）。它的任务正停在一道实时问题上（`job_stage` 为 paused）时什么都不送，回话说这不算回答：用户这句就是答案就用 `question_answer`，负责人用 `project_answer` / `project_escalate`，否则等它答完再转（`waiting_line`）；`project_send` 遇到负责人停在实时问题上也一样。话题在等用户回答问题时，管家或负责人加的话只作为补充暂存，用户回答时一起带上，不当成回答；要替用户答，管家用 `question_answer`（用户说了答案时），负责人用 `project_answer` / `project_escalate`。话题串里出一张“管家转来你 HH:MM 的消息”的灰底卡。
 - **完成标准**（`criteria`，`core/criteria.py`，#22）：`topic_start` 可带 1 到 4 条，存进话题的 topic.json；用户要改时管家用 `topic_send` 的 `criteria` 换掉（空数组去掉）。问答、查询、调研不带。有标准的话题每一轮的消息在检查点文件后面多一段“完成标准”（`criteria.note`），模型在检查点 `criteria` 里逐条写满足 / 没满足 / 没查；答案卡和回带卡只列没标满足的（没写的算没查）。专项负责人的 `project_topic_start` 也能带。专项里同一个问题反复出现时，Bridge 会在这几条之外加一条“防错”（见[返工记录](projects.md#并行短话题与不打断排队)）：依据里要写新加的测试名、检查脚本或不做的理由，没写的按没满足算；交代过一次就撤掉。
-- **`topic_fork`**：从源话题最近一次结束的任务分叉（`app/butler/forks.py` 的 `create_fork`），复制原生会话。专项的话题（成员或负责人）不能分叉，回话指向 `project_send`：分叉出来的话题不在专项里，负责人看不到。
+- **`topic_fork`**：从源话题最近一次结束的任务分叉（`app/butler/forks.py` 的 `create_fork`），复制原生会话。专项的话题（成员或负责人）不能分叉，回话指向 `project_send`：分叉出来的话题不在专项里，负责人看不到。`topic` 填“管家”时走[从管家和负责人对话分叉](#从管家和负责人对话分叉)。
 - **同一轮与同专项不重复开**（`core/butler_opened.py` 的 `once_a_turn`、`find_duplicate_start`）：模型调用超时后重调会换一个请求 id。同一轮（同一个 `job_key`）里 `topic_start`、`topic_fork`、`project_send`（负责人的 `project_topic_start` 走 `topic_start`）以同样的标题（`project_send` 是 `pid`）、同样的说明前 500 字和同样的其余参数再调一次，直接回第一次成功的结果并说明没有再开；第一次还在办时回“正在办，等结果”，第一次没成功就照常再做。对 `topic_start` / `project_topic_start`，解析出实际运行的 Harness 和模型后还会再查一遍：同一轮及其自动重试链内、或同一专项已有正在排队/运行的同模型成员话题时，若去掉末尾序号/变体后缀（如`（一）`/`（二）`、`(1)`/`(2)`、`（方案A）`）后的标题一致且任务说明一致或高度重合，或者说明完全一致且标题相近，直接复用已有话题并标 `repeated: true`（负责人不重复记派活流水，也不消耗未用的高危授权）；明确指定了不同模型做独立对比、或任务说明明显不同的并行子任务照常放行。记在 `<state>/main-thread/opened-calls/` 和 `opened/`，7 天清理。
 - **话题卡**（`cards/topic_card.py`）：“T12 · 标题”加一行灰字配置，没有按钮。
 - **幂等**：每次调用在 `<state>/main-thread/opened/<请求>.json` 记做到哪一步（`core/butler_opened.py`），同一个请求再来返回存下的回答。这份记录 7 天没动会被维护清掉，回带找目标先读话题的 `topic.json` 的 `origin`（`kind` 为 `main`，带 `request`、`job_key`，W2-B 起还记管家这一轮回答的用户消息 `message_id`，`core/topics.py` 的 `topic_origin`、`app/butler/relay_targets.py` 的 `_origin_record`），这份记录只管不重做；清掉后话题照常回带。
@@ -252,8 +252,21 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 
 - **Bridge 的说明**（`note`，开头 `[Bridge 说明]`）：你在哪个话题；这件事是管家按用户哪条消息交来的；路由已经办完，直接做事；你的回复就是结论。
 - **任务说明**：管家写的 `prompt`/`text`，后跟“管家补充：note”。不用写“别发问题卡”：话题每一轮的执行约定里有[什么时候问](architecture.md#什么时候问)，`topic_start` 的 `prompt` 说明也这样告诉管家；负责人交来的，说明里只点部署、删除、花钱、对外发送、占机器照常问。
-- **用户原话**（`asked`）：管家这一轮记录的 `user_text` 加运行中收到的补充，按时间引用。
+- **用户原话**（`asked`）：管家这一轮记录的 `user_text` 加运行中收到的补充，按时间引用。整段引用（含引用、转发带进来的材料）不超过 4,000 字就全部写在消息里；超过时存成接收方话题 `incoming_media/` 下的一份只读文件（`original-<消息键>.md`，权限 0400），消息里写“原话全文附件”和路径，再引每条原话的开头和结尾，短的那几条照样写全（`butler_handoff.py` 的 `quote_block`）。
+  - 写在消息里还是存成文件，只由 `core/attachments.py` 的 `quoted_or_kept` 判断；文件只能在哪里，只由同一模块的 `original_file` 核对（绝对路径、不经符号链接、文件名合规、直接放在某个话题的 `incoming_media/` 下），写和读都过它。存不下（磁盘错误、路径不合规）就整段写进消息，不丢字。
+  - 管家交给话题、管家交给负责人、负责人派活、负责人之间直连、话题转给管家用的是同一套，都要传 `keep`（`tests/test_structure.py` 的 `HandedWordsKeptTest`）。Bridge 自己要读原话时（再转一手、核对点名配置的依据、写回执）由 `asked` 读回全文。
+  - 文件和用户发来的附件放在同一处，各家 Harness 照读附件的办法读，不为它放宽任何权限。网页和卡片展示时由 `without_original` 去掉路径那一行。维护不清理它。
 - **附件**（`carry`）：用户消息自己带的（“收到的附件”一节）和它引用、合并转发的消息里的图片、文件（正文里的 `[图片: …]` 行，`core/attachments.py` 的 `listed_attachments`；话题起始消息的不算，引用正文里的内联路径会在 `model_words` 中脱敏，避免绕过过滤），只认管家话题 `incoming_media/` 或 `<state>/incoming_media/` 下的（负责人再交给话题时，管家交来的、存在别的话题 `incoming_media/` 里的也算它的）；按参数 `attachments`（`all`、`none`、序号）挑出，**只给路径，不复制**：附件一节列的就是 Bridge 下载时存的那个文件。目标话题的 Harness 从那里读（`core/attachments.py` 的 `received_dir`：本状态目录里任何话题的 `incoming_media/` 都认，执行层 `Runs._prompt` 仅从本轮自身消息提取原生图片，新会话不会重发历史对话里的旧图）：Claude Code 把图片读进这一轮的请求，Codex 给 `localImage` 路径、只读工具加上那个目录，Antigravity 自己按路径读，设备上的话题照旧把文件传到设备。补充只送文字。
+
+#### 从管家和负责人对话分叉
+
+`app/butler/branching.py`。网页上在管家或负责人的回答下点“另开话题聊”、管家调 `topic_fork`（`topic` 填“管家”）、负责人调 `project_topic_fork`（`thread` 填“负责人”），走的是同一套：
+
+- **能从哪里开**（`source`）：私聊里的普通话题、管家对话、还在用的负责人对话。管家的几路算一个对话。封存的负责人对话、代答、直答、退役和已舍弃的支线不行。管家只能填自己，负责人也只能填自己。
+- **带什么过去**（`write`）：新话题的 `handoff/` 里一份只读记录和一份 `branch-context.json`，第一轮读它们。来源是普通话题时收全部轮次；管家和负责人的对话很长，只收最近 100 轮（`switch_handoff.py` 的 `LONG_SOURCE_ROUNDS`），文件里写明。仓库一律只读，管家和负责人只带它声明要用的那几个。
+- **不带什么**：不复制原生会话，管家和负责人的规则、工具不会跟过去；原对话不改动。
+- **和分叉已停话题的区别**：`topic_fork` 填普通话题时仍复制那个话题的原生会话（要先停下）；网页从普通话题另开是带记录，不用等它停。
+- **带回去**：支线结论可以并回管家对话和还没结束的专项的负责人对话（`app/web/web_branch.py`），附入下一轮背景的，管家哪一路先跑就由哪一路带上，只带一次。
 
 #### 一轮几条消息
 
