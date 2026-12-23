@@ -368,7 +368,7 @@ test('乐观已读防回弹：防抖窗口内快照轮询不得把未读数弹�
   U.resetRoomReadSyncForTest();
 });
 
-test('审校回归：topic:* 原房映射对齐后端、失败重发保留 target_room/from_activity、同水位防抖不饿死与关键结构守卫', async () => {
+test('审校回归：topic:* 原房映射对齐后端、失败重发保留 target_room/from_activity、同水位防抖不饿死与关键结构守卫', async (t) => {
   const snap = makeSnap();
   const homeReads = { butler: { key: 'bt-2', at: 1200 }, 'lead:alpha': { key: 'lt-2', at: 1300 } };
   const ctx = { butlerKey: 'b-main', projects: snap.projects, topics: snap.topics };
@@ -422,13 +422,19 @@ test('审校回归：topic:* 原房映射对齐后端、失败重发保留 targe
 
   // 同水位反复调用 scheduleRoomReadSync 不重置 timer，避免 1s 轮询饿死 PUT /api/room/read
   U.resetRoomReadSyncForTest();
-  const sent = [];
-  U.scheduleRoomReadSync('butler', { key: 'k9', at: 900 }, { debounceMs: 40, send: async (r) => sent.push(r) });
-  await new Promise((r) => setTimeout(r, 25));
-  U.scheduleRoomReadSync('butler', { key: 'k9', at: 900 }, { debounceMs: 40, send: async (r) => sent.push(r) });
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(sent.length, 1, '同水位重复排程不得重置原定时器导致饿死');
-  U.resetRoomReadSyncForTest();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    const sent = [];
+    U.scheduleRoomReadSync('butler', { key: 'k9', at: 900 }, { debounceMs: 40, send: async (r) => sent.push(r) });
+    t.mock.timers.tick(25);
+    U.scheduleRoomReadSync('butler', { key: 'k9', at: 900 }, { debounceMs: 40, send: async (r) => sent.push(r) });
+    t.mock.timers.tick(20);
+    await Promise.resolve();
+    assert.equal(sent.length, 1, '同水位重复排程不得重置原定时器导致饿死');
+  } finally {
+    t.mock.timers.reset();
+    U.resetRoomReadSyncForTest();
+  }
 
   // 关键源码防线检查
   assert.match(readSrc('api/workbench.ts'), /X-Suda-Csrf-Token/u, 'keepalive 必须附带托管态 CSRF 头');

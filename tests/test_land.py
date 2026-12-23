@@ -61,6 +61,20 @@ failed = [f"test_{path.name[len('breaks_'):]}" for path in breakers]
 failed = [module for module in failed if not paths or f"tests/{module}.py" in paths]
 if not paths:  # flaky_<x>: test_x fails in a full run only.
     failed += [f"test_{path.name[len('flaky_'):]}" for path in sorted(root.glob("flaky_*"))]
+retried = [f"test_{path.name[len('retry_pass_'):]}" for path in sorted(root.glob("retry_pass_*"))]
+retried = [module for module in retried if not paths or f"tests/{module}.py" in paths]
+for module in retried:
+    print("=" * 70, file=sys.stderr)
+    print(f"FAIL: test_y ({module}.C.test_y)", file=sys.stderr)
+    print("-" * 70, file=sys.stderr)
+    print("Traceback (most recent call last):", file=sys.stderr)
+    for frame in range(32):
+        print(f'  File "tests/{module}.py", line {frame + 1}, in frame_{frame}', file=sys.stderr)
+    print(f"AssertionError: first-run timeout in {module}", file=sys.stderr)
+if retried:
+    print(f"retrying the failed module{'s' * (len(retried) > 1)} once: {' '.join(retried)}", file=sys.stderr)
+    ids = ", ".join(f"{module}.C.test_y" for module in retried)
+    print(f"passed the second time: {' '.join(retried)} (failed the first time: {ids})", file=sys.stderr)
 for module in failed:
     print(f"FAIL: test_y ({module}.C.test_y)", file=sys.stderr)
 if not failed and ("--full" in args or args[0] == "build") and ledger:
@@ -934,6 +948,58 @@ class LandTest(LandCase):
             land.drive(cwd=self.clone)
         lines = self.hook_lines(out, 3)
         self.assertEqual([line.split()[1] for line in lines], ["topic-a,topic-b", "topic-c", "topic-d"])
+
+    def test_drive_records_flaky_web_and_python_retry_details_in_result_and_ledger(self):
+        self.web_skeleton()
+        (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
+        (self.clone / "web" / "node_modules" / "fake-dep" / "ok").write_text("1\n")
+        marker = self.root / "batch-web-once.flag"
+        self.env({"BATCH_WEB_ONCE_FLAG": str(marker)})
+        flaky_web = (
+            "import test from 'node:test';\n"
+            "import assert from 'node:assert/strict';\n"
+            "import fs from 'node:fs';\n"
+            "test('batch race case', () => {\n"
+            "  const flag = process.env.BATCH_WEB_ONCE_FLAG;\n"
+            "  const seen = fs.existsSync(flag);\n"
+            "  fs.writeFileSync(flag, '1');\n"
+            "  if (!seen && fs.existsSync(new URL('../BATCH_FLAKY', import.meta.url))) {\n"
+            "    assert.fail('batch p95=61.2ms exceeded 15ms');\n"
+            "  }\n"
+            "});\n"
+        )
+        self.commit(self.clone, "add flaky batch web test", **{
+            "web__package.json": (
+                '{"name":"w","type":"module","scripts":{"lint":"node scripts/lint.mjs",'
+                '"test:batch-flaky":"node --test scripts/batch-flaky.test.mjs"}}\n'
+            ),
+            "web__scripts__batch-flaky.test.mjs": flaky_web,
+        })
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        where = self.topic("web-flaky", web__BATCH_FLAKY="1\n", retry_pass_gamma="")
+        with mock.patch.object(land, "gate", return_value=None):
+            self.hand_in(where)
+        self.assertEqual(land.drive(cwd=self.clone), 0)
+        merged = self.result("web-flaky")
+        self.assertEqual(merged["state"], "merged")
+        self.assertIn("web_core_tests: scripts/batch-flaky.test.mjs :: batch race case", merged["flaky"])
+        self.assertIn("test_gamma.C.test_y", merged["flaky"])
+        details = merged["flaky_details"]
+        web_detail = next(item for item in details if item["check"] == "web_core_tests")
+        self.assertEqual(web_detail["file"], "scripts/batch-flaky.test.mjs")
+        self.assertEqual(web_detail["test"], "batch race case")
+        self.assertIn("batch p95=61.2ms exceeded 15ms", web_detail["error"])
+        py_detail = next(item for item in details if item["test"] == "test_gamma.C.test_y")
+        self.assertIn("first-run timeout in test_gamma", py_detail["error"])
+        ledger_lines = [
+            json.loads(line)
+            for line in (land.home(self.clone) / land.LEDGER).read_text(encoding="utf-8").splitlines()
+            if line.strip().startswith("{")
+        ]
+        web_entries = [row for row in ledger_lines if row.get("command") == "web_check"]
+        self.assertEqual(len(web_entries), 1)
+        self.assertIn("web_core_tests: scripts/batch-flaky.test.mjs :: batch race case", web_entries[0]["flaky"])
+        self.assertIn("batch p95=61.2ms exceeded 15ms", web_entries[0]["flaky_details"][0]["error"])
 
 
 if __name__ == "__main__":

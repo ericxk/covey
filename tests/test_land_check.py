@@ -2,12 +2,15 @@
 records (covey/core/land_checks.py)."""
 
 import contextlib
+import importlib.util
 import io
 import json
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from test_land import LandCase, land, run  # First: it puts the repository on sys.path.
+from support import REPO
 from covey.core import land_checks
 
 GATE_TEST = "import unittest\n\n\nclass G(unittest.TestCase):\n"  # A stand-in for a module of land.py's GATE.
@@ -253,6 +256,124 @@ class CheckTest(CheckCase):
             self.assertIsNotNone(land.passed_check(land.home(self.clone), good, self.head(good)))
         with mock.patch.dict(land.os.environ, {"COVEY_EXTENSION_PATH": "", "COVEY_EXTENSIONS": ""}):
             self.assertIsNone(land.passed_check(land.home(self.clone), good, self.head(good)))
+
+    def test_flaky_web_core_test_preserves_script_case_error_in_summary_record_and_ledger(self):
+        self.web_skeleton()
+        (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
+        (self.clone / "web" / "node_modules" / "fake-dep" / "ok").write_text("1\n")
+        marker = self.root / "flaky-once.flag"
+        self.env({"FLAKY_ONCE_FLAG": str(marker)})
+        flaky_script = WEB_TEST + (
+            "test('burst latency budget', () => {\n"
+            "  const flag = process.env.FLAKY_ONCE_FLAG;\n"
+            "  const seen = fs.existsSync(flag);\n"
+            "  fs.writeFileSync(flag, '1');\n"
+            "  if (!seen && fs.existsSync(new URL('../ONCE', import.meta.url))) {\n"
+            "    assert.fail('p95=58.7ms exceeded 15ms budget');\n"
+            "  }\n"
+            "});\n"
+        )
+        self.main_with(**{"web__scripts__flaky-once.test.mjs": flaky_script})
+        page = self.topic("web-flaky-detail", web__ONCE="1\n", **{"web__page.ts": "1\n"})
+        code, out = self.check(page)
+        self.assertEqual(code, 0, out)
+        want_id = "web_core_tests: scripts/flaky-once.test.mjs :: burst latency budget"
+        self.assertIn(f"failed once and passed when run again: {want_id}", out)
+        self.assertIn("p95=58.7ms exceeded 15ms budget", out)
+        web_part = self.record(page)["parts"]["web"]
+        self.assertEqual(web_part["flaky"], [want_id])
+        self.assertEqual(len(web_part["flaky_details"]), 1)
+        detail = web_part["flaky_details"][0]
+        self.assertEqual((detail["check"], detail["file"], detail["test"]),
+                         ("web_core_tests", "scripts/flaky-once.test.mjs", "burst latency budget"))
+        self.assertIn("p95=58.7ms exceeded 15ms budget", detail["error"])
+        ledger_path = land.home(self.clone) / land.CHECK_LEDGER
+        rows = [json.loads(line) for line in ledger_path.read_text(encoding="utf-8").splitlines() if line.strip().startswith("{")]
+        web_rows = [row for row in rows if row.get("command") == "web_check"]
+        self.assertEqual(len(web_rows), 1)
+        self.assertEqual(web_rows[0]["flaky"], [want_id])
+        self.assertIn("p95=58.7ms exceeded 15ms budget", web_rows[0]["flaky_details"][0]["error"])
+        # Real `test_map.py flaky` reads and ranks the recorded web flaky entry from CHECK_LEDGER,
+        # and `covers` never treats it as covering a Python test run.
+        tm_spec = importlib.util.spec_from_file_location("test_map_flaky_check", REPO / "scripts" / "test_map.py")
+        test_map_mod = importlib.util.module_from_spec(tm_spec)
+        tm_spec.loader.exec_module(test_map_mod)
+        self.assertFalse(test_map_mod.covers(web_rows[0], {"command": "run", "scope": ["test_x"], "slow": False, "tree": "abc"}))
+        with mock.patch.object(test_map_mod, "FORBIDDEN", ()), contextlib.redirect_stdout(io.StringIO()) as flaky_out:
+            self.assertEqual(test_map_mod.flaky(SimpleNamespace(ledger=str(ledger_path))), 0)
+        self.assertIn(want_id, flaky_out.getvalue())
+
+    def test_partial_web_retry_records_flaky_case_while_keeping_persistent_failure(self):
+        self.web_skeleton()
+        (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
+        (self.clone / "web" / "node_modules" / "fake-dep" / "ok").write_text("1\n")
+        marker = self.root / "partial-flaky.flag"
+        self.env({"PARTIAL_FLAKY_FLAG": str(marker)})
+        mixed_script = WEB_TEST + (
+            "test('flaky sibling', () => {\n"
+            "  const flag = process.env.PARTIAL_FLAKY_FLAG;\n"
+            "  const seen = fs.existsSync(flag);\n"
+            "  fs.writeFileSync(flag, '1');\n"
+            "  if (!seen && fs.existsSync(new URL('../MIXED', import.meta.url))) {\n"
+            "    assert.fail('transient cpu spike');\n"
+            "  }\n"
+            "});\n"
+            "test('real bug', () => {\n"
+            "  if (fs.existsSync(new URL('../MIXED', import.meta.url))) {\n"
+            "    assert.fail('broken invariant');\n"
+            "  }\n"
+            "});\n"
+        )
+        self.main_with(**{"web__scripts__mixed.test.mjs": mixed_script})
+        page = self.topic("web-mixed", web__MIXED="1\n", **{"web__page.ts": "1\n"})
+        code, out = self.check(page)
+        self.assertEqual(code, 1, out)
+        web_part = self.record(page)["parts"]["web"]
+        self.assertEqual(web_part["failed"]["web_core_tests"], "real bug")
+        want_flaky = "web_core_tests: scripts/mixed.test.mjs :: flaky sibling"
+        self.assertEqual(web_part["flaky"], [want_flaky])
+        self.assertIn("transient cpu spike", web_part["flaky_details"][0]["error"])
+        self.assertIn(f"failed once and passed when run again: {want_flaky}", out)
+        self.assertIn("transient cpu spike", out)
+
+    def test_python_internal_retry_in_test_map_is_preserved_in_check_record_and_summary(self):
+        where = self.topic("py-retried", retry_pass_alpha="", **{"x.txt": "1\n"})
+        code, out = self.check(where)
+        self.assertEqual(code, 0, out)
+        self.assertIn("failed once and passed when run again: test_alpha.C.test_y", out)
+        self.assertIn("first-run timeout in test_alpha", out)
+        tests_part = self.record(where)["parts"]["tests"]
+        self.assertEqual(tests_part["flaky"], ["test_alpha.C.test_y"])
+        self.assertEqual(tests_part["flaky_details"][0]["test"], "test_alpha.C.test_y")
+        self.assertIn("first-run timeout in test_alpha", tests_part["flaky_details"][0]["error"])
+
+    def test_web_core_tests_passes_test_concurrency_bounded_by_web_test_jobs(self):
+        self.web_skeleton()
+        (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
+        (self.clone / "web" / "node_modules" / "fake-dep" / "ok").write_text("1\n")
+        extra = WEB_TEST + "test('extra ok', () => { assert.ok(true); });\n"
+        self.main_with(**{"web__scripts__extra-ok.test.mjs": extra})
+        page = self.topic("web-conc", **{"web__page.ts": "1\n"})
+        cmds: list[list[str]] = []
+        real_run = land.subprocess.run
+
+        def spy_run(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and cmd and cmd[0] == "node" and "--test" in cmd:
+                cmds.append(list(cmd))
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(land, "WEB_TEST_JOBS", 1), mock.patch.object(land.subprocess, "run", side_effect=spy_run):
+            _, failed, _, env_err, _, _, _, _ = land.run_web_checks_detailed(page, "origin/main", every=True)
+        self.assertEqual((failed, env_err), ({}, ""))
+        self.assertEqual(len(cmds), 1)
+        self.assertIn("--test-concurrency=1", cmds[0])
+        # Single-file invocation omits --test-concurrency.
+        cmds.clear()
+        with mock.patch.object(land, "WEB_TEST_JOBS", 4), mock.patch.object(land.subprocess, "run", side_effect=spy_run):
+            land.run_web_checks_detailed(page, "origin/main", only={"web_core_tests"},
+                                         files={"web_core_tests": ["scripts/extra-ok.test.mjs"]})
+        self.assertEqual(len(cmds), 1)
+        self.assertFalse(any(arg.startswith("--test-concurrency=") for arg in cmds[0]))
 
 
 class UncheckedTest(CheckCase):

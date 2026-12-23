@@ -219,20 +219,21 @@ test('mobileLobby 纯函数：行高估算准确、计数同快照复用缓存�
   const c2 = mobileLobby.computeMobileBoardCounts(snap, now, true, null);
   assert.equal(c1, c2, 'TabBar 与 MobileLobbyPage 共享同快照计数结果，不重复扫全量话题');
 
-  // 性能守卫：50 专项 + 500 话题的 buildMobileLobby 多次平均耗时保持在低毫秒级
-  const t0 = performance.now();
+  // 性能守卫：50 专项 + 500 话题的 buildMobileLobby 多次平均 CPU 耗时保持在低毫秒级（避免容器限流墙钟误报）
+  const cpu0 = process.cpuUsage();
   let view;
   for (let k = 0; k < 5; k += 1) {
     view = mobileLobby.buildMobileLobby(snap, now, true, 'all', undefined, null);
   }
-  const avgMs = (performance.now() - t0) / 5;
+  const cpuDiff = process.cpuUsage(cpu0);
+  const avgMs = (cpuDiff.user + cpuDiff.system) / 1000 / 5;
   assert.equal(view.filterCounts.waiting, 5);
   assert.equal(view.filterCounts.running, 13);
   assert.equal(view.filterCounts.result, 15);
   assert.equal(view.earlierProjects.length, 35);
   assert.equal(view.feed.filter((x) => x.kind === 'topic').length, 500);
   assert.equal(view.recentTopics.length, 470, '统一首页「最近对话」自动去重待处理/在做/有结果项');
-  assert.ok(avgMs < 50, `50 专项 + 500 话题构建应足够快，实测 ${avgMs.toFixed(1)}ms`);
+  assert.ok(avgMs < 50, `50 专项 + 500 话题构建应足够快，实测 CPU ${avgMs.toFixed(1)}ms`);
 
   // format.ts UTC+8 算术与 Intl Asia/Shanghai 逐值严格等价（跨零点、跨年、闰日）
   const intlDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });

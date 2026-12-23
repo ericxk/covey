@@ -63,6 +63,10 @@ import time
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve()
+if str(SCRIPT.parent) not in sys.path:
+    sys.path.insert(0, str(SCRIPT.parent))
+import test_host  # noqa: E402 - standard library only
+
 STATE = "covey-land"  # Under the shared git directory.
 MAP = "tests/test_map.json"
 WAIT = 540  # Seconds submit and wait wait by default: under a shell tool's ten minutes.
@@ -102,6 +106,10 @@ PRIVACY_LIST = "covey.privacy-denylist"
 PRIVACY_ENV = "COVEY_PRIVACY_DENYLIST"
 PRIVACY_SHOWN = 8  # Hits named in the hand-in error; the rest counted.
 FAILED_SHOWN = 5  # Failures of one check named in a line (``told``); the rest counted.
+FLAKY_DETAIL_LIMIT = 240  # Max characters kept for a flaky first-run key error line.
+# Node's default --test concurrency uses host os.availableParallelism() (e.g. 216 on a 56-core container), which
+# launches all 170+ test files at once and triggers cgroup CPU throttling; share test_host.JOBS instead.
+WEB_TEST_JOBS = test_host.JOBS
 WEB_CORE_TESTS = (
     "sensitivity.test.mjs",
     "short-tags.test.mjs",
@@ -200,6 +208,37 @@ EXT_IMPORT_SNIPPET = (
 # unittest's lines as test_map.py prints them: "FAIL: name (test_x.Case.test_y)", and a module whose child process
 # ended without its report "ERROR: test_x (exit code 3)".
 FAILED = re.compile(r"^(?:FAIL|ERROR): (?:.*?\((test_\w+(?:\.\w+)+)\)|(test_\w+) \()", re.M)
+PASSED_SECOND_TIME = re.compile(r"^passed the second time: .+? \(failed the first time: ([^)]+)\)\s*$", re.M)
+FIRST_RUN_MARKER = "# first-run failure: "
+STDERR_ERROR_RE = re.compile(
+    r"(?:AssertionError|TypeError|ReferenceError|SyntaxError|RangeError|Error\b|ERR_[A-Z0-9_]+|Cannot find|timed out|FAIL\b)"
+)
+STDERR_NOISE_PREFIXES = (
+    "(node:",
+    "Reparsing as ES module",
+    "To eliminate this warning",
+    "(Use `node --trace-warnings",
+    "Node.js v",
+)
+NODE_DETAIL_SKIP_PREFIXES = (
+    "at ",
+    "{",
+    "}",
+    "---",
+    "...",
+    "generatedMessage:",
+    "code:",
+    "actual:",
+    "expected:",
+    "operator:",
+    "diff:",
+    "failureType:",
+    "cause:",
+    "location:",
+    "duration_ms:",
+    "name:",
+    "stack:",
+)
 
 
 class LandError(Exception):
@@ -415,7 +454,24 @@ def suite(batch: Path, why: str, paths=(), diff=None, base=None, ledger=LEDGER, 
     # test_map.py prints the first run's failures, then, when it retried, the retried modules' own: the last say.
     last = out.rfind("retrying the failed module")
     final = out[last:] if last >= 0 else out
-    return code == 0, {test or module for test, module in FAILED.findall(final)}, "\n".join(out.splitlines()[-30:])
+    final_failed = {test or module for test, module in FAILED.findall(final)}
+    lines = out.splitlines()
+    tail_lines = lines[-30:]
+    if len(lines) > 30:
+        head_out = out[:last] if last >= 0 else out
+        retried_ids, _ = parse_python_retried(out)
+        wanted = retried_ids or sorted(final_failed)
+        if wanted:
+            tail_text = "\n".join(tail_lines)
+            already = {item["test"]: item["error"] for item in python_failure_details(tail_text, wanted)}
+            extra = [
+                f"{FIRST_RUN_MARKER}{detail['test']} | {detail['error']}"
+                for detail in python_failure_details(head_out, wanted)
+                if detail["error"] and not already.get(detail["test"])
+            ]
+            if extra:
+                tail_lines = extra + tail_lines
+    return code == 0, final_failed, "\n".join(tail_lines)
 
 
 def modules(tests) -> list[str]:
@@ -729,17 +785,199 @@ def web_trigger_scope(root: Path, base: str) -> tuple[bool, bool, bool]:
     return web_changed, bridge_changed, server_changed
 
 
-def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=frozenset(), every=False,
-                   files: dict[str, list[str]] | None = None
-                   ) -> tuple[list[str], dict[str, str], dict[str, str], str, str, list[str], dict[str, list[str]]]:
+def clip_text(text: str, limit: int = FLAKY_DETAIL_LIMIT) -> str:
+    """Fold whitespace and trim ``text`` to ``limit`` characters, marking truncation with an ellipsis."""
+    clean = " ".join(text.split())
+    return clean if len(clean) <= limit else clean[:limit - 1] + "…"
+
+
+def format_flaky_item(item: dict[str, str]) -> str:
+    """Format one structured flaky record into a readable identifier naming check, script and test case."""
+    check_name = item.get("check", "")
+    file_path = item.get("file", "")
+    test_name = item.get("test", "")
+    if check_name == "tests":
+        return test_name or file_path or "tests"
+    body = f"{file_path} :: {test_name}" if file_path and test_name and test_name != file_path else (test_name or file_path)
+    if check_name and body:
+        return f"{check_name}: {body}"
+    return check_name or body
+
+
+def web_failure_details(check_name: str, stdout: str, stderr: str, test_files: list[str],
+                        fallback: str) -> list[dict[str, str]]:
+    """Extract structured first-run failure details ({check, file, test, error}) from a web check's output."""
+    stderr_err = ""
+    for raw in stderr.splitlines():
+        line = raw.strip()
+        if not line or line == "^" or line.startswith("at ") or line.startswith(STDERR_NOISE_PREFIXES):
+            continue
+        if STDERR_ERROR_RE.search(line):
+            stderr_err = clip_text(line)
+            break
+    if not stderr_err:
+        for raw in stderr.splitlines():
+            line = raw.strip()
+            if line and line != "^" and not line.startswith("at ") and not line.startswith(STDERR_NOISE_PREFIXES):
+                stderr_err = clip_text(line)
+                break
+
+    known = set(test_files)
+    details: list[dict[str, str]] = []
+    if check_name in WEB_TEST_CHECKS or "✖ failing tests:" in stdout:
+        marker = stdout.rfind("✖ failing tests:")
+        section = stdout[marker:] if marker >= 0 else stdout
+        pending_file = ""
+        current: dict[str, str] | None = None
+        seen_keys: set[tuple[str, str]] = set()
+        for raw in section.splitlines():
+            if loc := re.match(r"\s*test at\s+(\S+?)(?::\d+:\d+)?\s*$", raw):
+                pending_file = loc.group(1).removeprefix("./")
+                continue
+            if fail_match := re.match(r"\s*(?:✖|not ok \d+ -)\s+(.+?)(?:\s+\([\d.]+ms\))?\s*$", raw):
+                name = fail_match.group(1).strip()
+                if name == "failing tests:":
+                    continue
+                rel = pending_file or (name.removeprefix("./") if name.removeprefix("./") in known else "")
+                pending_file = ""
+                key = (rel, name)
+                if key in seen_keys:
+                    current = None
+                    continue
+                seen_keys.add(key)
+                current = {"check": check_name, "file": rel, "test": name, "error": ""}
+                details.append(current)
+                continue
+            if current is not None and not current["error"]:
+                stripped = raw.strip()
+                if not stripped or stripped.startswith(NODE_DETAIL_SKIP_PREFIXES):
+                    continue
+                if stripped.startswith("error:"):
+                    stripped = stripped[len("error:"):].strip().strip("'\"")
+                if stripped in ("'test failed'", '"test failed"', "test failed"):
+                    continue
+                current["error"] = clip_text(stripped)
+        for item in details:
+            if not item["error"]:
+                item["error"] = stderr_err or "test failed"
+        if not details:
+            hit = failing_test_files(stdout, test_files)
+            first_err = clip_text((fallback.splitlines() or [stderr_err or ""])[0])
+            if hit:
+                details = [{"check": check_name, "file": path, "test": "", "error": first_err} for path in hit]
+            elif first_err:
+                details = [{"check": check_name, "file": "", "test": "", "error": first_err}]
+        return details
+
+    first_line = next((line.strip() for line in fallback.splitlines() if line.strip()), "") or stderr_err
+    return [{"check": check_name, "file": "", "test": "", "error": clip_text(first_line)}] if first_line else []
+
+
+def python_failure_details(output: str, tests) -> list[dict[str, str]]:
+    """Extract key first-run error lines per Python test id from ``test_map.py`` / unittest output."""
+    ordered = list(dict.fromkeys(tests))
+    if not ordered:
+        return []
+    wanted = set(ordered)
+    errors: dict[str, str] = {}
+    lines = output.splitlines()
+    for line in lines:
+        if line.startswith(FIRST_RUN_MARKER):
+            body = line[len(FIRST_RUN_MARKER):]
+            if " | " in body:
+                tid, err = body.split(" | ", 1)
+                if tid in wanted and err.strip():
+                    errors[tid] = clip_text(err)
+    current = ""
+    buf: list[str] = []
+
+    def flush() -> None:
+        nonlocal current, buf
+        if current and current in wanted and current not in errors:
+            picked = ""
+            for raw in reversed(buf):
+                s = raw.strip()
+                if not s or set(s) <= {"-", "="} or s.startswith(("Traceback ", "File \"", "Ran ")):
+                    continue
+                picked = clip_text(s)
+                break
+            if picked:
+                errors[current] = picked
+        current, buf = "", []
+
+    for line in lines:
+        if line.startswith(("retrying the failed module", "passed the second time:")):
+            flush()
+            break
+        if match := FAILED.match(line):
+            flush()
+            current = match.group(1) or match.group(2) or ""
+            continue
+        if current:
+            if set(line.strip()) == {"="} and len(line.strip()) >= 10:
+                flush()
+            else:
+                buf.append(line)
+    flush()
+    return [
+        {"check": "tests", "file": f"tests/{tid.split('.')[0]}.py", "test": tid, "error": errors.get(tid, "")}
+        for tid in ordered
+    ]
+
+
+def parse_python_retried(output: str) -> tuple[list[str], list[dict[str, str]]]:
+    """Return ``(retried_test_ids, details)`` for modules ``test_map.py`` retried and passed on the second run."""
+    names: list[str] = []
+    for match in PASSED_SECOND_TIME.finditer(output):
+        for item in match.group(1).split(","):
+            tid = item.strip()
+            if tid and tid not in names:
+                names.append(tid)
+    if not names:
+        return [], []
+    head = output[:pos] if (pos := output.rfind("retrying the failed module")) >= 0 else output
+    return names, python_failure_details(head + "\n" + output, names)
+
+
+def record_flaky_ledger(state: Path, ledger_rel: str, root: Path, why: str, command: str,
+                        scope: list[str], details: list[dict[str, str]], seconds: float) -> None:
+    """Append a flaky-pass record to ``state / ledger_rel`` so ``test_map.py flaky`` aggregates retried failures."""
+    if not details:
+        return
+    flaky_names = list(dict.fromkeys(format_flaky_item(item) for item in details))
+    head = git("rev-parse", "--short", "HEAD", cwd=root, check=False).strip()
+    stamp = now()
+    record = {
+        "start": stamp,
+        "end": stamp,
+        "seconds": round(seconds, 1),
+        "why": why,
+        "command": command,
+        "scope": scope,
+        "head": head,
+        "tree": "",
+        "result": "pass",
+        "flaky": flaky_names,
+        "flaky_details": details,
+    }
+    ledger_path = state / ledger_rel
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(ledger_path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def run_web_checks_detailed(root: Path, base: str, only: set[str] | None = None, skip=frozenset(), every=False,
+                            files: dict[str, list[str]] | None = None
+                            ) -> tuple[list[str], dict[str, str], dict[str, str], str, str, list[str],
+                                       dict[str, list[str]], dict[str, list[dict[str, str]]]]:
     """Run conditional web/ gate checks (gen-look, web tests, view guards, npm run lint, and the self-hosted API test when the
     server changed) using local or shared node_modules -> (ran, failed: why, a line each, repro commands, why they could not
     run, the output's tail, the wanted ones left out as ``skip`` names them: their result is reused, the test files node
-    named as failing per check). ``every``: also the test files package.json does not declare; ``files``: narrow a test
-    check to those files (existing ones only)."""
+    named as failing per check, structured failure details per check). ``every``: also the test files package.json does not
+    declare; ``files``: narrow a test check to those files (existing ones only)."""
     web_dir = root / "web"
     if not (web_dir / "scripts").is_dir():
-        return [], {}, {}, "", "", [], {}
+        return [], {}, {}, "", "", [], {}, {}
 
     web_changed = False
     bridge_guard_changed = False
@@ -747,7 +985,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
     if only is None:
         web_changed, bridge_guard_changed, server_changed = web_trigger_scope(root, base)
         if not web_changed and not bridge_guard_changed and not server_changed:
-            return [], {}, {}, "", "", [], {}
+            return [], {}, {}, "", "", [], {}, {}
 
     gen_look = web_dir / "scripts" / "gen-look.mjs"
     pkg: dict | None = None
@@ -791,12 +1029,12 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
     want_look, want_tests, want_view_guards, want_lint, want_selfhost_api = (
         want and name not in skip for name, want in wanted.items())
     if not (want_look or want_tests or want_view_guards or want_lint or want_selfhost_api):
-        return [], {}, {}, "", "", reused, {}
+        return [], {}, {}, "", "", reused, {}, {}
 
     if not shutil.which("node"):
-        return [], {}, {}, "node is not on PATH; install Node 22+ before landing web/ changes", "", [], {}
+        return [], {}, {}, "node is not on PATH; install Node 22+ before landing web/ changes", "", [], {}, {}
     if (want_lint or want_selfhost_api) and not shutil.which("npm"):
-        return [], {}, {}, "npm is not on PATH; install Node 22+/npm before landing web/ changes", "", [], {}
+        return [], {}, {}, "npm is not on PATH; install Node 22+/npm before landing web/ changes", "", [], {}, {}
 
     shared: Path | None = None
     if want_tests or want_view_guards or want_lint or want_selfhost_api:
@@ -806,12 +1044,13 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
             return ([], {}, {},
                     f"web/node_modules not found (checked {', '.join(checked)}); "
                     f"install shared dependencies once with `{hint}` or set COVEY_WEB_NODE_MODULES",
-                    "", reused, {})
+                    "", reused, {}, {})
 
     ran: list[str] = []
     failed: dict[str, str] = {}
     repro: dict[str, str] = {}
     failed_files: dict[str, list[str]] = {}
+    failure_details: dict[str, list[dict[str, str]]] = {}
     tails: list[str] = []
     with web_node_modules(web_dir, shared):
         if want_look:
@@ -822,10 +1061,15 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
                                      capture_output=True, text=True, timeout=GATE_SECONDS)
             except subprocess.TimeoutExpired:
                 failed["web_gen_look"] = f"no result in {GATE_SECONDS} s"
+                failure_details["web_gen_look"] = [
+                    {"check": "web_gen_look", "file": "", "test": "", "error": failed["web_gen_look"]}
+                ]
             else:
                 if res.returncode != 0:
                     lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
                     failed["web_gen_look"] = "\n".join(lines[:5]) or f"exit code {res.returncode}"
+                    failure_details["web_gen_look"] = web_failure_details(
+                        "web_gen_look", res.stdout, res.stderr, [], failed["web_gen_look"])
                     tails.extend(lines[-20:])
         for check_name, test_files in (
             ("web_core_tests", web_tests if want_tests else []),
@@ -836,13 +1080,17 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
             ran.append(check_name)
             alias = web_dir / "scripts" / "alias.mjs"
             base_cmd = ["node", *(["--import", "./scripts/alias.mjs"] if alias.is_file() else []), "--test"]
-            cmd = [*base_cmd, *test_files]
+            jobs = max(1, min(WEB_TEST_JOBS, len(test_files)))
+            cmd = [*base_cmd, *([f"--test-concurrency={jobs}"] if len(test_files) > 1 else []), *test_files]
             repro[check_name] = "(cd web && " + shlex.join(cmd) + ")"
             try:
                 res = subprocess.run(cmd, cwd=web_dir, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                      timeout=GATE_SECONDS)
             except subprocess.TimeoutExpired:
                 failed[check_name] = f"no result in {GATE_SECONDS} s"
+                failure_details[check_name] = [
+                    {"check": check_name, "file": "", "test": "", "error": failed[check_name]}
+                ]
             else:
                 if res.returncode != 0:
                     lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
@@ -851,6 +1099,8 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
                     if hit := failing_test_files(res.stdout, test_files):
                         failed_files[check_name] = hit
                         repro[check_name] = "(cd web && " + shlex.join([*base_cmd, *hit]) + ")"
+                    failure_details[check_name] = web_failure_details(
+                        check_name, res.stdout, res.stderr, test_files, failed[check_name])
                     tails.extend(lines[-20:])
         for check_name, script, wanted, seconds in (("web_lint", "lint", want_lint, GATE_SECONDS),
                                                     ("web_selfhost_api", WEB_SELFHOST_API_SCRIPT, want_selfhost_api,
@@ -864,14 +1114,26 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
                                      capture_output=True, text=True, timeout=seconds)
             except subprocess.TimeoutExpired:
                 failed[check_name] = f"no result in {seconds} s"
+                failure_details[check_name] = [
+                    {"check": check_name, "file": "", "test": "", "error": failed[check_name]}
+                ]
             else:
                 if res.returncode != 0:
                     lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
                     # node --test lists the failing tests last; the first lines are the build's.
                     failing = [line for line in lines if line.lstrip().startswith("✖")]
                     failed[check_name] = "\n".join((failing or lines)[:5]) or f"exit code {res.returncode}"
+                    failure_details[check_name] = web_failure_details(
+                        check_name, res.stdout, res.stderr, [], failed[check_name])
                     tails.extend(lines[-20:])
-    return ran, failed, repro, "", "\n".join(tails[-30:]), reused, failed_files
+    return ran, failed, repro, "", "\n".join(tails[-30:]), reused, failed_files, failure_details
+
+
+def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=frozenset(), every=False,
+                   files: dict[str, list[str]] | None = None
+                   ) -> tuple[list[str], dict[str, str], dict[str, str], str, str, list[str], dict[str, list[str]]]:
+    """Compatibility wrapper returning ``run_web_checks_detailed`` without its structured failure details."""
+    return run_web_checks_detailed(root, base, only=only, skip=skip, every=every, files=files)[:7]
 
 
 def _ext_package_root(folder: Path) -> Path:
@@ -1172,8 +1434,10 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
                     git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
             write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
                                           "phase": "web checks"})
-            web_ran, web_failed, _, web_env_err, web_tail, web_reused, _ = run_web_checks(
-                batch, base, skip=reusable_web_checks(batch, applied))
+            web_began = time.monotonic()
+            web_ran, web_failed, _, web_env_err, web_tail, web_reused, web_failed_files, web_details = (
+                run_web_checks_detailed(batch, base, skip=reusable_web_checks(batch, applied))
+            )
             if web_reused:
                 notes["web_reused"] = web_reused
                 say(f"web checks passed at hand-in on the same inputs, not run again: {', '.join(web_reused)}")
@@ -1185,28 +1449,57 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
                                       "web", *WEB_BRIDGE_GUARD_PATHS, *WEB_SELFHOST_API_PATHS, cwd=cwd, check=False).strip()]
                 for entry in (touched_web or [entry for entry, _ in applied]):
                     finish(state, entry, "kicked", cwd=cwd, reason="web_env", failed=["web_env"],
-                           tail=web_env_err, note=web_env_err)
+                           tail=web_tail or web_env_err, note=web_env_err)
                 continue
             if web_failed:
                 failed_kinds = set(web_failed)
                 git("checkout", "-q", "--detach", "-f", base, cwd=batch)
-                on_main_web = run_web_checks(batch, base, only=failed_kinds)[1]
+                on_main_web = run_web_checks_detailed(batch, base, only=failed_kinds, files=web_failed_files)[1]
                 if failed_kinds & set(on_main_web):
                     notes["mains_own_web"] = sorted(failed_kinds & set(on_main_web))
                 remaining_web = failed_kinds - set(on_main_web)
                 if remaining_web:
                     write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
                                                   "phase": "bisecting web"})
-                    found = bisect_applied(batch, applied, lambda: set(run_web_checks(batch, base, only=remaining_web)[1]))
+                    found = bisect_applied(
+                        batch, applied,
+                        lambda: set(run_web_checks_detailed(batch, base, only=remaining_web, files=web_failed_files)[1]),
+                    )
                     if found:
                         index, breaks = found
                         finish(state, applied[index][0], "kicked", cwd=cwd, reason="web", failed=sorted(breaks),
                                tail=web_tail, note="整批合并复验时前端门禁未通过，二分下来是这个分支带进来的；修好后重新交卷")
                         continue
+                    web_flaky_details = [
+                        item
+                        for check_name in sorted(remaining_web)
+                        for item in (web_details.get(check_name)
+                                     or [{"check": check_name, "file": "", "test": "", "error": clip_text(web_failed[check_name])}])
+                    ]
+                    web_flaky = list(dict.fromkeys(format_flaky_item(item) for item in web_flaky_details))
+                    notes["flaky"] = list(dict.fromkeys([*notes.get("flaky", ()), *web_flaky]))
+                    notes["flaky_details"] = [*notes.get("flaky_details", ()), *web_flaky_details]
+                    for item in web_flaky_details[:FAILED_SHOWN]:
+                        err = f": {item['error']}" if item.get("error") else ""
+                        say(f"flaky web check passed on rerun ({format_flaky_item(item)}){err}")
+                    if len(web_flaky_details) > FAILED_SHOWN:
+                        say(f"…and {len(web_flaky_details) - FAILED_SHOWN} more flaky web failures")
+                    record_flaky_ledger(state, LEDGER, batch, why, "web_check", sorted(remaining_web),
+                                        web_flaky_details, time.monotonic() - web_began)
                 git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
             write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
                                           "phase": "full suite"})
+            suite_began = time.monotonic()
             passed, failed, tail = suite(batch, why, base=base)
+            retried_names, retried_details = parse_python_retried(tail)
+            if retried_names:
+                notes["flaky"] = list(dict.fromkeys([*notes.get("flaky", ()), *retried_names]))
+                notes["flaky_details"] = [*notes.get("flaky_details", ()), *retried_details]
+                for item in retried_details[:FAILED_SHOWN]:
+                    err = f": {item['error']}" if item.get("error") else ""
+                    say(f"flaky test passed on retry ({format_flaky_item(item)}){err}")
+                if len(retried_details) > FAILED_SHOWN:
+                    say(f"…and {len(retried_details) - FAILED_SHOWN} more flaky tests")
             if not passed:
                 if not failed:  # Red without a test id (a crash before any test): the batch cannot land.
                     for entry, _ in applied:
@@ -1227,7 +1520,18 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
                         finish(state, applied[index][0], "kicked", cwd=cwd, reason="tests", failed=sorted(breaks),
                                tail=tail, note="整批全量里这些测试失败，二分下来是这个分支带进来的；修好后重新交卷")
                         continue
-                    notes["flaky"] = sorted(failed)  # Failed in the full run only, not again.
+                    chance_list = sorted(failed)
+                    chance_details = python_failure_details(tail, chance_list)
+                    notes["flaky"] = list(dict.fromkeys([*notes.get("flaky", ()), *chance_list]))
+                    if chance_details:
+                        notes["flaky_details"] = [*notes.get("flaky_details", ()), *chance_details]
+                        for item in chance_details[:FAILED_SHOWN]:
+                            err = f": {item['error']}" if item.get("error") else ""
+                            say(f"flaky test passed on bisect rerun ({format_flaky_item(item)}){err}")
+                        if len(chance_details) > FAILED_SHOWN:
+                            say(f"…and {len(chance_details) - FAILED_SHOWN} more flaky tests")
+                        record_flaky_ledger(state, LEDGER, batch, why, "suite_bisect", modules(chance_list),
+                                            chance_details, time.monotonic() - suite_began)
                 git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
             if git("status", "--porcelain", "--", MAP, cwd=batch).strip():
                 git("add", "--", MAP, cwd=batch)
@@ -1525,10 +1829,13 @@ def check_quick(root: Path, fork: str, state: Path, cwd=None) -> dict:
 def check_tests(root: Path, fork: str, state: Path, cwd=None) -> dict:
     """``check``'s part "tests": the test modules the branch's changes select, never the full suite (the batch runs it)."""
     why = f"送审前检查：{git('log', '-1', '--format=%s', cwd=root).strip()}"
+    began = time.monotonic()
     passed, failed, tail = suite(root, why, diff=fork, ledger=CHECK_LEDGER, never_full=True)
+    retried_names, retried_details = parse_python_retried(tail)
     if passed or not failed:  # Red without a test's name (a crash before any test): only the output tells.
         why_red = {} if passed else {"tests": "\n".join(tail.splitlines()[-FAILED_SHOWN:])}
-        return {"ran": ["affected tests"], "failed": why_red, "repro": {}, "mains_own": []}
+        return {"ran": ["affected tests"], "failed": why_red, "repro": {}, "mains_own": [],
+                **({"flaky": retried_names, "flaky_details": retried_details} if retried_names else {})}
     on_main = set()
     with checkout_at(state, fork, cwd) as main:
         if paths := [path for path in modules(failed) if (main / path).is_file()]:
@@ -1537,9 +1844,16 @@ def check_tests(root: Path, fork: str, state: Path, cwd=None) -> dict:
     if left and len(modules(left)) <= RETRIED < len(modules(failed)):  # Not run again there: main's own were too many.
         again = suite(root, f"{why}：扣掉 main 的再跑一次", modules(left), ledger=CHECK_LEDGER, never_full=True)[1]
         left, chance = [test for test in left if test in again], [test for test in left if test not in again]
+    chance_details = python_failure_details(tail, chance)
+    if chance_details:
+        record_flaky_ledger(state, CHECK_LEDGER, root, f"{why}：扣掉 main 的再跑一次", "check_tests",
+                            modules(chance), chance_details, time.monotonic() - began)
+    flaky_names = list(dict.fromkeys([*retried_names, *chance]))
+    flaky_details = [*retried_details, *chance_details]
     return {"ran": ["affected tests"], "failed": {"tests": "\n".join(left)} if left else {},
             "repro": {"tests": f"python3 -B scripts/test_map.py run --why ... {' '.join(modules(left))}"} if left else {},
-            "mains_own": sorted(failed & on_main), "flaky": chance}
+            "mains_own": sorted(failed & on_main), "flaky": flaky_names,
+            **({"flaky_details": flaky_details} if flaky_details else {})}
 
 
 def check_web(root: Path, fork: str, state: Path, cwd=None) -> dict:
@@ -1547,23 +1861,44 @@ def check_web(root: Path, fork: str, state: Path, cwd=None) -> dict:
     failed test files when node named them, as test_map.py does with a few failed modules), then where the branch left
     main."""
     base_ref = f"{REMOTE}/{MAIN}"
-    ran, failed, repro, env_err, _, _, failed_files = run_web_checks(root, base_ref, every=True)
+    began = time.monotonic()
+    ran, failed, repro, env_err, _, _, failed_files, first_details = run_web_checks_detailed(root, base_ref, every=True)
     if env_err:
         return {"ran": ran, "failed": {"web_env": env_err}, "repro": {}, "mains_own": []}
-    first, mains = failed, []
+    first, mains, again_err = failed, [], ""
+    second_details: dict[str, list[dict[str, str]]] = {}
     if first:
-        _, failed, repro_again, again_err, _, _, failed_files = run_web_checks(
+        _, failed, repro_again, again_err, _, _, failed_files, second_details = run_web_checks_detailed(
             root, base_ref, only=set(first), every=True, files=failed_files)
         if again_err:
             failed = {"web_env": again_err, **failed}
         repro.update(repro_again)
     red = set(failed)
+    flaky_details: list[dict[str, str]] = []
+    if first and not again_err:
+        for name in first:
+            items = first_details.get(name) or [{"check": name, "file": "", "test": "", "error": clip_text(first[name])}]
+            if name not in red:
+                flaky_details.extend(items)
+            elif name in WEB_TEST_CHECKS:
+                still_keys = {(item.get("file", ""), item.get("test", "")) for item in second_details.get(name, ())}
+                still_tests = set(failed[name].splitlines())
+                for item in items:
+                    if ((item.get("file", ""), item.get("test", "")) not in still_keys
+                            and item.get("test", "") not in still_tests):
+                        flaky_details.append(item)
+    flaky_names = list(dict.fromkeys(format_flaky_item(item) for item in flaky_details))
+    if flaky_details:
+        why = f"送审前检查：{git('log', '-1', '--format=%s', cwd=root).strip()}"
+        record_flaky_ledger(state, CHECK_LEDGER, root, why, "web_check",
+                            sorted({item["check"] for item in flaky_details}), flaky_details, time.monotonic() - began)
     if red:
         with checkout_at(state, fork, cwd) as main:
-            on_main = run_web_checks(main, fork, only=red, every=True, files=failed_files)[1]
+            on_main = run_web_checks_detailed(main, fork, only=red, every=True, files=failed_files)[1]
             failed, mains = split_failures(failed, on_main)
     return {"ran": ran, "failed": failed, "repro": {name: repro[name] for name in failed if name in repro},
-            "mains_own": mains, "flaky": [name for name in first if name not in red],
+            "mains_own": mains, "flaky": flaky_names,
+            **({"flaky_details": flaky_details} if flaky_details else {}),
             "web_checks": {**web_record(root), "passed": [name for name in ran if name not in red]} if ran else None}
 
 
@@ -1609,6 +1944,13 @@ def check(cwd=None) -> int:
                            ("flaky", "failed once and passed when run again")):
         if named := [item for part in parts.values() for item in part.get(name, ())]:
             print(f"{words_of}: {', '.join(named)}")
+    if details := [item for part in parts.values() for item in part.get("flaky_details", ())]:
+        for item in details[:FAILED_SHOWN]:
+            label = format_flaky_item(item)
+            err = item.get("error", "")
+            print(f"  flaky detail ({label}): {err}" if err else f"  flaky detail ({label})")
+        if len(details) > FAILED_SHOWN:
+            print(f"  …and {len(details) - FAILED_SHOWN} more flaky details")
     if failed:
         repro = [command for part in parts.values() for command in part["repro"].values()]
         print(f"check FAILED on {commit[:8]}: {', '.join(failed)}. Fix, commit and run it again"

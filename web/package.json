@@ -54,7 +54,7 @@
     "test:side-composer": "node --import ./scripts/alias.mjs --test scripts/side-composer.test.mjs",
     "test:queue-send": "node --import ./scripts/alias.mjs --test scripts/queue-send.test.mjs",
     "test:send-handover": "node --import ./scripts/alias.mjs --test scripts/send-handover.test.mjs",
-    "test:switch": "node --test scripts/switch-config.test.mjs",
+    "test:switch": "node --import ./scripts/alias.mjs --test scripts/switch-config.test.mjs",
     "test:rich": "node --test scripts/rich-text.test.mjs",
     "test:blocks": "node --test scripts/rich-blocks.test.mjs",
     "test:ui": "node --test scripts/ui-spec.test.mjs",

@@ -176,12 +176,13 @@ test('大文件降载：大 Markdown 默认源码阈值、线性标题目录解�
   assert.equal(Model.shouldDefaultMarkdownToRaw('a'.repeat(128 * 1024 + 1)), true);
   assert.equal(Model.shouldDefaultMarkdownToRaw('中'.repeat(44_000)), true, '中文按 UTF-8 字节计超 128 KiB 应默认源码');
 
-  // 线性标题解析：对抗输入 # a + 4000 空格 + b 必须在 50ms 内线性完成且结果正确
+  // 线性标题解析：对抗输入 # a + 4000 空格 + b 必须在 50ms CPU 时间内线性完成且结果正确
   const adversarial = `# a${' '.repeat(4000)}b\n## C# and F#\n### 尾井号 ###\n\`\`\`md\n# 代码块里的假标题\n\`\`\`\n`;
-  const t0 = performance.now();
+  const cpu0 = process.cpuUsage();
   const toc = Model.extractArtifactMarkdownHeadings(adversarial);
-  const elapsed = performance.now() - t0;
-  assert.ok(elapsed < 50, `标题解析必须线性完成，实际耗时 ${elapsed.toFixed(1)}ms`);
+  const cpuDiff = process.cpuUsage(cpu0);
+  const elapsed = (cpuDiff.user + cpuDiff.system) / 1000;
+  assert.ok(elapsed < 50, `标题解析必须线性完成，实际 CPU 耗时 ${elapsed.toFixed(1)}ms`);
   assert.equal(toc.truncated, false);
   assert.equal(toc.total, 3);
   assert.equal(toc.headings[1].text, 'C# and F#', '不能误删标题内的 #');

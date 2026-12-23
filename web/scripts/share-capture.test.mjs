@@ -538,15 +538,16 @@ test('二轮补修 #8：分享弹窗标题打字不整份重算 Markdown/turns�
   assert.equal(overBytes.ok, false);
   assert.match(overBytes.error ?? '', /2 MB/u);
 
-  // 3. 性能回归：在 40 轮大对话下连续修改 200 次标题仅做 O(1) 标题开销（< 50ms）
-  const t0 = performance.now();
+  // 3. 性能回归：在 40 轮大对话下连续修改 200 次标题仅做 O(1) 标题开销（CPU < 50ms）
+  const cpu0 = process.cpuUsage();
   for (let i = 0; i < 200; i += 1) {
     const t = `修改标题第 ${i} 次`;
     validateFeishuDocPrepared(t, '副标题', bodyBytes, Boolean(bodyMd));
     validateWebSharePrepared({ title: t, subtitle: '副标题', turnsCount: turns.length, turnsJsonBytes, theme: 'light', expiresAt: 1_765_000_000 });
   }
-  const elapsed = performance.now() - t0;
-  assert.ok(elapsed < 50, `200 次标题增量校验耗时 ${elapsed.toFixed(1)}ms，应远低于 50ms`);
+  const cpuDiff = process.cpuUsage(cpu0);
+  const elapsed = (cpuDiff.user + cpuDiff.system) / 1000;
+  assert.ok(elapsed < 50, `200 次标题增量校验 CPU 耗时 ${elapsed.toFixed(1)}ms，应远低于 50ms`);
 
   // 4. ShareModal 接线守卫：飞书文档正文按脱敏后的记录缓存，预览字节校验吃防抖后的标题（docTitle）而非逐字重算整份 markdown
   const share = readCv('ShareModal.tsx');

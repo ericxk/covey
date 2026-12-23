@@ -6,7 +6,7 @@ import { bodyBytes, bodyLimit, imageBytes, partBytes, parseBytes, memLimitMb, LE
 import { Batcher, Gate, GateBusy, MemoryGuard, gated, inLane, laneOfPath, currentLane, currentPrio, inRequest, newCost, requestPrio, AGE_MS, BULK_UPSERT_BYTES } from '../server/modules/workbench/workbench.guard.ts';
 import { etagMatches, forgetBody, sendJson, serverTiming, weakEtag } from '../server/modules/workbench/workbench.respond.ts';
 import { intParam, lastOfEach, numParam, parseSkip, setHash, touchesSnapshot } from '../server/modules/workbench/workbench.util.ts';
-import { MAX_HELD, canHold, heldNow, setPressureForTest, wake, waitFor } from '../server/modules/workbench/workbench.wake.ts';
+import { MAX_HELD, canHold, heldNow, setPressureForTest, wake, waitFor, waitForResult } from '../server/modules/workbench/workbench.wake.ts';
 import { SettingsReads, extractPluginDirty } from '../server/modules/workbench/workbench.settings-read.ts';
 import { BlobPlace, BlobUnavailable, FAIL_OFF, PlatformBlobs, SIGN_REUSE_SECONDS, imagePath, missingColumn, partPath } from '../server/modules/workbench/workbench.blobs.ts';
 
@@ -164,32 +164,81 @@ test('长轮询：睡着时不占库连接；每条通道各自限挂起数；�
   const db = fakeDb(2);
   setPressureForTest(() => 'ok');
   let checks = 0;
-  const p = waitFor('inbox', 300, 50, async () => { checks += 1; await db.execute({}); return null; }, () => 'timeout');
-  await sleep(25);
+  let onFirstDone;
+  const firstDone = new Promise((r) => { onFirstDone = r; });
+  let onSecondDone;
+  const secondDone = new Promise((r) => { onSecondDone = r; });
+  const p = waitFor('inbox', 240, 40, async () => {
+    checks += 1;
+    await db.execute({});
+    if (checks === 1) onFirstDone();
+    if (checks === 2) onSecondDone();
+    return null;
+  }, () => 'timeout');
+  await firstDone;
+  await new Promise((r) => setImmediate(r));
   assert.equal(db.st.now, 0, 'nap 期间没有在跑的查询');
   assert.equal(heldNow('inbox'), 1);
+  // 主动唤醒必须立即再查一次，而不依赖高负载下的 setTimeout 次数
+  wake('inbox');
+  await secondDone;
   assert.equal(await p, 'timeout');
-  assert.ok(checks >= 3 && checks <= 8, `查了 ${checks} 次`);
+  assert.ok(checks >= 2, `至少查过首查与唤醒各一次（实际 ${checks} 次）`);
   assert.equal(heldNow('inbox'), 0);
 
-  // 挂满 inbox 不影响 ack
-  const holds = Array.from({ length: MAX_HELD.inbox }, () => waitFor('inbox', 200, 50, async () => null, () => 'held'));
-  await sleep(5);
-  const t0 = Date.now();
-  assert.equal(await waitFor('inbox', 200, 50, async () => null, () => 'now'), 'now');
-  assert.ok(Date.now() - t0 < 50, '满了马上返回');
-  const ackHeld = waitFor('ack', 100, 50, async () => null, () => 'ack-held');
-  await sleep(5);
+  // 挂满 inbox 不影响 ack；满额与高压时 waited=false 且仅查 1 次立即返回（不依赖脆弱的 50ms 墙钟）
+  let releaseHolds = false;
+  let entered = 0;
+  let allEntered;
+  const holdsReady = new Promise((r) => { allEntered = r; });
+  const holds = Array.from({ length: MAX_HELD.inbox }, () => waitFor(
+    'inbox',
+    5000,
+    50,
+    async () => {
+      if (releaseHolds) return 'held';
+      entered += 1;
+      if (entered === MAX_HELD.inbox) allEntered();
+      return null;
+    },
+    () => 'held',
+  ));
+  await holdsReady;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(heldNow('inbox'), MAX_HELD.inbox);
+  let fullChecks = 0;
+  const fullRes = await waitForResult('inbox', 5000, 50, async () => { fullChecks += 1; return null; }, () => 'now');
+  assert.deepEqual(fullRes, { value: 'now', waited: false }, '满了马上返回且不进入等待');
+  assert.equal(fullChecks, 1);
+
+  let ackEntered;
+  const ackReady = new Promise((r) => { ackEntered = r; });
+  let releaseAck = false;
+  const ackHeld = waitFor('ack', 5000, 50, async () => {
+    if (releaseAck) return 'ack-held';
+    ackEntered();
+    return null;
+  }, () => 'ack-held');
+  await ackReady;
+  await new Promise((r) => setImmediate(r));
   assert.equal(heldNow('ack'), 1);
+  releaseAck = true;
   wake('ack');
   assert.equal(await ackHeld, 'ack-held');
+  releaseHolds = true;
+  wake('inbox');
   await Promise.all(holds);
+  assert.equal(heldNow('inbox'), 0);
 
   setPressureForTest(() => 'high');
-  const t1 = Date.now();
-  assert.equal(await waitFor('ack', 500, 50, async () => null, () => 'no-hold'), 'no-hold');
-  assert.ok(Date.now() - t1 < 50);
-  setPressureForTest(() => 'ok');
+  try {
+    let highChecks = 0;
+    const highRes = await waitForResult('ack', 5000, 50, async () => { highChecks += 1; return null; }, () => 'no-hold');
+    assert.deepEqual(highRes, { value: 'no-hold', waited: false }, '内存高压时绝不挂起等待');
+    assert.equal(highChecks, 1);
+  } finally {
+    setPressureForTest(() => 'ok');
+  }
 });
 
 test('文件存储：签名地址进程里复用、过期或 403 重签；404 是没有；put 回平台给的路径', async () => {
@@ -344,15 +393,16 @@ test('多标签压测（三档）：预取和统计排满时，发件和回执�
   const db = fakeDb(6);
   const g = new Gate({ caps: { page: 4, sync: 2 }, queueMax: 400, waitMs: 15000 });
   const gdb = gated(db, g);
+  let bgDone = 0;
   const bg = [];
-  for (let i = 0; i < 80; i += 1) bg.push(inRequest(newCost('page', 2), () => gdb.execute({})));
-  await sleep(2);
-  const t0 = Date.now();
-  await inRequest(newCost('page', 0), () => gdb.execute({ ms: 1 }));
-  const hi = Date.now() - t0;
+  for (let i = 0; i < 80; i += 1) {
+    bg.push(inRequest(newCost('page', 2), () => gdb.execute({}).then(() => { bgDone += 1; })));
+  }
+  await new Promise((r) => setImmediate(r));
+  let doneBeforeHi = 0;
+  await inRequest(newCost('page', 0), () => gdb.execute({ ms: 1 }).then(() => { doneBeforeHi = bgDone; }));
   await Promise.all(bg);
-  const all = Date.now() - t0;
-  assert.ok(hi < all / 4, `交互 ${hi} 毫秒，整批 ${all} 毫秒`);
+  assert.ok(doneBeforeHi < bg.length / 2, `交互请求插队后仅完成了 ${doneBeforeHi}/${bg.length} 条低优查询，应明显早于整批低优队列`);
   assert.ok(db.st.max <= 6);
 });
 
@@ -379,7 +429,7 @@ test('定档（K4）：发件和问回执总是交互；X-Covey-Intent 认 user/
 });
 
 test('请求耗时拆分：排队、跑库按墙钟算（并行的不重复算），查询条数照数；闸门拒收时也收得住', async () => {
-  const db = fakeDb(30);
+  const db = fakeDb(40);
   const g = new Gate({ caps: { page: 2, sync: 1 }, queueMax: 100, waitMs: 5000 });
   const gdb = gated(db, g);
   const cost = newCost('page', 1);
@@ -387,8 +437,8 @@ test('请求耗时拆分：排队、跑库按墙钟算（并行的不重复算�
   await inRequest(cost, () => Promise.all([gdb.execute({}), gdb.execute({}), gdb.execute({}), gdb.execute({})]));
   const wall = performance.now() - t0;
   assert.equal(cost.queries, 4);
-  assert.ok(cost.dbMs >= 50 && cost.dbMs <= wall + 1, `跑库 ${cost.dbMs.toFixed(1)}，墙钟 ${wall.toFixed(1)}`);
-  assert.ok(cost.gateMs >= 20 && cost.gateMs <= wall + 1, `排队 ${cost.gateMs.toFixed(1)}`);
+  assert.ok(cost.dbMs >= 50 && cost.dbMs <= wall + 2, `跑库 ${cost.dbMs.toFixed(1)}，墙钟 ${wall.toFixed(1)}`);
+  assert.ok(cost.gateMs >= 20 && cost.gateMs <= wall + 2, `排队 ${cost.gateMs.toFixed(1)}`);
   assert.equal(cost.waiting, 0);
   assert.equal(cost.running, 0);
   const st = serverTiming(process.hrtime.bigint() - 5_000_000n, cost);
@@ -815,14 +865,11 @@ test('批量传缩略图：32 KiB 以内的一条语句直接进库、不碰文�
   const edge = mk(4, INLINE_THUMB_MAX_BYTES);
   const large = [5, 6, 7, 8, 9, 10, 11, 12].map((i) => mk(i, INLINE_THUMB_MAX_BYTES + 1));
   const items = [small[0], ...large.slice(0, 4), small[1], edge, ...large.slice(4), small[2]];
-  const t0 = Date.now();
   const uploaded = await writeThumbs(db, blobs, cache, items);
-  const took = Date.now() - t0;
   assert.deepEqual(uploaded, items.map((it) => it.id), '全部写好，顺序同传上来的');
   assert.equal(puts.length, large.length, '只有超过 32 KiB 的进文件存储');
   assert.ok(puts.every((p) => /-thumb\.webp$/u.test(p)));
-  assert.ok(peak > 1 && peak <= BLOB_PUT_CONCURRENCY, `并发传，最多 6 张（实际 ${peak}）`);
-  assert.ok(took < large.length * 15, `不是逐张串行（${took} ms）`);
+  assert.equal(peak, BLOB_PUT_CONCURRENCY, `并发传应打满 6 并发而非逐张串行（实际峰值 ${peak}）`);
   assert.equal(queries.length, 2, '一条写路径、一条写字节，不逐张写库');
   const pathSql = queries.find((q) => q.sql.includes('thumb_path'));
   const byteaSql = queries.find((q) => q.sql.includes('thumb_data') && !q.sql.includes('thumb_path'));
