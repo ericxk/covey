@@ -71,8 +71,8 @@ class MemguardAlerts:
             return None
         record = find_job_record(ctx.state_dir, task.name) or {}
         if record.get("topic_id"):
-            from covey.core.topics import is_branch_discarded, is_branch_quiet
-            if is_branch_quiet(ctx.state_dir, record["topic_id"]) or is_branch_discarded(ctx.state_dir, record["topic_id"]):
+            from covey.core.topics import is_branch_hidden
+            if is_branch_hidden(ctx.state_dir, record["topic_id"]):
                 return None
         if record.get("chat_id"):
             return record["chat_id"], str(record.get("reply_to_message_id") or ""), f"任务：#{record.get('job_id')}"

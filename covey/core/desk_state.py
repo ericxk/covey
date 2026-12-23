@@ -342,10 +342,21 @@ def effective_custody(
     topic_id: str,
     entries: Mapping[str, DeskEntry] | None = None,
     topic_data: Mapping | None = None,
+    member_of: str = "",
 ) -> str:
-    """计算话题的有效托管态：独立话题与普通分组（``mode='group'``）恒返 ``owner_driven``。"""
+    """计算话题的有效托管态：独立话题与普通分组（``mode='group'``）恒返 ``owner_driven``。
+
+    ``member_of``：调用方手里的专项记录（带负责人）已把它列为成员时传专项 id，不用再读 ``topic.json`` 查归属：桌面状态里有
+    托管记录的不碰盘，没有的只在第一次读一次（``projects.member_custody``）；文件里还没写归属的照旧逐项查。"""
     if not state_dir or not isinstance(topic_id, str) or not topic_id:
         return CUSTODY_OWNER
+    if member_of and projects.enabled():
+        entry = entries.get(topic_id) if entries is not None else read_entry(state_dir, topic_id)
+        if entry is not None and entry.custody in CUSTODIES:
+            return entry.custody
+        custody, placed = projects.member_custody(state_dir, member_of, topic_id)
+        if placed:
+            return custody
     place = projects.managed_place(state_dir, topic_id)
     if place is None or place.role != projects.MEMBER:
         return CUSTODY_OWNER

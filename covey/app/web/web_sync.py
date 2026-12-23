@@ -815,6 +815,7 @@ class WebSync:
             if collector is not self.collector:
                 return 0  # Left behind while it waited: the look after it counts its own.
             collector.gave_up = True
+            collector.mark("")  # What it waited goes to what it was at; the pause before the next look goes to nothing.
             self.busy += 1
             if self.busy == 1 or self.busy % BUSY_EVERY == 0:
                 self.runtime.log(f"web sync push waits: the {exc} index is held by a read that has not ended ({self.busy} looks given up)")
@@ -844,7 +845,10 @@ class WebSync:
         finally:
             with self._stream_wake_lock:
                 self._last_stream_wake = time.monotonic()
-        return went + self.push_panels()
+        collector.mark("panels")
+        went += self.push_panels()
+        collector.mark("")
+        return went
 
     def page_says(self, version) -> bool:
         """Whether the page said data contract ``version`` or a newer one (``page_contract``)."""
@@ -1092,7 +1096,6 @@ class WebSync:
         if collector is self.collector:
             full, self.asks_full = self.asks_full, False
             self.push_asks(collector, full, ver=ask_ver)
-            collector.mark("")
         return count
 
     def other_rev_inflight(self, name, rev) -> bool:

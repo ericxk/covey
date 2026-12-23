@@ -1141,6 +1141,8 @@ def claim_area_root(state_dir, chat_id: str, message_id: str) -> str:
 
 DELIVERY_MODE = "delivery_mode"
 BRANCH_QUIET = "branch_quiet"
+# (state dir, topic id) of the topics made as no branch (``is_branch_hidden``), kept from their first read.
+_no_branch: set[tuple[str, str]] = set()
 
 
 def _valid_topic_key(topic_id: object) -> bool:
@@ -1168,11 +1170,12 @@ def is_branch_quiet(state_dir, topic_id) -> bool:
     """
     if not isinstance(state_dir, (str, os.PathLike)) or not state_dir or not _valid_topic_key(topic_id):
         return False
-    # Asked of every member of a project and every row of a board: parsed again only when the file changed.
-    data = file_cache.read_object_cached(topic_file(Path(state_dir), topic_id), copy_result=False)
-    if data.get(DELIVERY_MODE) != BRANCH_QUIET:
-        return False
-    return not feishu_reply_id(data.get("root_id"))
+    return _quiet_in(file_cache.read_object_cached(topic_file(Path(state_dir), topic_id), copy_result=False))
+
+
+def _quiet_in(data) -> bool:
+    """``is_branch_quiet`` of the topic whose topic.json is ``data``."""
+    return data.get(DELIVERY_MODE) == BRANCH_QUIET and not feishu_reply_id(data.get("root_id"))
 
 
 def topic_branch_meta(state_dir, topic_id) -> dict:
@@ -1186,3 +1189,26 @@ def topic_branch_meta(state_dir, topic_id) -> dict:
 def is_branch_discarded(state_dir, topic_id) -> bool:
     """Whether ``topic_id`` is a co-creation branch explicitly marked ``discarded``."""
     return topic_branch_meta(state_dir, topic_id).get("state") == "discarded"
+
+
+def is_branch_hidden(state_dir, topic_id, include_quiet=False) -> bool:
+    """Whether the lists leave ``topic_id`` out as a branch: one marked ``discarded``, or a Feishu-quiet one (``is_branch_quiet``)
+    unless ``include_quiet`` (the web page's lists, which show those). The one place a list asks both: topic.json is read once,
+    not once for each question (with the state database, each was a call to its service).
+
+    A topic made as no branch is none for good: ``branched_from`` and ``delivery_mode`` are written together with its ``origin``
+    (app/butler/butler_topics.py), and only a topic with ``branched_from`` is ever discarded (app/web/web_branch.py). So
+    that is read once a process: a project's thousands of old topics are asked of again and again."""
+    if not isinstance(state_dir, (str, os.PathLike)) or not state_dir or not _valid_topic_key(topic_id):
+        return False
+    key = (str(state_dir), topic_id)
+    if key in _no_branch:
+        return False
+    data = file_cache.read_object_cached(topic_file(Path(state_dir), topic_id), copy_result=False)
+    if isinstance(data.get("origin"), dict) and not any(data.get(field) for field in ("branched_from", "branch", DELIVERY_MODE)):
+        _no_branch.add(key)
+        return False
+    branch = data.get("branch")
+    if isinstance(branch, dict) and branch.get("state") == "discarded":
+        return True
+    return not include_quiet and _quiet_in(data)

@@ -357,7 +357,7 @@ class ProjectCards:
             return found
         from covey.app.topic_links import message_link, place_of, topic_thread_link
 
-        topics = member_topics(ctx.state_dir, record)[0]  # Those the card draws: a link of one it does not is never read.
+        topics = member_topics(ctx.state_dir, record, need_total=False)[0]  # Those the card draws: a link of one it does not is never read.
         lead = str(record.get("lead_topic_id") or "")
         try:
             topic, message = pending_question(ctx.state_dir, [*topics, lead])

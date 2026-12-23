@@ -1,7 +1,8 @@
 """What building the web page's projects asks of the disk and of the interpreter (app/web/web_collect.py project_items): the
 supplements' folder gone over once at the most, nothing read of a mainline's topics that it does not show, how many members are
 托管 not counted at every look, the receipts not kept twice; and that what is shown is what it was. The quick look did these
-again for each topic of a project of a thousand, every second, and was left behind as stuck at: projects."""
+again for each topic of a project of a thousand, every second, and was left behind as stuck at: projects. And of a machine with more
+topics than the page's copy has places (core/file_cache.py MAX_ENTRIES): its old topics take none of them."""
 from __future__ import annotations
 
 import json
@@ -16,9 +17,10 @@ import unittest
 from support.records import write_job, write_topic
 from support.state_db import db_home, file_home
 
-from covey.app.project import project_lead
+from covey.app.project import project_facts, project_lead
 from covey.app.web import web_collect as app_collect
-from covey.core import ask_kinds, checkpoint, deliveries, desk_state, file_cache, projects, state_adapter, topics
+from covey.core import (ask_kinds, board_read, checkpoint, deliveries, desk_state, file_cache, projects, state_adapter, state_router,
+                        store, topics)
 from covey.core.jobs import job_key, topic_window
 from covey.core.state import write_json
 
@@ -151,7 +153,7 @@ class LongProjectTest(WebCase):
             write_json(folder / f"end-{n}.json", {"id": f"end-{n}", "kind": "thread_end", "thread": self.MEMBERS[2], "text": "做完了", "at": self.base + n})
         self.built()
         kept = [str(path) for path in file_cache._cache.entries]
-        self.assertTrue(any(path.endswith("topic.json") for path in kept), kept)
+        self.assertIn(str(projects.record_path(self.state, PID)), kept)
         self.assertEqual([path for path in kept if path.startswith(str(folder) + os.sep)], [])
         with file_cache.reading():
             self.assertEqual([item["id"] for item in self.sync.collector.inbox_of(self.state, PID)], [f"end-{n}" for n in range(5)])
@@ -196,6 +198,56 @@ class LongProjectTest(WebCase):
         with mock.patch.object(state_adapter, "is_db_mode", side_effect=mode), file_cache.reading():
             self.sync.collector.collect_hot(CHAT, time.time())
         self.assertEqual(sorted(asked), [])
+
+    def test_the_minutes_line_has_the_panels_time_and_a_look_given_up_is_at_nothing(self):
+        collector, now = self.sync.collector, [100.0]
+        self.topic()
+
+        def panels():
+            self.assertEqual(collector.doing, "panels")
+            now[0] += 7.0
+            return 0
+        with mock.patch.object(app_collect.time, "monotonic", lambda: now[0]), mock.patch.object(self.sync, "push_panels", panels):
+            self.sync.push_hot(self.base)
+            self.assertEqual(collector.doing, "")
+            now[0] += 50.0  # The wait after the step is no part of it.
+            self.assertEqual(collector.phases().get("panels"), 7.0)
+
+        def busy(state, chat, include_quiet=False):
+            now[0] += 3.0
+            raise store.Busy("jobs")
+        with mock.patch.object(app_collect.time, "monotonic", lambda: now[0]), mock.patch.object(board_read, "running_jobs", busy):
+            self.assertEqual(self.sync.push_hot(self.base), 0)
+            self.assertEqual((collector.gave_up, collector.doing), (True, ""))
+            now[0] += 50.0
+            self.assertEqual(collector.phases(), {"room and collaborations": 0.0, "indexes": 3.0})
+
+
+    def test_a_closed_projects_files_take_no_place_and_a_change_of_one_still_shows(self):
+        """Looked at once a minute, five of each: a few thousand closed projects' pushed out what is read every second."""
+        project_memory = app_collect.project_memory
+        collector, state, closed = self.sync.collector, self.state, "c0ffee654321"
+        for state_word, places in ((projects.DONE, False), (projects.ACTIVE, True)):  # One in progress keeps its places: looked at every second.
+            record = {"id": closed, "chat_id": CHAT, "name": "做完的", "state": state_word, "threads": [], "created_at": 1.0, "updated_at": 2.0}
+
+            def look():
+                with file_cache.reading():
+                    collector.look_begins(CHAT, time.time())
+                    [item] = collector.project_items(state, CHAT, [record])
+                return item["data"]
+            with self.subTest(state=state_word), mock.patch.object(app_collect, "PROJECTS_SECONDS", -1):  # Every look is the minute's.
+                file_cache.reset()
+                cache = file_cache.enable()
+                first = look()
+                with cache.lock:
+                    for key in list(cache.entries):
+                        cache._pop(key)
+                with mock.patch.object(project_memory, "entries", side_effect=AssertionError("built again")):
+                    self.assertIs(look(), first)
+                folder = os.path.dirname(str(project_memory.memory_path(state, closed))) + os.sep
+                self.assertEqual(any(key.startswith(folder) for key in cache.entries), places)
+                write_json(project_memory.meta_path(state, closed), {"revision": state_word})
+                self.assertIsNot(look(), first)
 
 
 class ReadsOnceTest(unittest.TestCase):
@@ -271,6 +323,234 @@ class BothModesTest(unittest.TestCase):
 
     def test_the_state_database(self):
         self.check(db_home(self).state)
+
+
+def member_id(n) -> str:
+    return f"{n:032x}"
+
+
+def reads_of(state, seen):
+    """The reads of a topic.json, whichever way the state is stored: file_cache.read_object_cached takes both."""
+    real = file_cache.read_object_cached
+
+    def read(path, copy_result=True):
+        if str(path).startswith(str(Path(state) / "topics") + os.sep):
+            seen.append(Path(path).parent.name)
+        return real(path, copy_result=copy_result)
+    return mock.patch.object(file_cache, "read_object_cached", side_effect=read)
+
+
+class HiddenBranchTest(unittest.TestCase):
+    """core/topics.py is_branch_hidden: what the lists leave out as a branch, asked in one place and with one read."""
+    QUIET = {"delivery_mode": topics.BRANCH_QUIET, "branched_from": {"key": "a" * 32}}
+    ORIGIN = {"kind": "main", "by": "lead"}
+    ROWS = {  # name: (topic.json, left out, left out where the quiet ones are shown)
+        "made as no branch": ({"origin": ORIGIN}, False, False),
+        "an old topic of no known origin": ({}, False, False),
+        "a quiet branch": ({"origin": ORIGIN, **QUIET, "branch": {"state": "exploring"}}, True, False),
+        "a quiet one with a thread in Feishu": ({"origin": ORIGIN, **QUIET, "root_id": "om_root", "branch": {"state": "merged"}}, False, False),
+        "a discarded one": ({"origin": ORIGIN, **QUIET, "branch": {"state": "discarded"}}, True, True),
+        "a discarded one with a thread": ({"origin": ORIGIN, "root_id": "om_root", "branched_from": {"key": "a" * 32},
+                                           "branch": {"state": "discarded"}}, True, True),
+        "a branch field that is none": ({"origin": ORIGIN, "branch": "坏的"}, False, False),
+    }
+
+    def check(self, state):
+        for n, (name, (fields, left_out, with_quiet)) in enumerate(self.ROWS.items(), 1):
+            with self.subTest(name):
+                topic, seen = member_id(n), []
+                write_topic(state, topic_id=topic, chat_id=CHAT, **fields)
+                for include_quiet, wanted in ((False, left_out), (True, with_quiet)):
+                    del seen[:]
+                    with reads_of(state, seen):
+                        self.assertIs(topics.is_branch_hidden(state, topic, include_quiet=include_quiet), wanted)
+                    self.assertLessEqual(len(seen), 1)
+                    self.assertIs(topics.is_branch_discarded(state, topic) or (not include_quiet and topics.is_branch_quiet(state, topic)), wanted)
+        for odd in (None, "", 3, "a/b", ".."):
+            self.assertFalse(topics.is_branch_hidden(state, odd))
+        self.assertFalse(topics.is_branch_hidden(state, "f" * 32))  # No such topic.
+        self.assertFalse(topics.is_branch_hidden("", member_id(1)))
+
+    def test_files(self):
+        self.check(file_home(self).state)
+
+    def test_the_state_database(self):
+        state = db_home(self).state
+        self.check(state)
+        calls = []
+        real = state_router.read_routed_json
+        with mock.patch.object(state_router, "read_routed_json", side_effect=lambda path: (calls.append(str(path)), real(path))[1]):
+            self.assertTrue(topics.is_branch_hidden(state, member_id(3)))  # Quiet: both questions are asked of it.
+        self.assertEqual(len(calls), 1)  # One call to the service, not one a question.
+
+    def test_a_board_asks_the_database_once_about_each_topic(self):
+        state = db_home(self).state
+        for n in range(1, 4):
+            write_topic(state, topic_id=member_id(n), chat_id=CHAT, origin=self.ORIGIN, branched_from={"key": "a" * 32}, branch={"state": "merged"})
+            write_json(state / "questions" / f"q-{n}.json", {"token": f"q-{n}", "topic_id": member_id(n), "chat_id": CHAT, "job_id": n,
+                       "status": "pending", "created_at": 1000.0 + n, "question_message_id": f"om_q{n}",
+                       "questions": [{"id": "q1", "question": "选 A 还是 B"}]})
+        calls, real = [], state_router.read_routed_json
+        with mock.patch.object(state_router, "read_routed_json", side_effect=lambda path: (calls.append(Path(path).name), real(path))[1]):
+            self.assertEqual(sorted(board_read.topic_questions(state, CHAT)), [member_id(n) for n in range(1, 4)])
+        self.assertEqual(calls.count("topic.json"), 3)
+
+    def test_only_what_never_changes_is_remembered(self):
+        state, seen = file_home(self).state, []
+        plain, branch, young = (member_id(n) for n in (1, 2, 3))
+        write_topic(state, topic_id=plain, chat_id=CHAT, origin=self.ORIGIN)
+        write_topic(state, topic_id=branch, chat_id=CHAT, origin=self.ORIGIN, branched_from={"key": plain}, branch={"state": "merged"})
+        write_topic(state, topic_id=young, chat_id=CHAT)  # Being made: its origin and what it branched from are not written yet.
+        with reads_of(state, seen):
+            self.assertEqual([[topics.is_branch_hidden(state, topic) for topic in (plain, branch, young)] for _ in range(3)], [[False] * 3] * 3)
+        self.assertEqual([seen.count(topic) for topic in (plain, branch, young)], [1, 3, 3])
+        write_topic(state, topic_id=branch, chat_id=CHAT, origin=self.ORIGIN, branched_from={"key": plain}, branch={"state": "discarded"})
+        write_topic(state, topic_id=young, chat_id=CHAT, origin=self.ORIGIN, **self.QUIET)
+        self.assertEqual([topics.is_branch_hidden(state, topic) for topic in (plain, branch, young)], [False, True, True])
+
+
+class ManyTopicsTest(unittest.TestCase):
+    """More member topics than the page's copy has places: a look over them all pushes nothing out of it."""
+    PLACES = 60
+    MEMBERS = [member_id(n) for n in range(1, 201)]
+    # By place in ``threads``: a discarded branch, a quiet one, one whose file says no project, one handed to the owner on the desk.
+    DISCARDED, QUIET, STRAY, TAKEN = 195, 198, 5, 100
+
+    def setUp(self):
+        mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1", "COVEY_TOPIC_FIRST": "1"}).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def build(self, state):
+        lead = projects.lead_topic_id(CHAT, PID)
+        write_json(projects.record_path(state, PID), {"id": PID, "chat_id": CHAT, "name": "大专项", "state": "active", "lead_topic_id": lead,
+                                                      "threads": self.MEMBERS, "created_at": 1.0, "updated_at": 2.0})
+        for n, topic in enumerate(self.MEMBERS):
+            write_topic(state, topic_id=topic, chat_id=CHAT, topic_number=n + 1, origin={"kind": "main", **({} if n % 4 == 0 else {"by": "lead"}),
+                                                                                         **({"message_id": f"om_{n}"} if n % 4 == 0 else {})},
+                        **({} if n == self.STRAY else {"project": {"id": PID, "role": "thread"}}),
+                        **({"branched_from": {"key": member_id(1)}, "branch": {"state": "discarded"}} if n == self.DISCARDED else {}),
+                        **({"branched_from": {"key": member_id(1)}, "delivery_mode": topics.BRANCH_QUIET} if n == self.QUIET else {}))
+        desk_state.set_custody(state, self.MEMBERS[self.TAKEN + 1], desk_state.CUSTODY_OWNER, by="owner_takeover", now=1000.0)
+        write_job(state, "k-run", topic_id=self.MEMBERS[3], chat_id=CHAT, job_id=1, status="running")
+        write_job(state, "k-wait", topic_id=self.MEMBERS[7], chat_id=CHAT, job_id=2, status="waiting_user")
+        shown = [n for n in range(len(self.MEMBERS)) if n not in (self.DISCARDED, self.QUIET)]
+        self.shown = [self.MEMBERS[n] for n in (3, 7, *shown[-(project_facts.MEMBER_CAP - 2):])]
+        self.total = len(shown)
+        # As the general way tells each, every topic.json read for it.
+        self.delegated = [topic for topic in self.MEMBERS if desk_state.effective_custody(state, topic) == desk_state.CUSTODY_DELEGATED]
+        self.assertEqual(len(self.delegated), 150 - 2)  # The stray one and the one taken over are the owner's.
+        return projects.read_record(state, PID)
+
+    def looks(self, state, record):
+        """{what is asked: (its answer, how many topic.json it reads)} of each reader of all the members, one after the other."""
+        collector = app_collect.Collector(SimpleNamespace(state_dir=str(state), topics=None, runtime=None))
+        found = {}
+
+        def ask(name, step):
+            seen = []
+            with reads_of(state, seen):
+                answer = step()
+            found[name] = (answer, len(seen))
+        for turn in ("first", "again"):
+            collector.shared.custody_counts.clear()  # As once CUSTODY_SECONDS are over.
+            entries = desk_state.read_all(state)
+            ask(f"shown {turn}", lambda: project_facts.member_topics(state, record, need_total=False))
+            ask(f"counted {turn}", lambda: project_facts.member_topics(state, record))
+            ask(f"custody {turn}", lambda: collector.delegated_count(state, PID, record["threads"], entries))
+            ask(f"cells {turn}", lambda: sorted(projects.cells(state, CHAT, read=True)))
+        return found
+
+    def check(self, state):
+        record = self.build(state)
+        with mock.patch.object(file_cache, "MAX_ENTRIES", self.PLACES):
+            cache = file_cache.enable()
+            with file_cache.reading():
+                hot = [topics.topic_file(state, topic) for topic in self.MEMBERS[-20:]]  # What the quick look reads every second.
+                for path in hot:
+                    file_cache.read_bytes(path)
+                before, evicted = set(cache.entries), cache.evicted
+                found = self.looks(state, record)
+                self.assertEqual(cache.evicted, evicted)
+                self.assertLessEqual(before, set(cache.entries))
+        again = {name: reads for name, (_, reads) in found.items()}
+        for turn in ("first", "again"):
+            self.assertEqual(found[f"shown {turn}"][0], (self.shown, None))
+            self.assertEqual(found[f"counted {turn}"][0], (self.shown, self.total))
+            self.assertEqual(found[f"custody {turn}"][0], len(self.delegated))
+            self.assertLessEqual(set(self.delegated), set(found[f"cells {turn}"][0]))
+        self.assertLessEqual(again["shown first"], project_facts.MEMBER_CAP + 2)  # Those shown and the two branches passed over.
+        self.assertEqual(again["custody first"], len(self.MEMBERS) - 1)  # Not the one the desk says.
+        # From then on only what may change: the branches, and the stray one until its file says the project.
+        self.assertEqual([again[f"{name} again"] for name in ("shown", "counted", "custody", "cells")], [2, 2, 1, 1])
+
+    def test_files(self):
+        self.check(file_home(self).state)
+
+    def test_the_state_database(self):
+        self.check(db_home(self).state)
+
+    def test_what_the_page_and_the_card_say_of_a_project_pushes_nothing_out(self):
+        """Through the entries that were there before, again and again as the quick look and the card's thread go."""
+        state = file_home(self).state
+        record = self.build(state)
+        collector = app_collect.Collector(SimpleNamespace(state_dir=str(state), topics=None, runtime=None))
+        with mock.patch.object(file_cache, "MAX_ENTRIES", 120):  # Room for the forty topics drawn with their folders, not for all 200.
+            cache = file_cache.enable()
+            with file_cache.reading():
+                for _ in range(3):
+                    collector.shared.custody_counts.clear()
+                    said = project_facts.progress_line(state, record, 1100.0)
+                    shown = project_facts.facts(state, record, 1100.0)
+                    count = collector.delegated_count(state, PID, record["threads"], desk_state.read_all(state))
+                    projects.cells(state, CHAT, read=True)
+                self.assertEqual((said["state"], [member.topic_id for member in shown.members], shown.member_total, count),
+                                 ("waiting", self.shown, self.total, len(self.delegated)))
+                self.assertEqual(cache.evicted, 0)
+
+    def test_a_small_projects_members_are_all_asked_and_counted_either_way(self):
+        state = file_home(self).state
+        record = self.build(state)
+        few = {**record, "threads": [*self.MEMBERS[190:], self.MEMBERS[190], ""]}
+        wanted = [self.MEMBERS[n] for n in range(190, 200) if n not in (self.DISCARDED, self.QUIET)]
+        self.assertEqual(project_facts.member_topics(state, few), (wanted, 8))
+        self.assertEqual(project_facts.member_topics(state, few, need_total=False), (wanted, 8))
+
+    def test_past_the_cap_with_most_left_out_every_one_left_is_found(self):
+        state = file_home(self).state
+        record = self.build(state)
+        for topic in self.MEMBERS[:-10]:
+            write_topic(state, topic_id=topic, chat_id=CHAT, origin={"kind": "web"}, branched_from={"key": member_id(1)}, branch={"state": "discarded"})
+        wanted = [self.MEMBERS[n] for n in range(190, 200) if n not in (self.DISCARDED, self.QUIET)]
+        self.assertEqual(project_facts.member_topics(state, record, need_total=False)[0], wanted)
+        self.assertEqual(project_facts.member_topics(state, record), (wanted, 8))
+
+    def test_only_the_card_that_says_the_count_counts_them_all(self):
+        state = file_home(self).state
+        record, asked = self.build(state), []
+        real = project_facts.member_topics
+
+        def member_topics(state_dir, given, need_total=True):
+            asked.append(need_total)
+            return real(state_dir, given, need_total)
+        with mock.patch.object(project_facts, "member_topics", side_effect=member_topics):
+            project_facts.progress_line(state, record, 1100.0)
+            self.assertEqual(asked, [False])
+            self.assertEqual(project_facts.facts(state, record, 1100.0).member_total, self.total)
+            self.assertEqual(asked, [False, True])
+
+    def test_a_topic_that_joined_is_told_from_its_file_until_that_says_so(self):
+        state, topic, seen = file_home(self).state, member_id(1), []
+        write_topic(state, topic_id=topic, chat_id=CHAT, origin={"kind": "main", "by": "lead"})
+        with reads_of(state, seen):
+            self.assertEqual([projects.member_custody(state, PID, topic) for _ in range(2)], [(projects.CUSTODY_DELEGATED, False)] * 2)
+            write_topic(state, topic_id=topic, chat_id=CHAT, origin={"kind": "main", "by": "lead"}, project={"id": PID, "role": "thread"})
+            self.assertEqual([projects.member_custody(state, PID, topic) for _ in range(3)], [(projects.CUSTODY_DELEGATED, True)] * 3)
+        self.assertEqual(len(seen), 3)
+        write_topic(state, topic_id=topic, chat_id=CHAT, origin={"kind": "main", "by": "lead"}, project={"id": PID, "role": "lead"})
+        self.assertEqual(projects.member_custody(state, "p-other", topic), (projects.CUSTODY_DELEGATED, False))
+        self.assertEqual(desk_state.effective_custody(state, "f" * 32, member_of=PID), desk_state.CUSTODY_OWNER)
+        with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "0"}):
+            self.assertEqual(desk_state.effective_custody(state, topic, member_of=PID), desk_state.CUSTODY_OWNER)
 
 
 if __name__ == "__main__":

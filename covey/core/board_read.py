@@ -67,7 +67,7 @@ from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import OPEN_FORMS, RUNNING
 from covey.core.store import directory_store
 from covey.core.topic_seen import read_seen, record_reads
-from covey.core.topics import is_branch_discarded, is_branch_quiet, label_title
+from covey.core.topics import is_branch_hidden, label_title
 
 PRIORITY = "board-priority.json"
 RESULT_AGE = 3 * 86400  # What ``read`` reaches back; a board result that ended before keep_since: on it this long.
@@ -251,8 +251,7 @@ def pending_questions(state, chat, include_quiet=False) -> list:
     """``chat``'s pending questions shown, of the topics ``listed``, in the index's order."""
     return [row for _, row in directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
             if not row.get("display_pending") and listed(row.get("topic_id"), chat)
-            and not is_branch_discarded(state, row.get("topic_id"))
-            and (include_quiet or not is_branch_quiet(state, row.get("topic_id")))
+            and not is_branch_hidden(state, row.get("topic_id"), include_quiet=include_quiet)
             and not question_state(state, row).orphaned_live]
 
 
@@ -287,8 +286,7 @@ def running_jobs(state, chat, include_quiet=False) -> list:
     records, not copies (core/store.py JsonDirectoryStore.query ``readonly``): the caller changes nothing in them."""
     return [record for record in select_job_records(state, None, chat_id=chat, status=frozenset(RUNNING), readonly=True)
             if listed(record.get("topic_id"), chat)
-            and not is_branch_discarded(state, record.get("topic_id"))
-            and (include_quiet or not is_branch_quiet(state, record.get("topic_id")))]
+            and not is_branch_hidden(state, record.get("topic_id"), include_quiet=include_quiet)]
 
 
 def read(state, chat, now, keep=frozenset(), include_quiet=False) -> Read:
@@ -306,10 +304,7 @@ def read(state, chat, now, keep=frozenset(), include_quiet=False) -> Read:
     # ``listed`` once a topic, not twice a record: it looks at the topic's topic.json (a stamp under the file cache's lock),
     # and three days of a chat's jobs are 1600 records of 300 topics.
     shown = functools.cache(
-        lambda topic: listed(topic, chat)
-        and not is_branch_discarded(state, topic)
-        and (include_quiet or not is_branch_quiet(state, topic))
-    )
+        lambda topic: listed(topic, chat) and not is_branch_hidden(state, topic, include_quiet=include_quiet))
     jobs = select_job_records(state, lambda record: shown(record.get("topic_id")) and (
         fresh(record, now) or record.get("topic_id") in wanted), chat_id=chat,
         narrow=lambda fields: may_be_read(fields, now, wanted, shown), readonly=True)
@@ -411,7 +406,7 @@ def waits(state, chat, now, off=(), include_quiet=False) -> Waits:
     found = {}
     for _, row in directory_store(Path(state) / "questions").query(chat_id=chat, status="pending"):
         topic, at = row.get("topic_id") or "", row.get("created_at")
-        if is_branch_discarded(state, topic) or (not include_quiet and is_branch_quiet(state, topic)):
+        if is_branch_hidden(state, topic, include_quiet=include_quiet):
             continue
         asks_owner = question_state(state, row).asks_owner
         if (asks_owner and topic not in off and isinstance(at, (int, float))
@@ -427,7 +422,7 @@ def waits(state, chat, now, off=(), include_quiet=False) -> Waits:
     for record in select_job_records(state, None, chat_id=chat, status=frozenset({"waiting_user"}), readonly=True):
         topic = str(record.get("topic_id") or "")
         if topic and topic not in found and topic not in off and not is_channel(topic):
-            if is_branch_discarded(state, topic) or (not include_quiet and is_branch_quiet(state, topic)):
+            if is_branch_hidden(state, topic, include_quiet=include_quiet):
                 continue
             waiting_topics.add(topic)
     for topic in waiting_topics:
@@ -456,8 +451,7 @@ def starts(state, chat, include_quiet=False) -> dict:
     newest = {}
     for record in select_job_records(state, None, chat_id=chat, status=frozenset({START})):
         topic = record.get("topic_id") or ""
-        if (topic and listed(topic, chat) and not is_branch_discarded(state, topic)
-                and (include_quiet or not is_branch_quiet(state, topic))):
+        if topic and listed(topic, chat) and not is_branch_hidden(state, topic, include_quiet=include_quiet):
             at = started_at(record)
             if at > (newest[topic].since if topic in newest else -1):
                 newest[topic] = Wait(topic, "start", record, at, "")
@@ -506,7 +500,7 @@ def topic_questions(state, chat, include_held=False, include_quiet=False) -> dic
     found = {}
     rows = directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
     for _, row in sorted(rows, key=lambda item: item[1].get("created_at") or 0):
-        if is_branch_discarded(state, row.get("topic_id")) or (not include_quiet and is_branch_quiet(state, row.get("topic_id"))):
+        if is_branch_hidden(state, row.get("topic_id"), include_quiet=include_quiet):
             continue
         qstate = question_state(state, row)
         if qstate.asks_owner or (include_held and qstate.triage_held):  # As 等我 counts a question (``waits``).

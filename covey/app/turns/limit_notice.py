@@ -56,14 +56,13 @@ def first_stop(record) -> bool:
 
 def stops(state_dir, chat_id):
     """The pending automatic retries of the owner's chat that a notice may tell of, newest stop last."""
-    from covey.core.topics import is_branch_discarded, is_branch_quiet
+    from covey.core.topics import is_branch_hidden
 
     found = select_job_records(
         Path(state_dir),
         lambda r: (
             r.get("topic_id")
-            and not is_branch_quiet(state_dir, r["topic_id"])
-            and not is_branch_discarded(state_dir, r["topic_id"])
+            and not is_branch_hidden(state_dir, r["topic_id"])
             and auto_retry.kind_of(r) in auto_retry.NOTICED
             and first_stop(r)
         ),

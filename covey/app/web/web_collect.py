@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import bisect
 import collections
+import contextlib
 import copy
 import dataclasses
 import hashlib
@@ -4802,8 +4803,8 @@ class Collector:
     # -- projects -------------------------------------------------------------------------------------------------------
 
     def delegated_count(self, state, pid, members, entries) -> int:
-        """How many of project ``pid``'s ``members`` are 托管 (core/desk_state.py effective_custody), as last counted while nothing
-        it is told from changed (CUSTODY_SECONDS)."""
+        """How many of project ``pid``'s ``members`` (its record's: it has a lead) are 托管 (core/desk_state.py effective_custody), as
+        last counted while nothing it is told from changed (CUSTODY_SECONDS)."""
         clock = time.monotonic()
         basis = (tuple(members), tuple(entry.custody if (entry := entries.get(m)) is not None else None for m in members))
         kept = self.shared.custody_counts.get(pid)
@@ -4812,7 +4813,8 @@ class Collector:
         if (same and kept[2] - changed_at >= CUSTODY_SETTLE_SECONDS
                 and clock - kept[2] < CUSTODY_SECONDS * limit(pid) / REBUILD_SECONDS):
             return kept[3]
-        count = sum(1 for m in members if desk_state.effective_custody(state, m, entries=entries) == desk_state.CUSTODY_DELEGATED)
+        count = sum(1 for m in members
+                    if desk_state.effective_custody(state, m, entries=entries, member_of=pid) == desk_state.CUSTODY_DELEGATED)
         with self.shared.lock:
             self.shared.custody_counts[pid] = (basis, changed_at, clock, count)
         return count
@@ -4867,7 +4869,11 @@ class Collector:
                     continue
             autonomy = self.autonomy_now(state)
             # The global 范围 its 托管 follows: a change of it builds the item again (``project_autonomy``).
-            basis = (rec_rev, word, why, project_stamp(state, str(pid)), (autonomy.scope_mode, autonomy.default_level), phase1_sig)
+            # A closed project's files are looked at once a minute, with no place of their own in the page's copy: those of a few
+            # thousand closed projects, five each, pushed out what is read every second (core/file_cache.py MAX_ENTRIES).
+            with file_cache.unkept() if pstate in CLOSED_PROJECT_STATES else contextlib.nullcontext():
+                stamped = project_stamp(state, str(pid))
+            basis = (rec_rev, word, why, stamped, (autonomy.scope_mode, autonomy.default_level), phase1_sig)
             if member_states is not None:  # 进度一行 reads its members: built again when one of them changes state too.
                 basis += (member_states,)
             if pstate in CLOSED_PROJECT_STATES:

@@ -115,12 +115,12 @@ def recent_topics(state, chat, now, *, scope="", records=()) -> list:
     window = now - proposals.number("days") * 86400
     members = {topic for record in records for topic in record.get("threads") or ()}
     latest = {}
-    from covey.core.topics import is_branch_discarded, is_branch_quiet
+    from covey.core.topics import is_branch_hidden
 
     for _, record in directory_store(jobs_dir(state)).query(chat_id=chat):
         topic = record.get("topic_id")
         if (not isinstance(topic, str) or not projects.TOPIC_RE.fullmatch(topic) or is_butler_topic(topic, chat)
-                or is_branch_quiet(state, topic) or is_branch_discarded(state, topic)):
+                or is_branch_hidden(state, topic)):
             continue
         stamp = epoch_seconds(record.get("updated_at")) or 0
         latest[topic] = max(latest.get(topic, 0), stamp)

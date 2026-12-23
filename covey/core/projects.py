@@ -579,6 +579,29 @@ def infer_custody(entry, topic_data) -> str:
     return CUSTODY_OWNER
 
 
+# (state dir, project id) -> {member topic id: its 托管 by topic.json}, kept from its first read (``member_custody``).
+_member_custody: dict[tuple[str, str], dict[str, str]] = {}
+
+
+def member_custody(state_dir, project_id, topic_id) -> tuple[str, bool]:
+    """(托管 of ``topic_id`` by its topic.json (``infer_custody``), whether that file has it as a member of ``project_id``), for a
+    topic of the project's ``threads`` whose desk-state.json entry says none: most of them, those older than 托管. What it is
+    told from is written once, when the topic is made or joins (``origin`` no later than ``project``), so a member's is
+    kept for as long as it is asked of the same project; one the file does not (yet) have in it is read again. The file goes
+    through the page's copy without a place of its own there (core/file_cache.py ``unkept``): a project's thousands of old
+    topics, read for this alone, pushed out what the quick look reads every second."""
+    kept = _member_custody.setdefault((str(state_dir), project_id), {})
+    if topic_id in kept:
+        return kept[topic_id], True
+    with file_cache.unkept():
+        data = file_cache.read_object_cached(topic_file(state_dir, topic_id), copy_result=False)
+    found, place = infer_custody(None, data), project_in(data)
+    placed = place is not None and place.id == project_id and place.role == MEMBER
+    if placed:
+        kept[topic_id] = found
+    return found, placed
+
+
 def managed_records(state_dir, chat_id, states=(ACTIVE, PAUSED, DONE), read: bool = False) -> list:
     """零拷贝读取 ``chat_id`` 下指定状态的带负责人专项记录（不重复走 ``records()`` 拷贝）。
 
@@ -607,10 +630,10 @@ def cells(state_dir, chat_id, read: bool = False) -> dict:
             if not isinstance(topic_id, str) or not topic_id or topic_id == lead or "/" in topic_id:
                 continue
             entry = raw_topics.get(topic_id)
-            tdata = None if (isinstance(entry, dict) and entry.get("custody") in (CUSTODY_DELEGATED, CUSTODY_OWNER)) else (
-                file_cache.read_object_cached(topic_file(state_dir, topic_id), copy_result=False)
-            )
-            if infer_custody(entry, tdata) == CUSTODY_DELEGATED:
+            custody = entry.get("custody") if isinstance(entry, dict) else None
+            if custody not in (CUSTODY_DELEGATED, CUSTODY_OWNER):
+                custody = member_custody(state_dir, record["id"], topic_id)[0]
+            if custody == CUSTODY_DELEGATED:
                 found.setdefault(topic_id, lead)
     return found
 

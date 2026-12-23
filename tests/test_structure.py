@@ -4089,6 +4089,36 @@ class HandoffGateSingleSourceTest(unittest.TestCase):
         )
 
 
+class HiddenBranchSingleSourceTest(unittest.TestCase):
+    """名单里收不收一个支线话题，只由 core/topics.py 的 is_branch_hidden 判：一次读 topic.json 同时看舍弃和静默。同一个函数里先后调
+    is_branch_discarded 和 is_branch_quiet，就是把这条判定又抄了一份，状态库模式下还多一次服务调用。"""
+
+    @staticmethod
+    def pairs(sources):
+        """既用 is_branch_discarded 又用 is_branch_quiet 的函数："<文件>::<最外层函数或类里的方法>"。"""
+        asked = {}
+        for key in module_uses(sources, {"covey.core.topics": {"is_branch_discarded", "is_branch_quiet"}}):
+            rel, scope, name = key.split("::")
+            if scope != "<module>" and rel != "covey/core/topics.py":
+                asked.setdefault(f"{rel}::{scope}", set()).add(name)
+        return sorted(scope for scope, names in asked.items() if len(names) == 2)
+
+    def test_no_function_asks_both_itself(self):
+        self.assertEqual(self.pairs(gated_sources()), [], "改用 covey.core.topics 的 is_branch_hidden(state, topic, include_quiet=…)")
+
+    def test_the_scan_finds_a_copy(self):
+        bad = textwrap.dedent('''
+            from covey.core import topics
+            from covey.core.topics import is_branch_discarded as gone
+            class Board:
+                def rows(self, state, rows):
+                    return [row for row in rows if not gone(state, row) and not topics.is_branch_quiet(state, row)]
+            def one(state, topic):
+                return gone(state, topic)
+        ''')
+        self.assertEqual(self.pairs([("covey/core/x.py", bad)]), ["covey/core/x.py::Board.rows"])
+
+
 class PageDbIsolationTest(unittest.TestCase):
     """Any business decision must read authoritative files, never the host-local page DB: only ``hub/``,
     ``core/page_copy.py``, ``app/web/page_inbox.py``, ``service/state_host.py``, ``service/manager.py`` and

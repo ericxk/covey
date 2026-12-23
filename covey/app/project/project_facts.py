@@ -11,6 +11,7 @@ projects_list, and the web page's project item say it. Off, it is {} and none of
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -120,7 +121,7 @@ def member_state(job, status, now) -> str:
     return tone if tone in (STOPPED, CANCELLED) else DONE
 
 
-def member_topics(state_dir, record) -> tuple[list, int]:
+def member_topics(state_dir, record, need_total=True) -> tuple[list, int | None]:
     """(the member topics of the project ``record`` its card and 进度一行 read, how many it has in all), each once (``threads``
     with no empty id, a repeated one dropped: a card naming a topic twice repeats an element ID, which Feishu refuses).
     Every one up to MEMBER_CAP; past it MEMBER_CAP of them, in the order they came in, picked by the job and question stores'
@@ -136,16 +137,23 @@ def member_topics(state_dir, record) -> tuple[list, int]:
     It looks at any job of a topic not ended, not only its newest turn (the index has no "newest"): a topic whose older job
     was left unended is taken as one at work. ``threads`` grows oldest first: a project of hundreds of topics read its first
     forty, weeks old, and its card said 话题 40 with what stopped long ago in front of what runs now. Each topic read costs a
-    few opens on the network disk, so the cap stays."""
-    from covey.core.topics import is_branch_discarded, is_branch_quiet
+    few opens on the network disk, so the cap stays.
 
-    topics = list(dict.fromkeys(
-        topic for topic in (record.get("threads") or ())
-        if isinstance(topic, str) and topic
-        and not is_branch_quiet(state_dir, topic) and not is_branch_discarded(state_dir, topic)
-    ))
-    if len(topics) <= MEMBER_CAP:
-        return topics, len(topics)
+    Branches the lists leave out (core/topics.py is_branch_hidden) are none of them. To count them all every member is asked;
+    ``need_total`` false (进度一行, the card's links) asks only down the order above until MEMBER_CAP are found, and the
+    count is None past the cap. Those asked take no place in the page's copy (core/file_cache.py ``unkept``): a project of
+    thousands of old topics pushed out what the quick look reads every second."""
+    from covey.core.topics import is_branch_hidden
+
+    @functools.cache
+    def hidden(topic) -> bool:
+        with file_cache.unkept():
+            return is_branch_hidden(state_dir, topic)
+    topics = list(dict.fromkeys(topic for topic in (record.get("threads") or ()) if isinstance(topic, str) and topic))
+    if need_total or len(topics) <= MEMBER_CAP:
+        topics = [topic for topic in topics if not hidden(topic)]
+        if len(topics) <= MEMBER_CAP:
+            return topics, len(topics)
     state = Path(state_dir)
     jobs, questions = directory_store(records_dir(state)), directory_store(state / "questions")
     aside = (questions.field_values("topic_id", status="set_aside")
@@ -157,9 +165,9 @@ def member_topics(state_dir, record) -> tuple[list, int]:
         for topic in reversed(topics):
             if len(kept) >= MEMBER_CAP:
                 break
-            if group is None or topic in group:
+            if (group is None or topic in group) and not hidden(topic):
                 kept.add(topic)
-    return [topic for topic in topics if topic in kept], len(topics)
+    return [topic for topic in topics if topic in kept], len(topics) if need_total else None
 
 
 def member_view(state_dir, topic_id, now, url="", titles=None) -> Member:
@@ -516,7 +524,7 @@ def progress_line(state_dir, record, now, members=None, stand=None, lead_now=Non
     if projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED) or projects.folded(record):
         return {}
     if members is None:
-        members = tuple(member_view(state_dir, topic, now) for topic in member_topics(state_dir, record)[0])
+        members = tuple(member_view(state_dir, topic, now) for topic in member_topics(state_dir, record, need_total=False)[0])
     if lead_now is None:
         lead_now = lead_state(state_dir, record, now, newest_job(state_dir, record.get("lead_topic_id") or ""))
     status, need, need_from = stand or standing(record, members, lead_now)
