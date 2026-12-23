@@ -15,6 +15,7 @@ import {
   type WsResyncReason,
   type WsServerFrame,
 } from '@v2/shared';
+import { formatHubErrorMessage, NETWORK_ERROR_ZH } from './hubClient';
 
 export const MAX_RESYNC_ATTEMPTS = 3;
 export const DEFAULT_PING_MS = 25_000;
@@ -260,7 +261,7 @@ export class HubWsClient {
     } catch (err) {
       if (this.stopped || this.opEpoch !== epoch) return;
       this.resyncInFlight = false;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatHubErrorMessage(err, NETWORK_ERROR_ZH);
       this.lastError = message;
       this.resyncAttempts = 1;
       this.setState('reconnecting');
@@ -387,7 +388,7 @@ export class HubWsClient {
     try {
       sock = new WebSocketCtor(this.url);
     } catch (err) {
-      this.lastError = err instanceof Error ? err.message : String(err);
+      this.lastError = formatHubErrorMessage(err, NETWORK_ERROR_ZH);
       this.setState('reconnecting');
       this.scheduleReconnect();
       return;
@@ -749,7 +750,7 @@ export class HubWsClient {
       } catch (err) {
         if (this.stopped || this.opEpoch !== epoch) return;
         this.resyncInFlight = false;
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = formatHubErrorMessage(err, NETWORK_ERROR_ZH);
         this.pendingResyncReason = null;
         if (this.resyncAttempts >= MAX_RESYNC_ATTEMPTS) {
           this.haltResync();

@@ -9,7 +9,7 @@ import './ui.css';
 
 export const buttonVariants = cva(
   [
-    'v2-focus inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap',
+    'v2-focus relative inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap',
     'rounded-full border-0 font-medium leading-none',
     'transition-[background-color,color,box-shadow,transform,opacity] duration-(--v2-dur-color) ease-ui',
     'active:scale-[0.96] active:opacity-100 motion-reduce:active:scale-100',
@@ -52,7 +52,7 @@ export function Button({ className, variant, size, ...props }: ButtonProps): Rea
 
 export const iconButtonVariants = cva(
   [
-    'v2-focus v2-hit inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-ctl border-0',
+    'v2-focus v2-hit relative inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-ctl border-0',
     'transition-[background-color,color,transform] duration-(--v2-dur-color) ease-ui',
     'active:scale-[0.96] active:opacity-100 motion-reduce:active:scale-100',
     'data-disabled:pointer-events-none data-disabled:opacity-50',

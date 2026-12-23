@@ -238,6 +238,89 @@ export interface PageOpView {
   detail: string;
 }
 
+/** 已办完的操作回执仅短时自动展示（秒），超时即自动收起，绝不因携带提示语而永久堆积。 */
+export const DONE_PAGE_OP_VISIBLE_SEC = 8 as const;
+
+/** 同屏最多保留的已办完回执条数；活跃条及失败/超时/不确定条不受此限制，始终保留供用户处理。 */
+export const MAX_VISIBLE_DONE_PAGE_OPS = 2 as const;
+
+export interface VisiblePageOpsSelection {
+  readonly items: readonly PageOpEntity[];
+  readonly collapsedDoneCount: number;
+  readonly nextExpiryAtSec: number | null;
+}
+
+export function getPageOpRefTimeSec(op: PageOpEntity): number {
+  return op.finished_at ?? op.updated_at ?? op.created_at;
+}
+
+/**
+ * 计算当前应展示的话题级 page_op 回执：
+ * - 非 done 条目（accepted / running / failed / expired / uncertain 等）全部保留，不被上限吞掉；
+ * - done 条目无论是否携带 message 均按 doneTtlSec 短时自动消失，且同屏仅保留最新 maxDoneVisible 条；
+ * - 返回最近一条可见 done 回执的过期时间戳，供视图精准安排下一次定时收起。
+ */
+export function selectVisiblePageOps(
+  ops: readonly PageOpEntity[],
+  dismissedIds: ReadonlySet<string>,
+  nowSec: number,
+  options?: {
+    readonly doneTtlSec?: number;
+    readonly maxDoneVisible?: number;
+  },
+): VisiblePageOpsSelection {
+  const doneTtlSec = Math.max(1, options?.doneTtlSec ?? DONE_PAGE_OP_VISIBLE_SEC);
+  const maxDoneVisible = Math.max(0, options?.maxDoneVisible ?? MAX_VISIBLE_DONE_PAGE_OPS);
+
+  const freshDone: Array<{ op: PageOpEntity; idx: number; refAt: number }> = [];
+  const keptNonDoneIdx = new Set<number>();
+
+  for (let idx = 0; idx < ops.length; idx += 1) {
+    const op = ops[idx];
+    if (dismissedIds.has(op.id)) continue;
+    if (op.state === 'done') {
+      const refAt = getPageOpRefTimeSec(op);
+      if (nowSec - refAt < doneTtlSec) {
+        freshDone.push({ op, idx, refAt });
+      }
+    } else {
+      keptNonDoneIdx.add(idx);
+    }
+  }
+
+  let keptDone = freshDone;
+  let collapsedDoneCount = 0;
+  if (freshDone.length > maxDoneVisible) {
+    const ranked = freshDone.slice().sort((a, b) => {
+      if (b.refAt !== a.refAt) return b.refAt - a.refAt;
+      const bn = typeof b.op.n === 'number' ? b.op.n : 0;
+      const an = typeof a.op.n === 'number' ? a.op.n : 0;
+      if (bn !== an) return bn - an;
+      return b.idx - a.idx;
+    });
+    keptDone = ranked.slice(0, maxDoneVisible);
+    collapsedDoneCount = freshDone.length - keptDone.length;
+  }
+
+  const keptDoneIdx = new Set<number>(keptDone.map((entry) => entry.idx));
+  const items: PageOpEntity[] = [];
+  for (let idx = 0; idx < ops.length; idx += 1) {
+    if (keptNonDoneIdx.has(idx) || keptDoneIdx.has(idx)) {
+      items.push(ops[idx]);
+    }
+  }
+
+  let nextExpiryAtSec: number | null = null;
+  for (const entry of freshDone) {
+    const exp = entry.refAt + doneTtlSec;
+    if (nextExpiryAtSec === null || exp < nextExpiryAtSec) {
+      nextExpiryAtSec = exp;
+    }
+  }
+
+  return { items, collapsedDoneCount, nextExpiryAtSec };
+}
+
 export function describePageOpAction(kind: string, payload: Record<string, unknown>): string {
   if (kind === 'say') {
     return payload.delivery === 'queue' ? '排队发话' : '发话';

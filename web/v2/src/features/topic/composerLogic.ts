@@ -207,37 +207,113 @@ export function getEffortSpec(index: number): EffortLevelSpec {
   return EFFORT_LEVELS[clamped];
 }
 
+/** 模型品牌标准大小写映射（与旧工作台 modelName.ts 保持一致）。 */
+export const MODEL_BRAND_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  deepseek: 'DeepSeek',
+  openai: 'OpenAI',
+  glm: 'GLM',
+  qwen: 'Qwen',
+  kimi: 'Kimi',
+  minimax: 'MiniMax',
+});
+
+const HAS_CJK_RE = /[\u4e00-\u9fff]/u;
+const CONTEXT_BRACKET_RE = /\[[^\]]*\]$/u;
+const REASONING_SUFFIX_RE =
+  /[-_]reasoning(?:[-_](?:none|minimal|low|medium|high|xhigh|max|ultra|ultracode))?$/iu;
+const GPT_COMPACT_RE = /^gpt(\d)(\d?)$/u;
+const OPENAI_O_SERIES_RE = /^o\d+$/u;
+const OPENAI_O_VARIANTS: ReadonlySet<string> = new Set(['mini', 'pro', 'preview']);
+const BRAND_ATTACHED_VER_RE = /^(deepseek|glm|qwen|kimi|minimax)(\d+(?:\.\d+)?)$/u;
+const SHORT_ALNUM_CODE_RE = /^[a-z]{1,2}\d+(?:\.\d+)?$/u;
+
 function stripProviderPrefix(modelId: string): string {
-  const idx = modelId.lastIndexOf('/');
-  return idx >= 0 && idx + 1 < modelId.length ? modelId.slice(idx + 1) : modelId;
+  const parts = modelId.split(/[/:]/u);
+  const tail = parts[parts.length - 1]?.trim();
+  return tail || modelId;
 }
 
 export function formatObservedModelName(rawId: string): string {
-  const base = stripProviderPrefix(rawId.trim());
-  if (!base) return rawId.trim();
-  const tokens = base.split(/[-_]+/u).filter(Boolean);
+  const trimmed = rawId.trim();
+  if (!trimmed || HAS_CJK_RE.test(trimmed)) return trimmed;
+
+  const routeTail = stripProviderPrefix(trimmed);
+  const noBracket = routeTail.replace(CONTEXT_BRACKET_RE, '').trim();
+  const base = noBracket.replace(REASONING_SUFFIX_RE, '').trim();
+  if (!base) return trimmed;
+
+  const tokens = base.split(/[\s_-]+/u).filter(Boolean);
+  if (tokens.length === 0) return trimmed;
+  if (tokens[0].toLowerCase() === 'ali' && tokens.length > 1) {
+    tokens.shift();
+  }
+
   const out: string[] = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const part = tokens[i];
     const low = part.toLowerCase();
-    // 合并形如 "4", "6" 的相邻主次版本号（如 claude-opus-4-6 → Claude Opus 4.6），不吞 6 位日期后缀
+
+    // OpenAI o 系列推理模型（如 o3-mini、o4-mini、o1-pro）保留小写 o 与连字符写法
+    if (OPENAI_O_SERIES_RE.test(low)) {
+      const nextLow = tokens[i + 1]?.toLowerCase() ?? '';
+      if (OPENAI_O_VARIANTS.has(nextLow)) {
+        out.push(`${low}-${nextLow}`);
+        i += 1;
+      } else {
+        out.push(low);
+      }
+      continue;
+    }
+
+    // 合并形如 "4", "6" 或 "5", "10" 的相邻主次版本号（如 claude-opus-4-6 → Claude Opus 4.6），不吞 6 位日期后缀
     if (
       /^\d{1,2}$/u.test(part) &&
       out.length > 0 &&
-      /^\d{1,2}$/u.test(out[out.length - 1])
+      /^(?:GPT-)?\d{1,2}$/u.test(out[out.length - 1])
     ) {
       out[out.length - 1] = `${out[out.length - 1]}.${part}`;
       continue;
     }
+
+    const gptCompact = GPT_COMPACT_RE.exec(low);
+    if (gptCompact) {
+      out.push(`GPT-${gptCompact[1]}${gptCompact[2] ? `.${gptCompact[2]}` : ''}`);
+      continue;
+    }
+
+    if (out.length > 0 && out[out.length - 1] === 'GPT' && /^\d/u.test(part)) {
+      out[out.length - 1] = `GPT-${part}`;
+      continue;
+    }
+
     if (low === 'gpt') {
       out.push('GPT');
-    } else if (/^\d/u.test(part)) {
+      continue;
+    }
+
+    if (MODEL_BRAND_NAMES[low]) {
+      out.push(MODEL_BRAND_NAMES[low]);
+      continue;
+    }
+
+    const brandAttached = BRAND_ATTACHED_VER_RE.exec(low);
+    if (brandAttached) {
+      out.push(`${MODEL_BRAND_NAMES[brandAttached[1]]}${brandAttached[2]}`);
+      continue;
+    }
+
+    if (SHORT_ALNUM_CODE_RE.test(low)) {
+      out.push(low.toUpperCase());
+      continue;
+    }
+
+    if (/^\d/u.test(part)) {
       out.push(part);
     } else {
       out.push(part.charAt(0).toUpperCase() + part.slice(1));
     }
   }
-  return out.join(' ');
+  return out.join(' ') || trimmed;
 }
 
 /** 从本话题轮次收集全部去重后的真实观测模型（按最近使用倒序排列）。 */

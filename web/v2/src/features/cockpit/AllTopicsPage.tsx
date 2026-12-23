@@ -22,6 +22,7 @@ import { buildTopicPath } from '../../routeTable';
 import { formatRelativeTime } from '../runtime/liveStages';
 import { getTopicStatusDotClass, useImeGuard } from '../runtime/sharedHelpers';
 import { FailedOpsRetryBar } from '../runtime/SharedBars';
+import { clearDraftAfterRetriedOp } from '../topic/composerDrafts';
 import { useEntitiesByIds } from '../runtime/storeHooks';
 import {
   countTopicTones,
@@ -285,7 +286,7 @@ export function AllTopicsPage(): React.ReactElement {
         </div>
       </div>
 
-      <FailedOpsRetryBar />
+      <FailedOpsRetryBar onRetrySuccess={clearDraftAfterRetriedOp} />
 
       {/* 搜索框 + 状态筛选条（窄屏横向平滑滚，绝不裁切文字） */}
       <div className="flex flex-col gap-2.5">

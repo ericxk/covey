@@ -18,13 +18,17 @@ export type {
 export {
   BRIDGE_OFFLINE_THRESHOLD_SEC,
   BRIDGE_STALE_THRESHOLD_SEC,
+  DONE_PAGE_OP_VISIBLE_SEC,
+  MAX_VISIBLE_DONE_PAGE_OPS,
   TURN_STEPS_RETENTION_SEC,
   describePageOp,
   describePageOpAction,
   describeTurnStatus,
   evaluateBridgeHealth,
   extractNumericJobIdFromTurn,
+  getPageOpRefTimeSec,
   isTurnStepsLikelyPurged,
+  selectVisiblePageOps,
 } from './onlineDetail';
 export type {
   BadgeTone,
@@ -32,6 +36,7 @@ export type {
   PageOpView,
   TurnDisplayCategory,
   TurnDisplayStatus,
+  VisiblePageOpsSelection,
 } from './onlineDetail';
 
 export {
@@ -88,3 +93,4 @@ export type {
 } from './processStreamLogic';
 
 export { FailedOpsRetryBar, PageOpsBar, BridgeStatusBanner } from './SharedBars';
+export type { RetriedOpSummary } from './SharedBars';

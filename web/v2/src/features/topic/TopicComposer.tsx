@@ -27,7 +27,7 @@ import type {
   TurnEntity,
   TurnStepEntity,
 } from '@v2/shared';
-import { HubRequestError } from '@v2/net';
+import { formatHubErrorMessage, HubRequestError } from '@v2/net';
 import {
   cn,
   Drawer,
@@ -466,7 +466,7 @@ export function TopicComposer({
         } else {
           topicAttachmentStore.updateFile(originTopicId, itemId, {
             status: 'failed',
-            error: err instanceof Error ? err.message : '上传失败',
+            error: formatHubErrorMessage(err, '上传失败'),
           });
         }
       }

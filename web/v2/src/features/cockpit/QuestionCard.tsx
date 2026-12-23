@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { formatHubErrorMessage, NETWORK_ERROR_ZH } from '@v2/net';
 import {
   ANSWER_NOTE_MAX_CHARS,
   buildAnswerOpRequest,
@@ -446,7 +447,7 @@ export function QuestionCard({
       }
       if (opts?.okToast) toast.success(opts.okToast);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '操作未成功，请重试');
+      toast.error(formatHubErrorMessage(err, '操作未成功，请重试'));
     } finally {
       setBusyAction(null);
     }
@@ -818,7 +819,7 @@ export function QuestionCard({
             <span className="min-w-0 break-words leading-relaxed">
               {isRetryingFailed
                 ? '正在按原编号重新提交本题…'
-                : `上次提交未确认送达：${failedOpForToken.error?.message || '请按原编号重试，避免重复提交'}`}
+                : `上次提交未确认送达：${formatHubErrorMessage(failedOpForToken.error?.message, NETWORK_ERROR_ZH)}`}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">

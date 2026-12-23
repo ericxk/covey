@@ -21,13 +21,15 @@ import {
   getEffortSpec,
   hasActiveStopPageOp,
   mergeRecalledText,
+  MODEL_BRAND_NAMES,
   normalizeHarnessId,
   resolveComposerActionState,
   resolveComposerPlaceholder,
   resolveLatestObservedModel,
   resolveRunningStripText,
 } from '../src/features/topic/composerLogic.ts';
-import { TopicDraftStore } from '../src/features/topic/composerDrafts.ts';
+import { clearDraftAfterRetriedOp, TopicDraftStore } from '../src/features/topic/composerDrafts.ts';
+import { TopicAttachmentStore } from '../src/features/topic/composerAttachments.ts';
 
 test('5 档温感思考强度定义完备且裁剪严格受限于允许范围', () => {
   assert.equal(EFFORT_LEVELS.length, 5);
@@ -89,7 +91,29 @@ test('Harness 适配器与观测模型收集：不写死过时模型表，不从
     ['claude-opus-4-6', 'flux/gemini-4-neon-261118'],
   );
   assert.equal(formatObservedModelName('claude-opus-5-5'), 'Claude Opus 5.5');
+  assert.equal(formatObservedModelName('claude-opus-5-10'), 'Claude Opus 5.10');
+  assert.equal(formatObservedModelName('claude-opus-4-7[1m]'), 'Claude Opus 4.7');
   assert.equal(formatObservedModelName('flux/gemini-4-neon-261118'), 'Gemini 4 Neon 261118');
+  assert.equal(formatObservedModelName('team-plan:86:gemini-4-neon-261118'), 'Gemini 4 Neon 261118');
+  assert.equal(formatObservedModelName('glm-4-plus'), 'GLM 4 Plus');
+  assert.equal(formatObservedModelName('glm-4-5'), 'GLM 4.5');
+  assert.equal(formatObservedModelName('glm-4.5'), 'GLM 4.5');
+  assert.equal(formatObservedModelName('deepseek-v3'), 'DeepSeek V3');
+  assert.equal(formatObservedModelName('deepseek-r1'), 'DeepSeek R1');
+  assert.equal(formatObservedModelName('ali-deepseek-v4.1-flash'), 'DeepSeek V4.1 Flash');
+  assert.equal(formatObservedModelName('qwen-2.5-coder'), 'Qwen 2.5 Coder');
+  assert.equal(formatObservedModelName('qwen3-coder'), 'Qwen3 Coder');
+  assert.equal(formatObservedModelName('minimax-m1'), 'MiniMax M1');
+  assert.equal(formatObservedModelName('kimi-k2'), 'Kimi K2');
+  assert.equal(formatObservedModelName('o3-mini'), 'o3-mini');
+  assert.equal(formatObservedModelName('openai/o3-mini'), 'o3-mini');
+  assert.equal(formatObservedModelName('o4-mini'), 'o4-mini');
+  assert.equal(formatObservedModelName('o1-pro'), 'o1-pro');
+  assert.equal(formatObservedModelName('o3'), 'o3');
+  assert.equal(formatObservedModelName('acme/gpt-6-astra'), 'GPT-6 Astra');
+  assert.equal(formatObservedModelName('gpt56_sol_reasoning_max'), 'GPT-5.6 Sol');
+  assert.equal(formatObservedModelName('gpt-5-4'), 'GPT-5.4');
+  assert.equal(formatObservedModelName('系统默认'), '系统默认');
 
   const agy = live.harnesses.find((h) => h.id === 'agy');
   assert.ok(agy);
@@ -352,6 +376,78 @@ test('按话题内存草稿仓：切话题保留草稿、发送途中补打字�
   drafts.restoreRecalled('tA', '甲正在跑的原话');
   assert.equal(drafts.get('tA'), '甲正在跑的原话');
   assert.equal(drafts.get('tB'), '乙正在写的字');
+
+  // 失败回执重试成功后按内容匹配清空（忽略首尾空格），已改新内容则保留
+  drafts.set('tC', '  重试发送的原话 \n');
+  assert.equal(drafts.clearIfMatchesText('tC', '别的句子'), false);
+  assert.equal(drafts.get('tC'), '  重试发送的原话 \n');
+  assert.equal(drafts.clearIfMatchesText('tC', '重试发送的原话'), true);
+  assert.equal(drafts.get('tC'), '');
+
+  // 带 # 引用标签的消息重试成功时同步清草稿与引用；用户改过正文或引用则全部保留
+  const atts = new TopicAttachmentStore();
+  drafts.set('tD', '请检查报告');
+  atts.add('tD', {
+    id: 'ref_1',
+    kind: 'ref',
+    refKind: 'file',
+    key: 'file:a.md',
+    label: 'a.md',
+    detail: 'a.md',
+    textToken: '[引用文件：a.md]',
+  });
+  assert.equal(
+    clearDraftAfterRetriedOp(
+      { kind: 'stop', topicId: 'tD', payload: { text: '请检查报告\n\n[引用文件：a.md]' } },
+      drafts,
+      atts,
+    ),
+    false,
+  );
+  assert.equal(
+    clearDraftAfterRetriedOp(
+      { kind: 'say', topicId: 'tD', payload: { text: '另一段话' } },
+      drafts,
+      atts,
+    ),
+    false,
+  );
+  assert.equal(drafts.get('tD'), '请检查报告');
+  assert.equal(atts.get('tD').length, 1);
+  assert.equal(
+    clearDraftAfterRetriedOp(
+      { kind: 'say', topicId: 'tD', payload: { text: '请检查报告\n\n[引用文件：a.md]' } },
+      drafts,
+      atts,
+    ),
+    true,
+  );
+  assert.equal(drafts.get('tD'), '');
+  assert.equal(atts.get('tD').length, 0);
+});
+
+test('模型品牌大小写表与旧工作台 modelName.ts 保持单源同步（防两套前端漂移）', () => {
+  const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  const legacyModelNameSrc = fs.readFileSync(
+    path.join(webDir, 'client/src/cv/modelName.ts'),
+    'utf8',
+  );
+  const match = /const\s+BRANDS:\s*Record<string,\s*string>\s*=\s*\{([\s\S]*?)\};/u.exec(
+    legacyModelNameSrc,
+  );
+  assert.ok(match, 'web/client/src/cv/modelName.ts 应定义 BRANDS 品牌表');
+  const legacyBrands = {};
+  for (const lineMatch of match[1].matchAll(/([a-z0-9_]+)\s*:\s*'([^']+)'/gu)) {
+    legacyBrands[lineMatch[1]] = lineMatch[2];
+  }
+  assert.ok(Object.keys(legacyBrands).length >= 6);
+  for (const [key, val] of Object.entries(legacyBrands)) {
+    assert.equal(
+      MODEL_BRAND_NAMES[key],
+      val,
+      `composerLogic.ts MODEL_BRAND_NAMES[${key}] 须与 modelName.ts BRANDS 保持一致`,
+    );
+  }
 });
 
 test('EntityStore accountIds 索引在 bootstrap 与增量 delta 下准确更新且零唤醒无关订阅', () => {

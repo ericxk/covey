@@ -17,6 +17,7 @@ import {
   Square,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { formatHubErrorMessage } from '@v2/net';
 import {
   STATE_LOOK,
   type ProjectEntity,
@@ -539,7 +540,7 @@ function ExpandedDelegationBody({
         await engine.stopRunByJobId(topicId, jobId, { jobKey, seenStatus });
         toast.success('已发送停止请求');
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : '发送停止失败');
+        toast.error(formatHubErrorMessage(err, '发送停止失败'));
       }
     },
     [engine],

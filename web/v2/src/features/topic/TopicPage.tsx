@@ -19,6 +19,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { formatHubErrorMessage } from '@v2/net';
 import { STATE_LOOK, type PageOpEntity, type TopicEntity, type TurnEntity } from '@v2/shared';
 import {
   useAccountIds,
@@ -35,7 +36,7 @@ import { QuestionCard } from '../cockpit/QuestionCard';
 import { formatClockTime, formatDurationSeconds } from '../runtime/liveStages';
 import { describeTurnStatus, extractNumericJobIdFromTurn } from '../runtime/onlineDetail';
 import { ProcessCard } from '../runtime/ProcessCard';
-import { FailedOpsRetryBar, PageOpsBar } from '../runtime/SharedBars';
+import { FailedOpsRetryBar, PageOpsBar, type RetriedOpSummary } from '../runtime/SharedBars';
 import { useEntitiesByIds, useTopicTurns } from '../runtime/storeHooks';
 import { useIsStopping, useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
 import {
@@ -44,7 +45,7 @@ import {
   hasActiveStopPageOp,
   type PendingStopRecall,
 } from './composerLogic';
-import { topicDraftStore } from './composerDrafts';
+import { clearDraftAfterRetriedOp, topicDraftStore } from './composerDrafts';
 import { ParallelDelegationCard, SiblingTopicPager } from './SiblingDelegation';
 import { TopicComposer } from './TopicComposer';
 import { TurnActionBar } from './TurnActionBar';
@@ -371,7 +372,7 @@ export function TopicPage(): React.ReactElement {
       })
       .catch((err) => {
         if (ctrl.signal.aborted) return;
-        setTopicError(err instanceof Error ? err.message : '加载话题失败');
+        setTopicError(formatHubErrorMessage(err, '加载话题失败'));
       })
       .finally(() => {
         if (!ctrl.signal.aborted) setLoadingTopic(false);
@@ -521,7 +522,7 @@ export function TopicPage(): React.ReactElement {
     try {
       await engine.loadTopicTurns(topicId, { beforeJobId: beforeId, limit: 50 });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载更早轮次失败');
+      toast.error(formatHubErrorMessage(err, '加载更早轮次失败'));
     } finally {
       setLoadingMore(false);
     }
@@ -544,7 +545,7 @@ export function TopicPage(): React.ReactElement {
         });
         return true;
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : '发送失败');
+        toast.error(formatHubErrorMessage(err, '发送失败'));
         return false;
       } finally {
         setSendingTopics((prev) => {
@@ -557,6 +558,10 @@ export function TopicPage(): React.ReactElement {
     },
     [activeRunningKeys.length, engine, sendingTopics, topicId, topicTone],
   );
+
+  const handleRetriedOpSuccess = React.useCallback((retried: RetriedOpSummary): void => {
+    clearDraftAfterRetriedOp(retried);
+  }, []);
 
   const handleStopPrimaryRunning = React.useCallback(async (): Promise<boolean> => {
     if (!primaryRunningTurn || !primaryRunningJobId) {
@@ -571,7 +576,7 @@ export function TopicPage(): React.ReactElement {
       toast.success('停止请求已收下');
       return true;
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '发送停止失败');
+      toast.error(formatHubErrorMessage(err, '发送停止失败'));
       return false;
     }
   }, [engine, primaryRunningJobId, primaryRunningTurn, topicId]);
@@ -622,7 +627,7 @@ export function TopicPage(): React.ReactElement {
         toast.info('已发起停止，确认停下后将原话放回输入框');
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '停并重改失败');
+      toast.error(formatHubErrorMessage(err, '停并重改失败'));
     }
   }, [applyStopRecallDecision, engine, primaryRunningJobId, primaryRunningTurn, store, topicId]);
 
@@ -632,7 +637,7 @@ export function TopicPage(): React.ReactElement {
         await engine.stopRunByJobId(topicId, jobId, { jobKey, seenStatus });
         toast.success('停止请求已收下');
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : '发送停止失败');
+        toast.error(formatHubErrorMessage(err, '发送停止失败'));
       }
     },
     [engine, topicId],
@@ -646,7 +651,7 @@ export function TopicPage(): React.ReactElement {
         await engine.withdrawQueuedTurn(topicId, jobId, { seenStatus });
         toast.success('撤回排队请求已收下');
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : '撤回排队失败');
+        toast.error(formatHubErrorMessage(err, '撤回排队失败'));
       } finally {
         setWithdrawingJobId((cur) => (cur === jobId ? null : cur));
       }
@@ -662,7 +667,7 @@ export function TopicPage(): React.ReactElement {
         await engine.retryTurn(topicId, jobId, { seenStatus });
         toast.success('重试请求已收下');
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : '发起重试失败');
+        toast.error(formatHubErrorMessage(err, '发起重试失败'));
       } finally {
         setRetryingJobId((cur) => (cur === jobId ? null : cur));
       }
@@ -677,7 +682,7 @@ export function TopicPage(): React.ReactElement {
         toast.success('已暂停该问题卡的自动推进');
         return true;
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : '暂停自动推进失败');
+        toast.error(formatHubErrorMessage(err, '暂停自动推进失败'));
         return false;
       }
     },
@@ -841,8 +846,13 @@ export function TopicPage(): React.ReactElement {
       </header>
 
       {/* 传输层失败原号重试条 + 服务端 page_op 收件进度条 */}
-      <FailedOpsRetryBar />
-      <PageOpsBar topicId={topicId} feishuUrl={links?.feishu} oldPageUrl={links?.old_page} />
+      <FailedOpsRetryBar onRetrySuccess={handleRetriedOpSuccess} />
+      <PageOpsBar
+        topicId={topicId}
+        feishuUrl={links?.feishu}
+        oldPageUrl={links?.old_page}
+        onRetrySuccess={handleRetriedOpSuccess}
+      />
 
       {/* 同专项并行子话题委派进度卡（无同专项关联话题时自动不占空间） */}
       <ParallelDelegationCard currentTopicId={topicId} project={project} />

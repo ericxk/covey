@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { formatHubErrorMessage } from '@v2/net';
 import type { CheckpointEntity, TopicEntity } from '@v2/shared';
 import {
   useActiveRunIds,
@@ -393,7 +394,7 @@ function RuntimeDrawerBody({
         await workspace.engine.stopRunByJobId(topicId, jobId, { jobKey, seenStatus });
         toast.success('停止请求已收下');
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : '发送停止失败');
+        toast.error(formatHubErrorMessage(err, '发送停止失败'));
       }
     },
     [workspace],
@@ -409,7 +410,7 @@ function RuntimeDrawerBody({
         await workspace.engine.withdrawQueuedTurn(topicId, jobId, { seenStatus });
         toast.success('撤回排队请求已收下');
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : '撤回排队失败');
+        toast.error(formatHubErrorMessage(err, '撤回排队失败'));
       }
     },
     [workspace],

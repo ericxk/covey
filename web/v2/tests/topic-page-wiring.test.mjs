@@ -90,7 +90,7 @@ function makeRunningTurn(topicId, jobId, userText) {
   };
 }
 
-function createHarness() {
+function createHarness(options = {}) {
   const store = new EntityStore('light');
   const turnA = makeRunningTurn('tA', 502, '甲正在跑的原话');
   const turnB = {
@@ -133,13 +133,14 @@ function createHarness() {
     ],
     active_runs: [turnA],
     accounts: [],
-    page_ops: [],
+    page_ops: options.initialPageOps ?? [],
   });
   store.flush();
 
   const sentOps = [];
   let seq = 20;
   let rev = 10;
+  let nextSendError = null;
 
   const turnsByTopic = {
     tA: [turnA],
@@ -162,6 +163,11 @@ function createHarness() {
       return { items: [], has_more: false };
     },
     async sendOp(req, opId) {
+      if (nextSendError) {
+        const err = nextSendError;
+        nextSendError = null;
+        throw err;
+      }
       sentOps.push({ req, opId });
       seq += 1;
       const opEntity = {
@@ -173,8 +179,8 @@ function createHarness() {
         payload: req.payload,
         state: 'accepted',
         message: null,
-        created_at: NOW,
-        updated_at: NOW,
+        created_at: Math.floor(Date.now() / 1000),
+        updated_at: Math.floor(Date.now() / 1000),
         rev: 1,
       };
       return {
@@ -232,7 +238,7 @@ function createHarness() {
         { hubClient },
         React.createElement(
           MemoryRouter,
-          { initialEntries: ['/topics/tA'] },
+          { initialEntries: [options.initialPath ?? '/topics/tA'] },
           React.createElement(NavBar),
           React.createElement(
             Routes,
@@ -247,7 +253,16 @@ function createHarness() {
     ),
   );
 
-  return { store, turnA, sentOps, pushDelta, view };
+  return {
+    store,
+    turnA,
+    sentOps,
+    pushDelta,
+    failNextSend(err) {
+      nextSendError = err;
+    },
+    view,
+  };
 }
 
 beforeEach(() => {
@@ -430,4 +445,180 @@ test('test_topic_page_stop_recall_switch_topic_restores_only_origin：甲点停�
   });
   const stripA = container.querySelector('[data-composer-run-strip]');
   assert.ok(stripA && stripA.textContent.includes('正在停止任务 #502'));
+});
+
+test('test_topic_page_failed_send_retry_clears_matching_draft_and_uses_chinese_error：断网失败显中文提示，点重试成功后按内容一致清空草稿、改稿则保留', async () => {
+  const { sentOps, failNextSend, view } = createHarness({ initialPath: '/topics/tB' });
+  const { container } = view;
+
+  await waitFor(() => {
+    assert.ok(container.querySelector('[data-topic-input="tB"]'));
+  });
+
+  // 1) 发送遇浏览器原生 TypeError('Failed to fetch')：失败回执条显示直白中文提示，绝不露英文原文，草稿保持原样
+  const inputB = container.querySelector('[data-topic-input="tB"]');
+  failNextSend(new TypeError('Failed to fetch'));
+  fireEvent.change(inputB, { target: { value: 'Hub 切换空档发送的话' } });
+  fireEvent.keyDown(inputB, { key: 'Enter' });
+
+  await waitFor(() => {
+    assert.ok(container.querySelector('[data-failed-op-bar="true"]'));
+  });
+  const barText = container.querySelector('[data-failed-op-bar="true"]').textContent;
+  assert.doesNotMatch(barText, /Failed to fetch/i, '失败回执条不得露出 Failed to fetch 原文');
+  assert.match(barText, /连接中断或服务正在重启/, '失败回执条须给出直白中文网络提示');
+  assert.equal(inputB.value, 'Hub 切换空档发送的话', '发送失败时须保留输入框草稿');
+
+  // 2) 点击回执条“按原编号重试”成功且草稿未改 -> 输入框自动清空
+  fireEvent.click(container.querySelector('[data-retry-same-op]'));
+  await waitFor(() => {
+    assert.equal(Boolean(container.querySelector('[data-failed-op-bar="true"]')), false);
+  });
+  assert.equal(sentOps.length, 1);
+  assert.equal(sentOps[0].req.payload.text, 'Hub 切换空档发送的话');
+  assert.equal(container.querySelector('[data-topic-input="tB"]').value, '', '重试成功后一致草稿须自动清空');
+
+  // 3) 再次发送失败后用户改写新草稿 -> 点重试成功后保留新草稿绝不误清
+  failNextSend(new TypeError('Failed to fetch'));
+  fireEvent.change(inputB, { target: { value: '旧草稿内容' } });
+  fireEvent.keyDown(inputB, { key: 'Enter' });
+  await waitFor(() => {
+    assert.ok(container.querySelector('[data-failed-op-bar="true"]'));
+  });
+  fireEvent.change(inputB, { target: { value: '用户刚改的新内容' } });
+  fireEvent.click(container.querySelector('[data-retry-same-op]'));
+  await waitFor(() => {
+    assert.equal(Boolean(container.querySelector('[data-failed-op-bar="true"]')), false);
+  });
+  assert.equal(sentOps.length, 2);
+  assert.equal(sentOps[1].req.payload.text, '旧草稿内容');
+  assert.equal(
+    container.querySelector('[data-topic-input="tB"]').value,
+    '用户刚改的新内容',
+    '用户已改写的新草稿不得被旧操作重试误清',
+  );
+});
+
+test('test_topic_page_ops_bar_caps_done_keeps_failed_and_positions_close_buttons：已办完回执限流并自动收起、保留失败条且关闭按钮带 relative', async () => {
+  const realNow = Math.floor(Date.now() / 1000);
+  const initialPageOps = [];
+  for (let i = 1; i <= 6; i += 1) {
+    initialPageOps.push({
+      id: `op_done_${i}`,
+      op_id: `op_done_${i}`,
+      n: i,
+      kind: 'say',
+      topic_id: 'tB',
+      payload: { text: `第 ${i} 句` },
+      state: 'done',
+      message: '已开下一轮',
+      created_at: realNow - 1,
+      updated_at: realNow - 1,
+      finished_at: realNow - 1,
+      rev: 2,
+    });
+  }
+  initialPageOps.push({
+    id: 'op_failed_keep',
+    op_id: 'op_failed_keep',
+    n: 7,
+    kind: 'say',
+    topic_id: 'tB',
+    payload: { text: '待重发消息' },
+    state: 'failed',
+    message: '执行失败，请重发',
+    created_at: realNow - 30,
+    updated_at: realNow - 30,
+    rev: 2,
+  });
+
+  const { sentOps, view } = createHarness({ initialPath: '/topics/tB', initialPageOps });
+  const { container } = view;
+
+  await waitFor(() => {
+    assert.ok(container.querySelector('[data-page-ops-bar="tB"]'));
+  });
+
+  // 6 条带 message 的已办完回执仅展示最新 2 条 + 1 条失败回执，并显式标出收起 4 条
+  const doneRows = container.querySelectorAll('[data-page-op-state="done"]');
+  const failedRows = container.querySelectorAll('[data-page-op-state="failed"]');
+  assert.equal(doneRows.length, 2, '同屏最多展示 2 条已办完回执');
+  assert.equal(failedRows.length, 1, '失败回执必须完整保留给用户重试或处理');
+  assert.equal(container.querySelector('[data-page-ops-collapsed]')?.getAttribute('data-page-ops-collapsed'), '4');
+
+  // 所有带 .sr-only 的关闭按钮均携带 relative 定位锚点，杜绝撑高整页
+  const closeBtns = [...container.querySelectorAll('[data-page-op-id] button')].filter((b) =>
+    b.querySelector('.sr-only'),
+  );
+  assert.equal(closeBtns.length, 3);
+  for (const btn of closeBtns) {
+    assert.equal(btn.classList.contains('relative'), true, '回执条关闭按钮必须带 relative 定位锚点');
+  }
+
+  // 在输入框填入与 failed page_op 一致的草稿，点 PageOpsBar 的「重新发送」成功后同样自动清空
+  const inputB = container.querySelector('[data-topic-input="tB"]');
+  fireEvent.change(inputB, { target: { value: '待重发消息' } });
+  fireEvent.click(container.querySelector('[data-retry-new-op="op_failed_keep"]'));
+  await waitFor(() => {
+    assert.equal(sentOps.length, 1);
+  });
+  assert.equal(container.querySelector('[data-topic-input="tB"]').value, '', '服务端失败回执重发成功后一致草稿须清空');
+});
+
+test('test_topic_page_ops_bar_auto_dismisses_fractional_timestamp_done_op：后端浮点秒 finished_at（小数<0.95）到点准时自动收起且保留失败条', async () => {
+  // 构造带 .42 小数秒且约 0.8~1.8 秒后到期的已办完回执，覆盖向下取整整数秒曾导致的永久卡死回归
+  const nowSecFloat = Date.now() / 1000;
+  const fractionalRefAt = Math.floor(nowSecFloat) - 7 + 0.42;
+  const expiryInSec = fractionalRefAt + 8 - nowSecFloat;
+  const safeRefAt = expiryInSec > 0.25 ? fractionalRefAt : Math.floor(nowSecFloat) - 6 + 0.42;
+
+  const initialPageOps = [
+    {
+      id: 'op_done_frac',
+      op_id: 'op_done_frac',
+      n: 1,
+      kind: 'say',
+      topic_id: 'tB',
+      payload: { text: '小数秒自动消失测试' },
+      state: 'done',
+      message: '已开下一轮',
+      created_at: safeRefAt - 1,
+      updated_at: safeRefAt,
+      finished_at: safeRefAt,
+      rev: 2,
+    },
+    {
+      id: 'op_fail_stay',
+      op_id: 'op_fail_stay',
+      n: 2,
+      kind: 'say',
+      topic_id: 'tB',
+      payload: { text: '保留失败条' },
+      state: 'failed',
+      message: '请手动重发',
+      created_at: safeRefAt - 10,
+      updated_at: safeRefAt - 10,
+      rev: 2,
+    },
+  ];
+
+  const { view } = createHarness({ initialPath: '/topics/tB', initialPageOps });
+  const { container } = view;
+
+  await waitFor(() => {
+    assert.ok(container.querySelector('[data-page-op-id="op_done_frac"]'));
+  });
+  assert.ok(container.querySelector('[data-page-op-id="op_fail_stay"]'));
+
+  // 不做任何交互，等待定时器到点自动把浮点时间戳 done 条目收起，失败条不受影响
+  await waitFor(
+    () => {
+      assert.equal(Boolean(container.querySelector('[data-page-op-id="op_done_frac"]')), false);
+    },
+    { timeout: 3500 },
+  );
+  assert.ok(
+    container.querySelector('[data-page-op-id="op_fail_stay"]'),
+    '已办完回执自动消失后，失败回执条必须保持保留',
+  );
 });

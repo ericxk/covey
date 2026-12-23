@@ -173,6 +173,51 @@ function parseRetryAfterMs(header: string | null): number | undefined {
   return undefined;
 }
 
+export const NETWORK_ERROR_ZH = '连接中断或服务正在重启，请稍后点击重试';
+export const TIMEOUT_ERROR_ZH = '请求超时，服务暂未响应，请稍后重试';
+export const ABORT_ERROR_ZH = '请求已取消，请稍后重试';
+
+const NETWORK_FETCH_ERROR_RE =
+  /^(?:failed to fetch|load failed|fetch failed|network\s*error(?:\s+when\s+attempting\s+to\s+fetch\s+resource)?\.?|network request failed\.?|the network connection was lost\.?|the internet connection appears to be offline\.?|err_connection_refused|err_network|econnrefused|econnreset)$/iu;
+const TIMEOUT_ERROR_RE =
+  /^(?:the operation timed out\.?|signal timed out\.?|timeout(?:error)?|request timeout)$/iu;
+const ABORT_ERROR_RE =
+  /^(?:the user aborted a request\.?|this operation was aborted\.?|signal is aborted without reason|aborterror)$/iu;
+
+/** 将浏览器原生英文网络/超时/中止报错统一转为直白中文提示；已有中文业务报错原样保留。 */
+export function formatHubErrorMessage(err: unknown, fallback = NETWORK_ERROR_ZH): string {
+  if (err instanceof HubRequestError) {
+    const msg = err.apiError.message?.trim() || err.message?.trim();
+    if (!msg) return fallback;
+    if (NETWORK_FETCH_ERROR_RE.test(msg)) return NETWORK_ERROR_ZH;
+    if (TIMEOUT_ERROR_RE.test(msg)) return TIMEOUT_ERROR_ZH;
+    if (ABORT_ERROR_RE.test(msg)) return ABORT_ERROR_ZH;
+    return msg;
+  }
+
+  const name = err instanceof Error ? err.name : '';
+  const raw =
+    err instanceof Error
+      ? err.message.trim()
+      : typeof err === 'string'
+        ? err.trim()
+        : '';
+
+  if (name === 'TimeoutError' || TIMEOUT_ERROR_RE.test(raw)) {
+    return TIMEOUT_ERROR_ZH;
+  }
+  if (name === 'AbortError' || ABORT_ERROR_RE.test(raw)) {
+    return ABORT_ERROR_ZH;
+  }
+  if (
+    NETWORK_FETCH_ERROR_RE.test(raw) ||
+    (err instanceof TypeError && /\bfetch\b|\bnetwork\b|\bload failed\b/iu.test(raw))
+  ) {
+    return NETWORK_ERROR_ZH;
+  }
+  return raw || fallback;
+}
+
 export class HubRequestError extends Error {
   readonly status: number;
   readonly apiError: NormalizedHubApiError;
@@ -320,13 +365,24 @@ export function createHubClient(options: HubClientOptions = {}): HubClient {
       }
     }
 
-    const res = await fetch(joinUrl(baseUrl, path), {
-      method,
-      headers,
-      body,
-      credentials: 'same-origin',
-      signal: init.signal,
-    });
+    let res: Response;
+    try {
+      res = await fetch(joinUrl(baseUrl, path), {
+        method,
+        headers,
+        body,
+        credentials: 'same-origin',
+        signal: init.signal,
+      });
+    } catch (err) {
+      if (init.signal?.aborted) {
+        throw err;
+      }
+      throw new HubRequestError(0, {
+        code: 'hub_unavailable',
+        message: formatHubErrorMessage(err, NETWORK_ERROR_ZH),
+      });
+    }
 
     const contentType = res.headers.get('content-type') ?? '';
     const isJson = JSON_CONTENT_TYPE_RE.test(contentType);
@@ -337,7 +393,17 @@ export function createHubClient(options: HubClientOptions = {}): HubClient {
     let rawText = '';
     let jsonParseFailed = false;
     if (res.status !== 204 && res.status !== 205) {
-      rawText = await res.text();
+      try {
+        rawText = await res.text();
+      } catch (err) {
+        if (init.signal?.aborted) {
+          throw err;
+        }
+        throw new HubRequestError(0, {
+          code: 'hub_unavailable',
+          message: formatHubErrorMessage(err, NETWORK_ERROR_ZH),
+        });
+      }
       if (rawText) {
         if (isJson) {
           try {

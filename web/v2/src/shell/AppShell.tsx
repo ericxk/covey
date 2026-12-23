@@ -131,7 +131,7 @@ export function AppShell({
     <TooltipProvider>
       <div
         data-v2-root="true"
-        className="flex h-dvh w-screen overflow-hidden bg-page text-ink"
+        className="relative flex h-dvh w-screen overflow-hidden bg-page text-ink"
       >
         <RouteCloseGuard
           open={ui.mobileSidebarOpen}
@@ -238,7 +238,7 @@ export function AppShell({
 
           {/* 主内容列 + 桌面右侧「运行」抽屉 */}
           <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-            <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 md:px-6">
+            <main className="relative min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 md:px-6">
               <div className="mx-auto max-w-[880px]">
                 <ErrorBoundary
                   resetKeys={[location.pathname, location.search]}

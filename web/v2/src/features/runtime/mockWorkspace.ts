@@ -24,8 +24,10 @@ import {
 import {
   advanceNormalReconnectTracker,
   createNormalReconnectTracker,
+  formatHubErrorMessage,
   generateOpId,
   HubRequestError,
+  NETWORK_ERROR_ZH,
   type HubClient,
   type NormalReconnectTracker,
 } from '@v2/net';
@@ -540,6 +542,22 @@ export class WorkspaceEngine {
           }
         }
       }
+      // 同话题同正文发话提交成功后，顺手清掉残留的同内容失败记录，避免成功后再留旧红条。
+      if (req.kind === 'say' && typeof req.payload.text === 'string' && req.payload.text.trim()) {
+        const cleanTopicId = req.target?.topic_id ?? '';
+        const cleanText = req.payload.text.trim();
+        for (const op of this.store.getInflightOps()) {
+          if (
+            op.kind === 'say' &&
+            op.status === 'failed' &&
+            (op.target?.topic_id ?? '') === cleanTopicId &&
+            typeof op.payload?.text === 'string' &&
+            op.payload.text.trim() === cleanText
+          ) {
+            this.store.dismissOp(op.opId);
+          }
+        }
+      }
       // 仅在服务端明确确认收下（202/200 ok:true）后按动作类型更新本端已答标记：
       // normal/skip/delegate 置位，restore/override_auto 重开时清位，aside/hold_auto/stop_auto 与失败请求绝不置位。
       const selfTransition = answerSelfMarkTransition(req);
@@ -560,7 +578,7 @@ export class WorkspaceEngine {
         }
         throw err;
       }
-      const message = err instanceof Error ? err.message : '网络异常，请按原编号重试';
+      const message = formatHubErrorMessage(err, NETWORK_ERROR_ZH);
       const apiError: { code: HubErrorCode; message: string } = {
         code: 'hub_unavailable',
         message,

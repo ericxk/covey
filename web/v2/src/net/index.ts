@@ -1,10 +1,14 @@
 export {
+  ABORT_ERROR_ZH,
   createHubClient,
   extractBotIdFromSearch,
+  formatHubErrorMessage,
   generateOpId,
   HubRequestError,
   isWriteOpKind,
+  NETWORK_ERROR_ZH,
   normalizeHubApiError,
+  TIMEOUT_ERROR_ZH,
 } from './hubClient';
 export type {
   HubClient,

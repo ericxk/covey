@@ -17,6 +17,7 @@ import { KeyRound, Laptop, Terminal } from 'lucide-react';
 import type { AuthMeResponse } from '@v2/shared';
 import {
   extractPairTokenFromSearch,
+  formatHubErrorMessage,
   type AuthClient,
   type HubClient,
 } from '@v2/net';
@@ -29,6 +30,7 @@ import {
   useImeGuard,
   useWorkspace,
 } from '@v2/features/runtime';
+import { clearDraftAfterRetriedOp } from '@v2/features/topic/composerDrafts';
 import {
   buildTopicPath,
   parseTopicNumberParam,
@@ -116,7 +118,7 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
       })
       .catch((err) => {
         if (ctrl.signal.aborted) return;
-        setError(err instanceof Error ? err.message : '未能解析该任务编号');
+        setError(formatHubErrorMessage(err, '未能解析该任务编号'));
       });
     return () => ctrl.abort();
   }, [engine, hubClient, localId, lookupPhase, navigate, parsed, readyToLookup, retryToken, suffix]);
@@ -133,7 +135,7 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
   }
   return (
     <div className="flex flex-col gap-3">
-      <FailedOpsRetryBar />
+      <FailedOpsRetryBar onRetrySuccess={clearDraftAfterRetriedOp} />
       <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 text-[14px] text-ink-2">
         <div>{error ? `找不到 T${parsed}：${error}` : `正在按号解析 T${parsed}…`}</div>
         {error ? (
@@ -207,7 +209,7 @@ function AuthPageView({
       .catch((err) => {
         setStatus({
           tone: 'error',
-          text: err instanceof Error ? err.message : '配对失败，请重新生成一次性配对码',
+          text: formatHubErrorMessage(err, '配对失败，请重新生成一次性配对码'),
         });
       })
       .finally(() => setBusy(false));
@@ -225,7 +227,7 @@ function AuthPageView({
     } catch (err) {
       setStatus({
         tone: 'error',
-        text: err instanceof Error ? err.message : '配对码无效或已过期，请重新生成',
+        text: formatHubErrorMessage(err, '配对码无效或已过期，请重新生成'),
       });
     } finally {
       setBusy(false);

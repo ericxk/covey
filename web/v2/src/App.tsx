@@ -13,6 +13,7 @@ import {
   createHubClient,
   extractBotIdFromSearch,
   extractPairTokenFromSearch,
+  formatHubErrorMessage,
   HubRequestError,
   HubWsClient,
   registerServiceWorker,
@@ -462,7 +463,7 @@ function RuntimeApp(): React.ReactElement {
       })
       .catch((err) => {
         if (ctrl.signal.aborted || isAbortOrUnauthorized(err)) return;
-        const message = err instanceof Error ? err.message : '无法连接至本地直连服务';
+        const message = formatHubErrorMessage(err, '无法连接至本地直连服务');
         store.setConnState('offline', { error: message });
       });
 
@@ -520,14 +521,14 @@ function RuntimeApp(): React.ReactElement {
       void wsRef.current.manualResync().catch((err) => {
         if (isAbortOrUnauthorized(err)) return;
         store.setConnState('offline', {
-          error: err instanceof Error ? err.message : '重新连接失败',
+          error: formatHubErrorMessage(err, '重新连接失败'),
         });
       });
     } else {
       void bootstrapAndConnect().catch((err) => {
         if (isAbortOrUnauthorized(err)) return;
         store.setConnState('offline', {
-          error: err instanceof Error ? err.message : '重新连接失败',
+          error: formatHubErrorMessage(err, '重新连接失败'),
         });
       });
     }
