@@ -1,8 +1,11 @@
 """The page's stop on its way to a task runner without the Bridge (core/task_stop.py), and with it: one click, one way in."""
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -80,6 +83,91 @@ class StopRunnerTest(unittest.TestCase):
         self.assertIn("no handoff", task_stop.stop_runner(self.state, KEY, 7, TOPIC, event_id="e"))
         self.assertIn("no handoff", task_stop.stop_runner(self.state, "queued-one", 9, TOPIC, event_id="e"))
         self.assertFalse(rd.run_dir(self.state, "queued-one").exists())
+
+    def test_stop_click_writes_alias_once_without_rewriting_on_repeat(self):
+        from covey.core import topics as topics_mod
+
+        writes = 0
+        real_write = topics_mod.write_private_text
+
+        def counted_write(*args, **kwargs):
+            nonlocal writes
+            writes += 1
+            return real_write(*args, **kwargs)
+
+        with mock.patch.object(topics_mod, "write_private_text", side_effect=counted_write), \
+                mock.patch.object(topics_mod, "move_topic_message", side_effect=AssertionError("must not rewrite alias")):
+            for n in range(5):
+                click = task_stop.stop_click(self.state, TOPIC, CHAT, 7, KEY, event_id=f"e-{n}", operator="ou_owner", by="web")
+        self.assertEqual(writes, 1)
+        self.assertEqual(message_topic(self.state, CHAT, click["message_id"]), TOPIC)
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"), "requires pidfd")
+    def test_stop_runner_sigusr2_fallback_respects_wake_stop_signal_capability(self):
+        marker = self.state / "sigusr2.txt"
+        capable_code = (
+            "import signal, sys, time\n"
+            "from pathlib import Path\n"
+            "out = Path(sys.argv[2])\n"
+            "signal.signal(signal.SIGUSR1, lambda *_: None)\n"
+            "def on_stop(*_):\n"
+            "    out.write_text('sigusr2', encoding='utf-8')\n"
+            "    raise SystemExit(0)\n"
+            "signal.signal(signal.SIGUSR2, on_stop)\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        old_code = (
+            "import signal, time\n"
+            "signal.signal(signal.SIGUSR1, lambda *_: None)\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(30)\n"
+        )
+
+        # 1. Capable runner: inbox write OSError falls back to SIGUSR2 when wake.json advertises stop_signal=True.
+        fields = {"job_id": 7, "topic_id": TOPIC, "chat_id": CHAT, "message_id": KEY}
+        directory = run_files(self.state, KEY, folders=(rd.INBOX,), handoff={"owner": "ou_owner", "job": {"fields": fields}})
+        capable = subprocess.Popen(
+            [sys.executable, "-B", "-c", capable_code, str(directory), str(marker)],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(capable.wait)
+        self.addCleanup(capable.kill)
+        self.addCleanup(capable.stdout.close)
+        self.assertEqual(capable.stdout.readline().strip(), "ready")
+        ident = process_identity(capable.pid)
+        run_files(directory, runner=ident, wake={**ident, rd.STOP_SIGNAL_CAP: True})
+        with mock.patch.object(rd, "send_click", side_effect=OSError("nfs inbox stalled")):
+            self.assertEqual(task_stop.stop_runner(self.state, KEY, 7, TOPIC, event_id="ev-sig"), "")
+        self.assertEqual(capable.wait(timeout=5), 0)
+        self.assertEqual(marker.read_text(encoding="utf-8"), "sigusr2")
+
+        # 2. Old runner without stop_signal in wake.json: NEVER send SIGUSR2 (would terminate old process).
+        old_key = "web-old-runner"
+        old_fields = {"job_id": 8, "topic_id": TOPIC, "chat_id": CHAT, "message_id": old_key}
+        old_dir = run_files(self.state, old_key, folders=(rd.INBOX,), handoff={"owner": "ou_owner", "job": {"fields": old_fields}})
+        old_proc = subprocess.Popen(
+            [sys.executable, "-B", "-c", old_code, str(old_dir)],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(old_proc.wait)
+        self.addCleanup(old_proc.kill)
+        self.addCleanup(old_proc.stdout.close)
+        self.assertEqual(old_proc.stdout.readline().strip(), "ready")
+        old_ident = process_identity(old_proc.pid)
+        run_files(old_dir, runner=old_ident, wake=old_ident)
+        with mock.patch.object(rd, "send_click", side_effect=OSError("nfs inbox stalled")):
+            result = task_stop.stop_runner(self.state, old_key, 8, TOPIC, event_id="ev-old")
+        self.assertIn("inbox write failed", result)
+        time.sleep(0.15)
+        self.assertIsNone(old_proc.poll())  # Old runner stayed alive; SIGUSR2 was not sent.
+
+        # 3. Alias dir failure still delivers click directly to inbox.
+        with mock.patch.object(task_stop, "remember_topic_message", side_effect=OSError("nfs alias stalled")):
+            self.assertEqual(task_stop.stop_runner(self.state, old_key, 8, TOPIC, event_id="ev-alias-err"), "")
+        self.assertEqual(len(self.told(old_dir)), 1)
 
 
 if __name__ == "__main__":

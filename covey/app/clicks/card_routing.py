@@ -840,9 +840,17 @@ class CardRouting:
                 return 'stale_route'
         self.count_others(target, event, raw)
         clears = False
+        engage_forwarded = False
         if not self.runtime.in_runner and raw.get('kind') in STOP_KINDS:
             dispatch_cards.stop_clicked(target.topic_id, raw.get('job_id'))  # Its 派发卡 says 正在停止 at the next tick.
             clears = owner and topic_stop.stops_topic(self.runtime, target.topic_id, event['chat_id'], raw.get('job_id'))
+            by = str(raw.get('by') or '')
+            engage_forwarded = (
+                clears
+                and by in ('', 'card', 'word', 'web')
+                and raw.get('switch') != '1'
+                and raw.get('silence') != '1'
+            )
         if runner_ipc.forward_card_action(self.runtime, target, event, raw):
             timing.mark('forward')
             outcome, stop_ok = 'forwarded', True  # The job's task runner owns its card.
@@ -853,8 +861,13 @@ class CardRouting:
                        and not topic_stop.still_unstopped(self.runtime, target.state_dir, target.topic_id, event['chat_id'],
                                                           raw.get('job_id')))
         if clears and stop_ok:  # The rest of the topic's stop, as the page's (app/project/topic_stop.py): here, whichever process has the task.
-            after_ack(lambda: topic_stop.clear(self.butler_env, app, target, event['chat_id'], by='card',
-                                               **topic_stop.words(self.butler_env, event['chat_id'])))
+            def _after_stop() -> None:
+                topic_stop.clear(self.butler_env, app, target, event['chat_id'], by='card',
+                                 **topic_stop.words(self.butler_env, event['chat_id']))
+                if outcome == 'forwarded' and engage_forwarded:
+                    from covey.app.project import custody
+                    custody.on_owner_engage(target.state_dir, target.topic_id, event['chat_id'], 'owner_spoke')
+            after_ack(_after_stop)
         return outcome
 
     def live_route(self, app, target, event, raw):

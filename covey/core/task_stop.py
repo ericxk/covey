@@ -14,28 +14,34 @@ from pathlib import Path
 from covey.core import run_dir
 from covey.core.butler import page_family
 from covey.core.jobs import JOB_STOP_ACTION_KIND
-from covey.core.topics import move_topic_message
+from covey.core.topics import remember_topic_message
 
 STOP_ALIAS = "project-stop-"  # The message a stop's click names, no card's: an alias of its topic. Old aliases have the name.
+
+
+def _stop_event(topic: str, chat: str, job_id, message_id: str, *, event_id: str, operator: str, by: str = "",
+                why: str = "") -> dict:
+    action = {"kind": JOB_STOP_ACTION_KIND, "job_id": str(job_id), "message_id": message_id, **({"by": by} if by else {}),
+              **({"why": why} if why else {})}
+    return {"chat_id": chat, "message_id": STOP_ALIAS + topic, "event_id": event_id, "operator_id": operator,
+            "action_value": action}
 
 
 def stop_click(state_dir: Path, topic: str, chat: str, job_id, message_id: str, *, event_id: str, operator: str, by: str = "",
                why: str = "") -> dict:
     """The click on 停止 of job ``job_id`` (its message ``message_id``) of ``topic`` in ``chat``. ``by`` says whose stop it is when
     it is no click (core/jobs.py STOP_SOURCES), ``why`` what the stopper said of it, kept in the job's record
-    (``cancel_why``). It names an alias of the topic's own, made here, so the runner routes it to that topic whatever card
-    the job has: a lead's quiet turn has none, nor has a task the page alone knows."""
-    message = STOP_ALIAS + topic
-    move_topic_message(Path(state_dir), topic, chat, message)
-    action = {"kind": JOB_STOP_ACTION_KIND, "job_id": str(job_id), "message_id": message_id, **({"by": by} if by else {}),
-              **({"why": why} if why else {})}
-    return {"chat_id": chat, "message_id": message, "event_id": event_id, "operator_id": operator, "action_value": action}
+    (``cancel_why``). It names an alias of the topic's own, written once (``remember_topic_message``) so older runners still
+    route it to that topic without rewriting the alias file on every stop click."""
+    remember_topic_message(Path(state_dir), topic, chat, STOP_ALIAS + topic)
+    return _stop_event(topic, chat, job_id, message_id, event_id=event_id, operator=operator, by=by, why=why)
 
 
 def stop_runner(state_dir: Path, key: str, job_id: int, topic: str, *, event_id: str) -> str:
     """The page's stop of job ``job_id`` (its key ``key``) on ``topic``, sent to the job's task runner by a process that is not
     the Bridge. "" once sent, else why not, and nothing was. The run directory alone is asked, not the records: the handoff
-    says whose job it is, and it must be that job, on that topic or, for the butler's page, on one of its tracks."""
+    says whose job it is, and it must be that job, on that topic or, for the butler's page, on one of its tracks. When the
+    inbox disk write fails, falls back to ``run_dir.signal_stop`` if the runner advertised ``stop_signal`` in wake.json."""
     directory = run_dir.run_dir(state_dir, key)
     try:
         handoff = run_dir.read_steady(directory / run_dir.HANDOFF)
@@ -48,6 +54,15 @@ def stop_runner(state_dir: Path, key: str, job_id: int, topic: str, *, event_id:
         return "the run directory is another job's"
     if not run_dir.runner_here(directory):
         return "no live task runner"
-    run_dir.send_click(directory, stop_click(state_dir, job_topic, chat, job_id, message_id, event_id=event_id,
-                                             operator=owner, by="web"))
-    return ""
+    try:
+        click = stop_click(state_dir, job_topic, chat, job_id, message_id, event_id=event_id, operator=owner, by="web")
+    except OSError:
+        # Alias dir on the network disk failed; runners with memory direct-stop do not need the alias file.
+        click = _stop_event(job_topic, chat, job_id, message_id, event_id=event_id, operator=owner, by="web")
+    try:
+        run_dir.send_click(directory, click)
+        return ""
+    except OSError as exc:
+        if run_dir.signal_stop(directory):
+            return ""
+        return f"inbox write failed ({type(exc).__name__})"

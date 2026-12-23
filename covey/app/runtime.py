@@ -238,6 +238,8 @@ class Runtime:
       start and as the settings are saved (app/turns/scheduler_failover.py ``note_backups``), for the health endpoint.
     - ``stops_sent``: the numbers of the tasks whose stop went to their task runner (app/runner_ipc.py forward_card_action),
       which writes 正在停 into the record a moment later: a Bridge that goes waits for them (app/web/web_ends.py).
+    - ``stop_watches``: per-job metadata (``sent_at``, ``directory``, ``key``, ``state_dir``, ``escalated``) for forwarded
+      stops so the Bridge can escalate to SIGUSR2 when a live runner does not enter ``cancel_requested`` within 5 s.
     - ``sources``: the owner's messages read back for a recall or an edit (core/source_book.py, app/steer/source_watch.py).
     """
 
@@ -265,6 +267,7 @@ class Runtime:
         self.job_ended: list = []
         self.card_queues: list = []
         self.stops_sent = set()
+        self.stop_watches: dict = {}
         self.sources = SourceBook()
 
     @property

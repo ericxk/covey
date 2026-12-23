@@ -70,7 +70,7 @@ from covey.core.run_dir import (DONE, EXIT, HANDOFF, INBOX, QUEUED, READ_PAUSES,
 from covey.core.saved_results import run_began
 from covey.feishu.transport import collect_sent
 from covey.app.turns.policy_guard import requested
-from covey.app.runner_ipc import remote_control, serve_requests, write_inbox
+from covey.app.runner_ipc import check_stop_timeouts, forget_stop_watch, remote_control, serve_requests, write_inbox
 from covey.app.turns.runner_spawn import RunnerAlive, compaction_launch, dump_job, load_job, start_runner
 
 RELAUNCH_DELAY = 2.0
@@ -240,11 +240,13 @@ def watch_until_exit(gateway, app, job, ctx, directory: Path, *, release=False) 
             if done:
                 release_done(gateway, app, job, ctx, directory)
                 return False  # The topic's next task starts while this runner uploads.
+            check_stop_timeouts(gateway.runtime)
+            pending_stop = job is not None and str(job.job_id) in (getattr(gateway.runtime, "stop_watches", None) or ())
             if signals is None:
                 if gateway.runtime.shutdown.wait(WATCH_POLL):
                     return False
                 continue
-            interval = WATCH_EXIT_POLL if exiting else WATCH_LIVE_POLL
+            interval = WATCH_EXIT_POLL if exiting else (WATCH_POLL if pending_stop else WATCH_LIVE_POLL)
             woken = False
             deadline = time.monotonic() + interval
             while True:
@@ -259,6 +261,7 @@ def watch_until_exit(gateway, app, job, ctx, directory: Path, *, release=False) 
                     break
                 if gateway.runtime.shutdown.is_set():
                     return False
+                check_stop_timeouts(gateway.runtime)
     finally:
         live.forget_waiter(Path(directory).name, signals)
 
@@ -308,6 +311,7 @@ def release_done(gateway, app, job, ctx, directory: Path) -> None:
     the outbox, automatic retries and maintenance wait for its exit (JobRegistry.finishing); a thread
     serves its requests and, once it exits, ends it as finish_detached does."""
     _sync_turn_records(ctx.state_dir, job, app.runtime.log)
+    forget_stop_watch(gateway.runtime, job.job_id)
     runtime = gateway.runtime
     with runtime.jobs.lock:
         runtime.jobs.finishing.add(job.message_id)
@@ -532,6 +536,7 @@ def finish_detached(gateway, app, job, ctx, directory: Path) -> None:
             except Exception as exc:  # noqa: BLE001 - always reach end_done cleanup
                 app.runtime.log(f"runner post-exit {label} failed job=#{job.job_id}: {type(exc).__name__}")
     finally:
+        forget_stop_watch(gateway.runtime, job.job_id)
         end_done(ctx.state_dir, job.message_id)
     _compact_when_idle(gateway, app, job, ctx)
 

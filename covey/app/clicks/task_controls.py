@@ -591,7 +591,9 @@ class TaskControls(Redelivery):
             ctx, action, chat_id, event_id,
             others=int(action.get("others") or 0), operator=operator,
         )
-        if owner_live and cancelled:
+        # Task runners only mutate their own task card/record and must never block runner-inbox on topic.json;
+        # forwarded owner card stops run custody takeover on the Bridge after forwarding (app/clicks/card_routing.py).
+        if owner_live and cancelled and not self.runtime.in_runner:
             custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
         return True
 
@@ -622,7 +624,7 @@ class TaskControls(Redelivery):
             ctx, {"job_id": job_id, "message_id": ""}, chat_id,
             event_id, **also, operator=operator,
         )
-        if owner_live and cancelled:
+        if owner_live and cancelled and not self.runtime.in_runner:
             custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
         return True
 
@@ -758,17 +760,18 @@ class TaskControls(Redelivery):
         self.runtime.log(f"silent switch of job=#{job.job_id} dropped: its model answered, or it runs nothing yet")
         return True
 
-    def take_hung_stop(self, ctx, job, action, operator) -> bool:
+    def take_hung_stop(self, job, action, operator) -> bool:
         """停止 of a turn the Bridge itself is ending (``hung_stop``: 切备用重试, or a request that hung, app/butler/unstick.py): it
         ends as this stop from now on. False when its end is decided (app/turns/worker.py ``_decided_end``, under the same lock): that
-        stays as it is, so the record never says both. Either way nothing goes on on a backup model."""
-        with job.execution_lock:
-            decided = bool(job.hung_stop.get("ended")) or job.answer_finalized
-            if not decided:
-                job.hung_stop = None
-                job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
-                job.cancel_why = action.get("why", "")
-        pool_rules.stay(ctx.state_dir, job_key(job.message_id, job.job_id))
+        stays as it is, so the record never says both. Caller holds ``job.execution_lock`` and calls ``pool_rules.stay`` after
+        arming ``hard_stop_later`` so no disk write precedes the hard-stop timer."""
+        decided = bool(job.hung_stop.get("ended")) or job.answer_finalized
+        if not decided:
+            job.hung_stop = None
+            job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
+            job.cancel_why = action.get("why", "")
+            if not job.cancel_requested_at:
+                job.cancel_requested_at = utc_now_iso()
         return not decided
 
     def cancel_reply_job_from_card(
@@ -834,19 +837,62 @@ class TaskControls(Redelivery):
         ctx = context_for_job(ctx, job)
         if action.get("silence") == "1":
             return self.stop_silent(ctx, job)
-        stopping = job.cancel_event.is_set()
-        if stopping and not queued_only and getattr(job, "hung_stop", None):
-            stopping = not self.take_hung_stop(ctx, job, action, operator)
-        from covey.app.access import topic_feishu_deliverable
-        feishu_ok = topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat_id, job.topic_id)
-        if stopping and quiet:
-            return bool(getattr(job, "cancelled_before_start", False)) if queued_only else True
-        if stopping and getattr(job.progress, "stop_shown", False):
-            # Its card says 正在停止 (Cards.show_stopping): no words beside it.
-            self.runtime.log(f"job stop again job=#{job.job_id}: its card says it is stopping")
-            return True
+        by, by_id = self.stopper(action, operator)
+        why = action.get("why", "")
+        had_hung = False
+        with job.execution_lock:
+            stopping = job.cancel_event.is_set()
+            taken_hung = False
+            taken_signal = False
+            if stopping and not queued_only and getattr(job, "hung_stop", None):
+                had_hung = True
+                taken_hung = self.take_hung_stop(job, action, operator)
+                stopping = not taken_hung
+            elif stopping and not queued_only and getattr(job.runtime, "signal_stopped", False):
+                # Refine an earlier SIGUSR2 emergency stop with the exact source/why from the inbox click.
+                job.runtime.signal_stopped = False
+                job.cancel_requested_by, job.cancel_requested_by_id = by, by_id
+                job.cancel_why = why
+                if not job.cancel_requested_at:
+                    job.cancel_requested_at = utc_now_iso()
+                taken_signal = True
+                stopping = False
+            queued_cancel = False
+            nothing_runs = False
+            if not stopping:
+                queued_cancel = not job.execution_started
+                if queued_only and not queued_cancel:
+                    return False
+                if not taken_hung and not taken_signal:
+                    # Set stop metadata before cancel_event.set() under execution_lock so a worker waking in runs.py never
+                    # observes cancel_event set with an empty cancel_requested_by and misclassifies an owner stop as failed.
+                    job.cancel_requested_by, job.cancel_requested_by_id = by, by_id
+                    job.cancel_why = why
+                    if queued_cancel:
+                        job.cancelled_before_start = True
+                    else:
+                        job.cancel_requested_at = utc_now_iso()
+                if others > 0:
+                    # A task with a card gets no text reply: its stopped text says it (app/turns/worker.py ``_others_note``).
+                    job.stop_others = others
+                job.cancel_event.set()
+                # Its turn is still being made ready (its prompt takes 14 s at the median, 36 s at p90) and now starts no backend (app/turns/
+                # runs.py looks at the stop under this lock). Only its own process knows: the Bridge's copy of a task runner's job does not.
+                nothing_runs = (not queued_cancel and not job.runtime.backend_begun
+                                and (self.runtime.in_runner or not job.detached_run_dir))
+        if not stopping and not queued_cancel:
+            hard_stop_later(job, self.runtime.log)  # Before any record, card or topic.json read: those may wait on the disk.
+        if had_hung:
+            pool_rules.stay(ctx.state_dir, job_key(job.message_id, job.job_id))
         if stopping:
-            if feishu_ok:
+            if quiet:
+                return bool(getattr(job, "cancelled_before_start", False)) if queued_only else True
+            if getattr(job.progress, "stop_shown", False):
+                # Its card says 正在停止 (Cards.show_stopping): no words beside it.
+                self.runtime.log(f"job stop again job=#{job.job_id}: its card says it is stopping")
+                return True
+            from covey.app.access import topic_feishu_deliverable
+            if topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat_id, job.topic_id):
                 self.messenger.reply(
                     ctx,
                     chat_id,
@@ -855,36 +901,8 @@ class TaskControls(Redelivery):
                     voice=self.voice,
                 )
             return True
-        if queued_only and job.execution_started:
-            return False
-        if others > 0:
-            # A task with a card gets no text reply: its stopped text says it (app/turns/worker.py ``_others_note``).
-            job.stop_others = others
-        if not queued_only and not job.execution_started:
-            # A queued card leaves streaming before anything writes it (its cancelled state's repaint does, below).
-            self.cards.leave_streaming(ctx, job)
-        by, by_id = self.stopper(action, operator)
-        why = action.get("why", "")
-        with job.execution_lock:
-            queued_cancel = not job.execution_started
-            if queued_only and not queued_cancel:
-                return False
-            # Set stop metadata before cancel_event.set() under execution_lock so a worker waking in runs.py never
-            # observes cancel_event set with an empty cancel_requested_by and misclassifies an owner stop as failed.
-            job.cancel_requested_by, job.cancel_requested_by_id = by, by_id
-            job.cancel_why = why
-            if queued_cancel:
-                job.cancelled_before_start = True
-            else:
-                job.cancel_requested_at = utc_now_iso()
-            job.cancel_event.set()
-            # Its turn is still being made ready (its prompt takes 14 s at the median, 36 s at p90) and now starts no backend (app/turns/
-            # runs.py looks at the stop under this lock). Only its own process knows: the Bridge's copy of a task runner's job does not.
-            nothing_runs = (not queued_cancel and not job.runtime.backend_begun
-                            and (self.runtime.in_runner or not job.detached_run_dir))
         if queued_cancel:
-            if queued_only:
-                self.cards.leave_streaming(ctx, job)
+            self.cards.leave_streaming(ctx, job)
             self.record_job_state(ctx, job, "cancelled", RECALLED_QUEUED if recalled else "已取消排队，未执行")
             self.close_unstarted_job(ctx, job, "已停止 · 你撤回了原消息" if recalled else "已停止 · 没开始就撤下了",
                                      "你撤回了这条消息，它不会执行；其他任务继续。" if recalled else "本条消息不会执行；其他任务继续。",
@@ -901,12 +919,13 @@ class TaskControls(Redelivery):
             if quiet:
                 self.runtime.log(f"job cancelled {'for its recalled message' if recalled else 'from the page'} job=#{job.job_id}")
                 return True
-            if feishu_ok and not getattr(job.progress, "stop_shown", False):  # Its card says it, the other tracks too (close_unstarted_job).
-                bg_note = bg_commands.remaining_stop_note(ctx.state_dir, job.topic_id) if owner_stopped(job) else ""
-                self.messenger.reply(ctx, chat_id, f"已撤下排着的 #{job.job_id}{stopped_brief(job)}，其他任务照常。{also}{guessed_note(action)}{bg_note}",
-                                     self.voice.key("cancel-queued-ack", message_id), voice=self.voice)
+            if not getattr(job.progress, "stop_shown", False):  # Its card says it, the other tracks too (close_unstarted_job).
+                from covey.app.access import topic_feishu_deliverable
+                if topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat_id, job.topic_id):
+                    bg_note = bg_commands.remaining_stop_note(ctx.state_dir, job.topic_id) if owner_stopped(job) else ""
+                    self.messenger.reply(ctx, chat_id, f"已撤下排着的 #{job.job_id}{stopped_brief(job)}，其他任务照常。{also}{guessed_note(action)}{bg_note}",
+                                         self.voice.key("cancel-queued-ack", message_id), voice=self.voice)
             return True
-        hard_stop_later(job, self.runtime.log)  # Before any record or card write: those may wait on the disk.
         asked = "原消息已撤回，停止任务" if recalled else "用户点击卡片停止按钮"
         if nothing_runs:  # Stopped here and now: the page says so at once (core/jobs.py as_shown), not when the prompt is made.
             mark(job, "execution_finished")  # Its turn is over: without it the topic built whole takes it for one never run.
@@ -927,17 +946,19 @@ class TaskControls(Redelivery):
                     allow_replacement=False,
                 )
             self.steering.close_task_controls(ctx, job)
-        elif feishu_ok and not quiet:
-            bg_note = (bg_commands.remaining_stop_note(
-                ctx.state_dir, job.topic_id, topic_repos.task_dir_of(ctx.state_dir, job))
-                if owner_stopped(job) else "")
-            self.messenger.reply(
-                ctx,
-                chat_id,
-                f"正在停 #{job.job_id}{stopped_brief(job)}，马上就停。{also}{guessed_note(action)}{bg_note}",
-                self.voice.key("job-stop", message_id),
-                voice=self.voice,
-            )
+        elif not quiet:
+            from covey.app.access import topic_feishu_deliverable
+            if topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat_id, job.topic_id):
+                bg_note = (bg_commands.remaining_stop_note(
+                    ctx.state_dir, job.topic_id, topic_repos.task_dir_of(ctx.state_dir, job))
+                    if owner_stopped(job) else "")
+                self.messenger.reply(
+                    ctx,
+                    chat_id,
+                    f"正在停 #{job.job_id}{stopped_brief(job)}，马上就停。{also}{guessed_note(action)}{bg_note}",
+                    self.voice.key("job-stop", message_id),
+                    voice=self.voice,
+                )
         self.runtime.log(f"job stop requested job=#{job.job_id} message_id={job.message_id}")
         return True
 

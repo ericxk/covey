@@ -28,6 +28,7 @@ from covey.core.jobs import context_for_job, jobs_dir
 from covey.core.locks import configure_card_locks
 from covey.app.runtime import print_log
 from covey.core.run_dir import HANDOFF, hold_run_lock, mark_done, mark_exit, read_steady, release_run_lock
+from covey.core.state import utc_now_iso
 from covey.core.store import directory_store, flush_notes
 from covey.core.task_processes import OWNER_BG_ENV, OWNER_JOB_ENV, OWNER_TOPIC_ENV, TASK_DIR_ENV, format_owner_job
 from covey.core.topics import format_owner_topic
@@ -111,6 +112,24 @@ def interrupt(job) -> None:
     job.cancel_event.set()
 
 
+def stop_now(job, trigger: threading.Event | None = None) -> None:
+    """SIGUSR2: pure-memory emergency user stop when the inbox disk path is stalled.
+
+    Never acquires locks or touches disk inside the signal handler; sets ``cancel_event`` and fallback
+    owner-stop metadata (refined if an inbox click later arrives) and wakes the lightweight stop-guard
+    thread to arm ``hard_stop_later``.
+    """
+    if not job.cancel_event.is_set():
+        if not job.cancel_requested_by:
+            job.cancel_requested_by = "card"
+        if not job.cancel_requested_at:
+            job.cancel_requested_at = utc_now_iso()
+        job.runtime.signal_stopped = True
+    job.cancel_event.set()
+    if trigger is not None:
+        trigger.set()
+
+
 @dataclasses.dataclass
 class _Setup:
     """The handed-off job in this process: its Bridge (``gateway``), Harness app, job and context, and what the
@@ -132,6 +151,8 @@ class _Inbox:
     stop: threading.Event
     thread: threading.Thread
     woken: Any
+    stop_trigger: Any = None
+    guard: Any = None
 
 
 def runner_main(argv=None) -> int:
@@ -277,10 +298,35 @@ def _build(handoff, early, directory) -> _Setup:
 
 def _serve(setup, directory) -> _Inbox:
     """Start serving the inbox (clicks, 补充, answers for this job) on ``runner-inbox``, woken by each write
-    its Bridge signals, and the SDK warm-up after taking ``before``, so the exit waits for it too."""
+    its Bridge signals, a lightweight ``stop-guard`` thread woken by SIGUSR2 to arm ``hard_stop_later`` without
+    disk I/O, and the SDK warm-up after taking ``before``, so the exit waits for it too."""
     gateway, app, job, ctx = setup.gateway, setup.app, setup.job, setup.ctx
     stop = threading.Event()
-    woken = runner_ipc.accept_wake(directory)  # Its bridge signals each inbox write.
+    stop_trigger = threading.Event()
+    woken = runner_ipc.accept_wake(directory, on_stop=lambda: stop_now(job, stop_trigger))
+
+    def guard_stop():
+        while True:
+            stop_trigger.wait()
+            if stop.is_set():
+                return
+            stop_trigger.clear()
+            if not job.cancel_event.is_set():
+                continue
+            gateway.runtime.log(f"task runner emergency stop signal job=#{job.job_id}")
+            with job.execution_lock:
+                if getattr(job, "hung_stop", None) and not job.hung_stop.get("ended") and not job.answer_finalized:
+                    job.hung_stop = None
+                    job.cancel_requested_by = job.cancel_requested_by or "card"
+                    job.cancel_requested_at = job.cancel_requested_at or utc_now_iso()
+                    job.runtime.signal_stopped = True
+            deadline = time.monotonic() + 1.0
+            while getattr(job, "backend_process", None) is None and not stop.is_set() and not job.answer_finalized:
+                if time.monotonic() >= deadline:
+                    break
+                stop.wait(0.05)
+            from covey.app.clicks.task_controls import hard_stop_later
+            hard_stop_later(job, gateway.runtime.log)
 
     def serve():
         while not stop.is_set():
@@ -295,11 +341,13 @@ def _serve(setup, directory) -> _Inbox:
     before = set(threading.enumerate())
     if gateway.runtime.feishu_enabled:
         sdk.warm_sdk(ctx.profile, gateway.runtime.log)  # After ``before``: the exit waits for it too.
+    guard = threading.Thread(target=guard_stop, daemon=True, name="stop-guard")
+    guard.start()
     thread = threading.Thread(target=serve, daemon=True, name="runner-inbox")
     thread.start()
     threading.Thread(target=warm_parts, args=(gateway, stop), daemon=True, name="runner-parts").start()
     gateway.runtime.log(f"task runner job=#{job.job_id} harness={app.spec.name} pid={os.getpid()}")
-    return _Inbox(before, stop, thread, woken)
+    return _Inbox(before, stop, thread, woken, stop_trigger, guard)
 
 
 def _finish(setup, directory, inbox, status) -> None:
@@ -318,7 +366,9 @@ def _finish(setup, directory, inbox, status) -> None:
             lambda: live.signal(directory.name, "done"),  # The Bridge frees the topic now, not at its next look.
             lambda: _wait_background(before),
             inbox.stop.set,
+            lambda: inbox.stop_trigger.set() if inbox.stop_trigger is not None else None,
             lambda: inbox.thread.join(timeout=5),
+            lambda: inbox.guard.join(timeout=2) if inbox.guard is not None else None,
             lambda: runner_ipc.release_wake(inbox.woken),
             lambda: runner_ipc.take_inbox(gateway, app, job, ctx, directory),
             # One held as the job left the registry (its process_reply_job settled those before): marked before

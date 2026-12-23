@@ -2369,5 +2369,516 @@ class SDKWarmupTests(unittest.TestCase):
         client.assert_not_called()
 
 
+class RunnerDirectStopTests(UnifiedCase):
+    """P0/P1: runner_ipc.take_inbox handles stop clicks purely in memory (< 100 ms, 0 topic/alias disk reads)
+    across all 5 stop sources, and Bridge stop-timeout patrol escalates stalled stops to SIGUSR2."""
+
+    def _setup_runner_job(self, *, job_id: int, key: str, with_card: bool = True):
+        from covey.core.topics import bind_topic
+
+        app, ctx = self.route("task")
+        bind_topic(ctx, ctx.workspace_name, self.work)
+        directory = run_files(ctx.state_dir, key, folders=(rd.INBOX, rd.ACKS))
+        self.app.runtime.runner = runner_ipc.RunnerLink(directory)
+        job = BridgeReplyJob(
+            job_id=job_id,
+            user_text="零盘直停验证",
+            chat_id="chat",
+            message_id=key,
+            timeout=60,
+            topic_id=ctx.topic_id,
+            harness_id=app.spec.name,
+            workdir=self.work,
+            history_path=ctx.history_path,
+            session_path=ctx.session_path,
+            history_snapshot=[],
+            binding_revision=ctx.options.get("binding_revision", 1),
+            reply_to_message_id="task",
+        )
+        job.execution_started = True
+        job.runtime.backend_begun = True
+        if with_card:
+            job.progress = StreamingReply(card_id=f"cid-{job_id}", message_id=f"card-{job_id}", sequence=1)
+        self.app.runtime.jobs.register(job)
+        self.addCleanup(self.app.runtime.jobs.unregister, job)
+        upsert_job_record(
+            ctx.state_dir, key, job_id=job_id, topic_id=ctx.topic_id, chat_id="chat",
+            message_id=key, status="running", backend=app.spec.name, kind="chat",
+            card_message_id=f"card-{job_id}" if with_card else "",
+        )
+        remember_topic_message(ctx.state_dir, ctx.topic_id, "chat", f"card-{job_id}")
+        return app, ctx, job, directory
+
+    def test_five_stop_sources_cancel_in_memory_under_100ms_with_zero_disk_reads(self):
+        import builtins
+        from covey.app.clicks import task_controls
+        from covey.cards.dispatch_card import STOP_KIND as DISPATCH_STOP_KIND
+        from covey.core import file_cache, topics as topics_mod
+        from covey.core.jobs import job_stop_action_value
+
+        sources = ("web", "task_card", "dispatch_card", "auto_advance", "covey_hub")
+        for idx, source in enumerate(sources, start=1):
+            with self.subTest(source=source):
+                token = f"{idx:016x}"
+                key = f"answer-{token}" if source == "auto_advance" else f"task-{source}-{idx}"
+                app, ctx, job, directory = self._setup_runner_job(job_id=500 + idx, key=key, with_card=(source != "web"))
+                if source == "web":
+                    click = task_stop.stop_click(ctx.state_dir, ctx.topic_id, "chat", job.job_id, key,
+                                                 event_id=f"ev-web-{idx}", operator="owner", by="web")
+                    rd.post(directory / rd.INBOX, {"kind": "card_event", "event": click})
+                elif source == "task_card":
+                    click = {"chat_id": "chat", "message_id": f"card-{job.job_id}", "event_id": f"ev-card-{idx}",
+                             "operator_id": "owner", "action_value": job_stop_action_value(job)}
+                    rd.post(directory / rd.INBOX, {"kind": "card_event", "event": click})
+                elif source == "dispatch_card":
+                    click = {"chat_id": "chat", "message_id": f"card-{job.job_id}", "event_id": f"ev-disp-{idx}",
+                             "operator_id": "owner", "action_value": {"kind": DISPATCH_STOP_KIND, "topic_id": ctx.topic_id,
+                                                                      "job_id": str(job.job_id)}}
+                    rd.post(directory / rd.INBOX, {"kind": "card_event", "event": click})
+                elif source == "auto_advance":
+                    click = task_stop.stop_click(ctx.state_dir, ctx.topic_id, "chat", job.job_id, key,
+                                                 event_id=f"ev-auto-{idx}", operator="owner", by="")
+                    rd.post(directory / rd.INBOX, {"kind": "card_event", "event": click})
+                else:
+                    # covey-hub direct stop path: build handoff + runner identity and send via task_stop.stop_runner.
+                    run_files(directory, handoff={"owner": "owner", "job": {"fields": {
+                        "job_id": job.job_id, "topic_id": ctx.topic_id, "chat_id": "chat", "message_id": key}}})
+                    stub = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(30)", str(directory)])
+                    self.addCleanup(stub.wait)
+                    self.addCleanup(stub.kill)
+                    run_files(directory, runner=process_identity(stub.pid))
+                    self.assertEqual(task_stop.stop_runner(ctx.state_dir, key, job.job_id, ctx.topic_id,
+                                                           event_id=f"ev-hub-{idx}"), "")
+
+                reads = {"count": 0}
+                armed: list[int] = []
+                real_open = builtins.open
+                real_io_open = io.open
+                real_path_open = Path.open
+
+                def _guard_path(path, mode="r"):
+                    text = str(path)
+                    if text.endswith("/topic.json") or ("/topics/aliases/" in text and "r" in str(mode)):
+                        reads["count"] += 1
+                        raise AssertionError(f"blocked disk read on {text}")
+
+                def guarded_open(file, *args, **kwargs):
+                    mode = args[0] if args else kwargs.get("mode", "r")
+                    _guard_path(file, mode)
+                    return real_open(file, *args, **kwargs)
+
+                def guarded_io_open(file, *args, **kwargs):
+                    mode = args[0] if args else kwargs.get("mode", "r")
+                    _guard_path(file, mode)
+                    return real_io_open(file, *args, **kwargs)
+
+                def guarded_path_open(path_self, *args, **kwargs):
+                    mode = args[0] if args else kwargs.get("mode", "r")
+                    _guard_path(path_self, mode)
+                    return real_path_open(path_self, *args, **kwargs)
+
+                def forbidden_read(*_a, **_k):
+                    reads["count"] += 1
+                    raise AssertionError("topic disk read forbidden during runner stop")
+
+                t0 = time.perf_counter()
+                with mock.patch.object(topics_mod, "read_topic", side_effect=forbidden_read), \
+                        mock.patch.object(topics_mod, "load_topic", side_effect=forbidden_read), \
+                        mock.patch.object(file_cache, "read_object_cached", side_effect=forbidden_read), \
+                        mock.patch("builtins.open", side_effect=guarded_open), \
+                        mock.patch.object(io, "open", side_effect=guarded_io_open), \
+                        mock.patch.object(Path, "open", guarded_path_open), \
+                        mock.patch.object(self.app, "handle_card_action_event",
+                                          side_effect=AssertionError("must not fall into generic card routing")), \
+                        mock.patch.object(app.cards, "show_stopping", return_value=True), \
+                        mock.patch.object(app.steering, "close_task_controls", return_value=True), \
+                        mock.patch.object(task_controls, "hard_stop_later",
+                                          side_effect=lambda j, _l: armed.append(j.job_id)):
+                    runner_ipc.take_inbox(self.app, app, job, ctx, directory)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                self.assertLess(elapsed_ms, 100.0, f"{source} took {elapsed_ms:.1f} ms")
+                self.assertTrue(job.cancel_event.is_set(), source)
+                self.assertEqual(armed, [job.job_id], source)
+                self.assertEqual(reads["count"], 0, source)
+
+    def test_runner_direct_stop_validates_in_memory_and_keeps_non_stop_on_generic_route(self):
+        from covey.core import topics as topics_mod
+
+        app, ctx, job, directory = self._setup_runner_job(job_id=520, key="task-val")
+        bad_clicks = (
+            ("not_owner", {"operator_id": "stranger", "chat_id": "chat", "message_id": "card-520", "event_id": "e1",
+                           "action_value": {"kind": "bridge_job_stop", "job_id": "520"}}),
+            ("other_job", {"operator_id": "owner", "chat_id": "chat", "message_id": "card-520", "event_id": "e2",
+                           "action_value": {"kind": "bridge_job_stop", "job_id": "999"}}),
+            ("other_topic", {"operator_id": "owner", "chat_id": "chat", "message_id": "card-520", "event_id": "e3",
+                             "action_value": {"kind": "bridge_job_stop", "job_id": "520", "topic_id": "f" * 32}}),
+            ("other_chat", {"operator_id": "owner", "chat_id": "oc_other", "message_id": "card-520", "event_id": "e4",
+                            "action_value": {"kind": "bridge_job_stop", "job_id": "520"}}),
+            ("stale_route", {"operator_id": "owner", "chat_id": "chat", "message_id": "card-520", "event_id": "e5",
+                             "action_value": {"kind": "bridge_job_stop", "job_id": "520",
+                                              "harness_id": app.spec.name, "binding_revision": 999}}),
+        )
+        for name, event in bad_clicks:
+            rd.post(directory / rd.INBOX, {"kind": "card_event", "event": event})
+        with mock.patch.object(topics_mod, "read_topic") as read_topic, \
+                mock.patch.object(self.app, "handle_card_action_event") as generic:
+            runner_ipc.take_inbox(self.app, app, job, ctx, directory)
+        read_topic.assert_not_called()
+        generic.assert_not_called()
+        self.assertFalse(job.cancel_event.is_set())
+
+        # Non-stop card click still uses generic gateway.handle_card_action_event.
+        rd.post(directory / rd.INBOX, {"kind": "card_event", "event": {
+            "operator_id": "owner", "chat_id": "chat", "message_id": "card-520", "event_id": "e6",
+            "action_value": {"kind": "bridge_trace", "job_id": "520"}}})
+        with mock.patch.object(self.app, "handle_card_action_event") as generic:
+            runner_ipc.take_inbox(self.app, app, job, ctx, directory)
+        generic.assert_called_once()
+
+    def test_bridge_stop_timeout_patrol_escalates_after_5s_and_skips_settled_or_old_runners(self):
+        logs: list[str] = []
+        runtime = Runtime(script_path="unit", log_sink=logs.append)
+        state = self.ctx.state_dir
+        job = BridgeReplyJob(job_id=601, user_text="hi", chat_id="chat", message_id="m-601", timeout=0, topic_id="t-601")
+        directory = run_files(state, "m-601", folders=(rd.INBOX, rd.ACKS))
+        job.detached_run_dir = directory
+        runtime.jobs.register(job)
+        upsert_job_record(state, "m-601", job_id=601, topic_id="t-601", chat_id="chat", message_id="m-601", status="running")
+        target = SimpleNamespace(state_dir=state, topic_id="t-601")
+
+        # silence=1 is not tracked as an overdue user stop.
+        with mock.patch.object(runner_ipc, "here", return_value=True), mock.patch.object(runner_ipc, "send_click"):
+            self.assertTrue(runner_ipc.forward_card_action(
+                runtime, target, {"chat_id": "chat", "event_id": "e-sil"},
+                {"kind": "bridge_job_stop", "job_id": "601", "silence": "1"},
+            ))
+        self.assertEqual(runtime.stop_watches, {})
+
+        # Normal stop forwarded -> watch registered.
+        with mock.patch.object(runner_ipc, "here", return_value=True), mock.patch.object(runner_ipc, "send_click"):
+            self.assertTrue(runner_ipc.forward_card_action(
+                runtime, target, {"chat_id": "chat", "event_id": "e-stop"},
+                {"kind": "bridge_job_stop", "job_id": "601"},
+            ))
+        sent_at = runtime.stop_watches["601"]["sent_at"]
+
+        # Before 5 s: nothing escalated.
+        with mock.patch.object(runner_ipc, "here", return_value=True), \
+                mock.patch.object(runner_ipc, "signal_stop", return_value=True) as sig:
+            self.assertEqual(runner_ipc.check_stop_timeouts(runtime, now=sent_at + 4.9), [])
+        sig.assert_not_called()
+
+        # Past 5 s with capable live runner: escalates once and logs.
+        with mock.patch.object(runner_ipc, "here", return_value=True), \
+                mock.patch.object(runner_ipc, "signal_stop", return_value=True) as sig:
+            self.assertEqual(runner_ipc.check_stop_timeouts(runtime, now=sent_at + 5.1), [601])
+            self.assertEqual(runner_ipc.check_stop_timeouts(runtime, now=sent_at + 6.0), [])
+        sig.assert_called_once_with(directory)
+        self.assertTrue(any("sent SIGUSR2 emergency stop" in line for line in logs), logs)
+
+        # Already cancel_requested: clears watch and does not signal.
+        runtime.stop_watches["601"]["escalated"] = False
+        upsert_job_record(state, "m-601", status="cancel_requested")
+        with mock.patch.object(runner_ipc, "here", return_value=True), \
+                mock.patch.object(runner_ipc, "signal_stop", return_value=True) as sig:
+            self.assertEqual(runner_ipc.check_stop_timeouts(runtime, now=sent_at + 10.0), [])
+        sig.assert_not_called()
+        self.assertNotIn("601", runtime.stop_watches)
+
+        # Old runner without stop_signal capability: logs and returns [].
+        upsert_job_record(state, "m-602", job_id=602, topic_id="t-601", chat_id="chat", message_id="m-602", status="running")
+        old_dir = run_files(state, "m-602", folders=(rd.INBOX, rd.ACKS))
+        runtime.stop_watches["602"] = {
+            "job_id": 602, "key": "m-602", "state_dir": state, "directory": old_dir, "sent_at": 100.0, "escalated": False,
+        }
+        with mock.patch.object(runner_ipc, "here", return_value=True), \
+                mock.patch.object(runner_ipc, "signal_stop", return_value=False):
+            self.assertEqual(runner_ipc.check_stop_timeouts(runtime, now=106.0), [])
+        self.assertTrue(any("no stop_signal capability" in line for line in logs), logs)
+
+
+_REAL_RUNNER_DRIVER = """\
+import builtins, io, json, os, signal, subprocess, sys, time
+from pathlib import Path
+from unittest import mock
+
+run_dir = Path(sys.argv[1])
+pids_file = Path(sys.argv[2])
+mode = sys.argv[3]
+unblock_file = Path(sys.argv[4])
+
+from covey.app import runner_ipc
+from covey.app.turns import runner as task_runner
+from covey.app.turns.runs import Runs
+from covey.core import file_cache, topics as topics_mod
+from covey.core.harness import JobCancelled
+from covey.core.process import signal_group
+from covey.feishu.messenger import Messenger
+
+child_script = (
+    "import json, os, subprocess, sys, time\\n"
+    "grand = subprocess.Popen([sys.executable, '-B', '-c', 'import time; time.sleep(120)'])\\n"
+    "with open(sys.argv[1], 'w', encoding='utf-8') as f:\\n"
+    "    json.dump({'backend_pid': os.getpid(), 'grandchild_pid': grand.pid}, f)\\n"
+    "time.sleep(120)\\n"
+)
+
+def generate(self, ctx, job, session_id, progress):
+    proc = subprocess.Popen([sys.executable, "-B", "-c", child_script, str(pids_file)], start_new_session=True)
+    job.backend_process = proc
+    if mode == "topic_stall":
+        job.cancel_event.wait(30)
+        if proc.poll() is None:
+            signal_group(proc, signal.SIGTERM)
+            proc.wait(timeout=5)
+        raise JobCancelled("任务已停止")
+    # inbox_stall mode: backend ignores cancel_event so only SIGUSR2 -> stop-guard -> hard_stop_later kills its process group.
+    proc.wait(timeout=30)
+    raise RuntimeError(f"backend exited with {proc.returncode}")
+
+real_open = builtins.open
+real_io_open = io.open
+real_path_open = Path.open
+real_read_topic = topics_mod.read_topic
+real_load_topic = topics_mod.load_topic
+real_read_object_cached = file_cache.read_object_cached
+
+def _stall_if_topic(path):
+    if pids_file.exists() and str(path).endswith("/topic.json"):
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline and not unblock_file.exists():
+            time.sleep(0.05)
+
+def slow_open(file, *args, **kwargs):
+    _stall_if_topic(file)
+    return real_open(file, *args, **kwargs)
+
+def slow_io_open(file, *args, **kwargs):
+    _stall_if_topic(file)
+    return real_io_open(file, *args, **kwargs)
+
+def slow_path_open(self, *args, **kwargs):
+    _stall_if_topic(self)
+    return real_path_open(self, *args, **kwargs)
+
+def slow_read_topic(*a, **k):
+    _stall_if_topic("/topic.json")
+    return real_read_topic(*a, **k)
+
+def slow_load_topic(*a, **k):
+    _stall_if_topic("/topic.json")
+    return real_load_topic(*a, **k)
+
+def slow_read_object_cached(p, *a, **k):
+    _stall_if_topic(p)
+    return real_read_object_cached(p, *a, **k)
+
+real_take_inbox = runner_ipc.take_inbox
+
+def stalled_take_inbox(gateway, app, job, ctx, directory):
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline and not unblock_file.exists():
+        time.sleep(0.05)
+    return real_take_inbox(gateway, app, job, ctx, directory)
+
+stack = [
+    mock.patch.object(Runs, "generate_reply_for_worker", generate),
+    mock.patch.object(Messenger, "send_message", lambda self, *a, **k: True),
+]
+if mode == "topic_stall":
+    stack.extend([
+        mock.patch("builtins.open", side_effect=slow_open),
+        mock.patch.object(io, "open", side_effect=slow_io_open),
+        mock.patch.object(Path, "open", slow_path_open),
+        mock.patch.object(topics_mod, "read_topic", side_effect=slow_read_topic),
+        mock.patch.object(topics_mod, "load_topic", side_effect=slow_load_topic),
+        mock.patch.object(file_cache, "read_object_cached", side_effect=slow_read_object_cached),
+    ])
+else:
+    stack.append(mock.patch.object(runner_ipc, "take_inbox", side_effect=stalled_take_inbox))
+
+import contextlib
+with contextlib.ExitStack() as es:
+    for p in stack:
+        es.enter_context(p)
+    raise SystemExit(task_runner.runner_main(["--run-dir", str(run_dir)]))
+"""
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        state = stat.rsplit(")", 1)[1].split()[0]
+        return state != "Z"
+    except OSError:
+        return False
+
+
+@unittest.skipUnless(hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"), "requires Linux pidfd")
+class RealSubprocessNfsStallStopTests(UnifiedCase):
+    """Real runner subprocess fault-injection tests: 30 s topic.json stall and 30 s inbox stall still kill the
+    backend process group cleanly in < 6 s with zero orphan children, while older runners without stop_signal are safe."""
+
+    def _make_handoff(self, key: str, job_id: int):
+        from covey.core.topics import bind_topic
+
+        app, ctx = self.route("task")
+        bind_topic(ctx, ctx.workspace_name, self.work)
+        job = BridgeReplyJob(
+            job_id=job_id,
+            user_text="真实子进程阻塞停机",
+            chat_id="chat",
+            message_id=key,
+            timeout=0,
+            topic_id=ctx.topic_id,
+            harness_id=app.spec.name,
+            workdir=self.work,
+            history_path=ctx.history_path,
+            session_path=ctx.session_path,
+            history_snapshot=[],
+            binding_revision=ctx.options.get("binding_revision", 1),
+            reply_to_message_id="task",
+        )
+        upsert_job_record(ctx.state_dir, key, job_id=job_id, topic_id=ctx.topic_id, chat_id="chat", message_id=key,
+                          status="queued", backend=app.spec.name, kind="chat")
+        remember_topic_message(ctx.state_dir, ctx.topic_id, "chat", f"card-{job_id}")
+        argv = ["--workdir", str(self.work), "--state-dir", str(self.root / "state"), "--profile", "test-bot"]
+        directory = run_files(ctx.state_dir, key, folders=(rd.INBOX, rd.ACKS), handoff={
+            "harness": app.spec.name, "argv": argv, "owner": "owner",
+            "script_path": str(REPO / "bin/covey_bridge.py"),
+            "job": runner_spawn.dump_job(job),
+        })
+        return directory, ctx, job
+
+    def _spawn_driver(self, directory: Path, mode: str):
+        pids_file = directory / "pids.json"
+        unblock = directory / "unblock.flag"
+        env = {**os.environ, "PYTHONPATH": str(REPO)}
+        proc = subprocess.Popen(
+            [sys.executable, "-B", "-c", _REAL_RUNNER_DRIVER, str(directory), str(pids_file), mode, str(unblock)],
+            cwd=REPO,
+            env=env,
+            start_new_session=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+        def cleanup():
+            unblock.write_text("1", encoding="utf-8")
+            if pids_file.exists():
+                try:
+                    info = json.loads(pids_file.read_text(encoding="utf-8"))
+                    for p in (info.get("backend_pid"), info.get("grandchild_pid")):
+                        if isinstance(p, int) and _pid_alive(p):
+                            try:
+                                os.kill(p, signal.SIGKILL)
+                            except OSError:
+                                pass
+                except (OSError, ValueError):
+                    pass
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+            if proc.stdout is not None:
+                proc.stdout.close()
+
+        self.addCleanup(cleanup)
+        wait_for(self, lambda: (directory / rd.WAKE).exists() and pids_file.exists(), 20)
+        pids = json.loads(pids_file.read_text(encoding="utf-8"))
+        self.assertTrue(_pid_alive(pids["backend_pid"]))
+        self.assertTrue(_pid_alive(pids["grandchild_pid"]))
+        return proc, pids, unblock
+
+    def test_topic_json_stalled_30s_kills_process_group_under_6s_and_3_stops_never_backlog(self):
+        directory, ctx, job = self._make_handoff("real-topic-stall", 801)
+        proc, pids, unblock = self._spawn_driver(directory, "topic_stall")
+        wake = json.loads((directory / rd.WAKE).read_text(encoding="utf-8"))
+        self.assertIs(wake.get(rd.STOP_SIGNAL_CAP), True)
+
+        t0 = time.perf_counter()
+        self.assertEqual(task_stop.stop_runner(ctx.state_dir, "real-topic-stall", 801, ctx.topic_id, event_id="s1"), "")
+        for n in (2, 3):
+            click = task_stop.stop_click(ctx.state_dir, ctx.topic_id, "chat", 801, "real-topic-stall",
+                                         event_id=f"s{n}", operator="owner", by="web")
+            rd.send_click(directory, click)
+
+        # Wait until both backend and grandchild exit while topic.json is STILL stalled (unblock not touched yet).
+        wait_for(self, lambda: not _pid_alive(pids["backend_pid"]) and not _pid_alive(pids["grandchild_pid"]), 6.0)
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 6.0, f"backend process group took {elapsed:.2f}s to exit")
+        # All 3 clicks were drained with no backlog.
+        wait_for(self, lambda: not list((directory / rd.INBOX).glob("*.json")), 2.0)
+
+        unblock.write_text("1", encoding="utf-8")
+        self.assertEqual(proc.wait(timeout=15), 0)
+        record = find_job_record(ctx.state_dir, "real-topic-stall")
+        self.assertEqual((record["status"], record["cancel_requested_by"]), ("cancelled", "web"))
+
+    def test_inbox_stalled_30s_sigusr2_kills_process_group_under_6s_no_orphans(self):
+        directory, ctx, job = self._make_handoff("real-inbox-stall", 802)
+        proc, pids, unblock = self._spawn_driver(directory, "inbox_stall")
+        wake = json.loads((directory / rd.WAKE).read_text(encoding="utf-8"))
+        self.assertIs(wake.get(rd.STOP_SIGNAL_CAP), True)
+
+        logs: list[str] = []
+        runtime = Runtime(script_path="unit", log_sink=logs.append)
+        runtime.stop_watches["802"] = {
+            "job_id": 802, "key": "real-inbox-stall", "state_dir": ctx.state_dir,
+            "directory": directory, "sent_at": 100.0, "escalated": False,
+        }
+        t0 = time.perf_counter()
+        escalated = runner_ipc.check_stop_timeouts(runtime, now=105.2)
+        self.assertEqual(escalated, [802])
+
+        # With inbox STILL blocked, SIGUSR2 -> stop-guard -> hard_stop_later (5 s) kills both backend and grandchild < 6 s.
+        wait_for(self, lambda: not _pid_alive(pids["backend_pid"]) and not _pid_alive(pids["grandchild_pid"]), 6.0)
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 6.0, f"SIGUSR2 emergency stop took {elapsed:.2f}s")
+        self.assertTrue(any("sent SIGUSR2 emergency stop" in line for line in logs), logs)
+
+        unblock.write_text("1", encoding="utf-8")
+        self.assertEqual(proc.wait(timeout=15), 0)
+        record = find_job_record(ctx.state_dir, "real-inbox-stall")
+        self.assertEqual(record["status"], "cancelled")
+        self.assertTrue(record.get("cancel_requested_by"))
+        self.assertFalse(record.get("interrupted_by"))
+
+    def test_old_runner_without_stop_signal_in_wake_json_is_never_killed_by_sigusr2(self):
+        directory = run_files(self.ctx.state_dir, "old-runner-803", folders=(rd.INBOX, rd.ACKS))
+        old_runner = subprocess.Popen(
+            [sys.executable, "-B", "-c",
+             "import signal, time; signal.signal(signal.SIGUSR1, lambda *_: None); print('ready', flush=True); time.sleep(60)",
+             str(directory)],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(lambda: (old_runner.kill(), old_runner.wait(), old_runner.stdout.close()))
+        self.assertEqual(old_runner.stdout.readline().strip(), "ready")
+        ident = process_identity(old_runner.pid)
+        run_files(directory, runner={**ident, "job_id": 803, "key": "old-runner-803"}, wake=ident)
+        upsert_job_record(self.ctx.state_dir, "old-runner-803", job_id=803, topic_id="t-old",
+                          chat_id="chat", message_id="old-runner-803", status="running")
+
+        logs: list[str] = []
+        runtime = Runtime(script_path="unit", log_sink=logs.append)
+        runtime.stop_watches["803"] = {
+            "job_id": 803, "key": "old-runner-803", "state_dir": self.ctx.state_dir,
+            "directory": directory, "sent_at": 100.0, "escalated": False,
+        }
+        self.assertFalse(rd.signal_stop(directory))
+        self.assertEqual(runner_ipc.check_stop_timeouts(runtime, now=106.0), [])
+        time.sleep(0.15)
+        self.assertIsNone(old_runner.poll())  # Old runner survived untouched.
+        self.assertTrue(rd.wake_runner(directory))  # SIGUSR1 wake still works.
+        self.assertTrue(any("no stop_signal capability" in line for line in logs), logs)
+
+
 if __name__ == "__main__":
     unittest.main()

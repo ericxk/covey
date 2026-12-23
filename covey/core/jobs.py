@@ -45,6 +45,8 @@ class RunState:
     # A backend was, or is about to be, asked to run it (app/turns/runs.py): set under the job's ``execution_lock`` unless a stop came
     # first, so a stop that finds it unset knows that none ever starts (app/clicks/task_controls.py).
     backend_begun: bool = False
+    # Set by the runner's SIGUSR2 emergency stop handler until a forwarded stop click refines cancel_requested_by/why and paints the card.
+    signal_stopped: bool = False
 
 
 EXTRA = {"extra": True}
