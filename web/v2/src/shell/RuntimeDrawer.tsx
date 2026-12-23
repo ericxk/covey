@@ -24,6 +24,7 @@ import {
   useRightRail,
   useStore,
   useTimerIds,
+  useTimersSupported,
 } from '@v2/store';
 import { Badge, Button, cn, Drawer, DrawerContent, DrawerTitle } from '@v2/ui';
 import { buildTopicPath } from '../routeTable';
@@ -63,17 +64,26 @@ function useViewportClass(): 'mobile' | 'tablet' | 'desktop' {
   return vp;
 }
 
+function restoreRuntimeTriggerFocus(): void {
+  if (typeof document === 'undefined') return;
+  const trigger = document.querySelector<HTMLButtonElement>('[data-runtime-trigger="true"]');
+  if (trigger && typeof trigger.focus === 'function') {
+    trigger.focus();
+  }
+}
+
 /** 顶栏「运行」触发按钮（独立叶订阅，不影响 TopTabBar 其他部分重渲染）。 */
 export const RuntimeTriggerButton = React.memo(function RuntimeTriggerButton(): React.ReactElement {
   const store = useStore();
   const activeRunIds = useActiveRunIds();
   const timerIds = useTimerIds();
+  const timersSupported = useTimersSupported();
   const timers = useEntitiesByIds('timer', timerIds, timerIds.length > 0);
   const rightRail = useRightRail();
 
   const activeBgCount = React.useMemo(
-    () => timers.filter((t) => t.kind === 'bg' && isTimerRunningOrArmed(t)).length,
-    [timers],
+    () => (timersSupported ? timers.filter((t) => t.kind === 'bg' && isTimerRunningOrArmed(t)).length : 0),
+    [timers, timersSupported],
   );
   const totalCount = activeRunIds.length + activeBgCount;
   const open = rightRail.slot === 'runtime';
@@ -92,7 +102,7 @@ export const RuntimeTriggerButton = React.memo(function RuntimeTriggerButton(): 
       data-runtime-trigger="true"
       aria-expanded={open}
       aria-label={totalCount > 0 ? `运行抽屉（${totalCount} 项活跃）` : '运行抽屉'}
-      title="查看在跑任务、后台长命令与回看记录"
+      title={timersSupported ? '查看在跑任务、后台长命令与回看记录' : '查看在跑与排队任务'}
       onClick={handleToggle}
       className={cn(
         'v2-focus v2-hit relative inline-flex size-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-ctl border text-[12px] font-medium transition-colors md:h-7 md:w-auto md:px-2.5',
@@ -319,8 +329,9 @@ function RuntimeDrawerBody({
   const workspace = useOptionalWorkspace();
   const activeRunIds = useActiveRunIds();
   const activeRuns = useEntitiesByIds('turn', activeRunIds);
+  const timersSupported = useTimersSupported();
   const timerIds = useTimerIds();
-  const timers = useEntitiesByIds('timer', timerIds);
+  const timers = useEntitiesByIds('timer', timerIds, timersSupported && timerIds.length > 0);
 
   const [groupBy, setGroupBy] = React.useState<RuntimeGroupMode>('topic');
 
@@ -449,8 +460,12 @@ function RuntimeDrawerBody({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-3.5 py-2">
         <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-3">
           <span>在做 {model.runningTurnCount}</span>
-          <span>·</span>
-          <span>长命令 {model.bgCount}</span>
+          {timersSupported ? (
+            <>
+              <span>·</span>
+              <span>长命令 {model.bgCount}</span>
+            </>
+          ) : null}
           {model.queuedTurnCount > 0 ? (
             <>
               <span>·</span>
@@ -499,14 +514,26 @@ function RuntimeDrawerBody({
 
       {/* 列表主体 */}
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3">
+        {!timersSupported ? (
+          <div
+            data-runtime-timers-unavailable="true"
+            className="rounded-ctl border border-line bg-inset/50 px-3 py-2 text-[11.5px] leading-snug text-ink-3"
+          >
+            长命令暂未接入，请到旧页面看。
+          </div>
+        ) : null}
         {model.sections.length === 0 ? (
           <div
             data-runtime-empty="true"
             className="flex flex-col gap-1.5 rounded-ctl border border-line bg-page/60 p-4 text-[12.5px] text-ink-3"
           >
-            <div className="font-medium text-ink-2">当前没有正在运行的任务或后台长命令</div>
+            <div className="font-medium text-ink-2">
+              {timersSupported ? '当前没有正在运行的任务或后台长命令' : '当前没有正在运行的任务'}
+            </div>
             <p className="m-0 leading-relaxed">
-              当有话题在跑任务、挂起后台长命令（covey bg）或设有到点回来看时，会自动实时汇总在这里。
+              {timersSupported
+                ? '当有话题在跑任务、挂起后台长命令（covey bg）或设有到点回来看时，会自动实时汇总在这里。'
+                : '当有话题在跑任务或排队时，会自动实时汇总在这里。'}
             </p>
           </div>
         ) : (
@@ -560,7 +587,9 @@ function RuntimeDrawerBody({
 
       {/* 底部诚实能力说明 */}
       <div className="shrink-0 border-t border-line px-3.5 py-2 text-[11px] leading-relaxed text-ink-3">
-        实时同步在跑任务、排队与后台长命令状态；长命令日志流与本地端口列表待后续直连接口开放。
+        {timersSupported
+          ? '实时同步在跑任务、排队与后台长命令状态；长命令日志流与本地端口列表待后续直连接口开放。'
+          : '实时同步在跑与排队任务；长命令暂未接入，请到旧页面看。'}
       </div>
     </div>
   );
@@ -577,13 +606,22 @@ export const RuntimeDrawerHost = React.memo(function RuntimeDrawerHost(): React.
   React.useEffect(() => {
     if (!isOpen) return undefined;
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        store.closeRightRailOverlay(effectiveDesktopRail && rightRail.splitMode);
+      // 已被内层弹层（如输入框 @ / # / / 面板、外观浮层、命令面板）消费的 Esc 不再连带关闭右栏
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const keepOpen = effectiveDesktopRail && rightRail.splitMode;
+      store.closeRightRailOverlay(keepOpen);
+      if (!keepOpen && effectiveDesktopRail) {
+        restoreRuntimeTriggerFocus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [effectiveDesktopRail, isOpen, rightRail.splitMode, store]);
+
+  const handleCloseDesktopRail = React.useCallback((): void => {
+    store.closeRightRail();
+    restoreRuntimeTriggerFocus();
+  }, [store]);
 
   if (!isOpen) return null;
 
@@ -598,7 +636,7 @@ export const RuntimeDrawerHost = React.memo(function RuntimeDrawerHost(): React.
           splitMode={rightRail.splitMode}
           showSplitToggle
           onToggleSplit={() => store.setRightRailSplitMode(!rightRail.splitMode)}
-          onClose={() => store.closeRightRail()}
+          onClose={handleCloseDesktopRail}
         />
       </aside>
     );

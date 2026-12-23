@@ -88,6 +88,7 @@ export {
   useShellUi,
   useStore,
   useTimerIds,
+  useTimersSupported,
   useTopic,
   useTopicDesk,
   useTopicIdByNumber,

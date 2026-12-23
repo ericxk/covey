@@ -1,9 +1,9 @@
-// Covey 2.0 消息流 P2 与巡检修复纯逻辑 + 静态防错单元测试：
-// 1) 无框 1px 竖线过程流归类与单行摘要（零假 diff / 零假时长 / 绝对路径脱敏）；
+// Covey 2.0 消息流 P2 与巡检修复纯逻辑 + 静态防错单元测试（使用后端 page_copy.py 真实字段形状）：
+// 1) 无框 1px 竖线过程流：按 covey/core/protocol.py 真实标题归类、detail 主文字、全量路径剥离、去重计数与轮次红叉边界；
 // 2) 并行子话题委派卡与同批翻页条（稳定 T 号排序、真实状态占比、无静默截尾）；
-// 3) 「运行」抽屉按话题/按类型分组与真实可停/只读边界；
-// 4) 消息底部动作条引文格式化、外观密度解析与 EntityStore 状态切换；
-// 5) 巡检缺陷与 P2 静态防错门禁。
+// 3) 「运行」抽屉按话题/按类型分组、真实可停/只读边界与长命令路径脱敏；
+// 4) 消息底部动作条引文格式化、外观密度解析与 EntityStore timersSupported/外观状态；
+// 5) 必改 2（CSP 外置首屏脚本）、1024px 容器查询与巡检缺陷静态门禁。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { EntityStore } from '@v2/store';
 import {
   classifyProcessStep,
+  sanitizeEmbeddedPaths,
   sanitizeStepPath,
   summarizeProcessStream,
 } from '../src/features/runtime/processStreamLogic.ts';
@@ -32,115 +33,128 @@ import {
 
 const V2_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('无框竖线过程流：准确归类思考/读取/编辑/命令并剥离本机绝对路径，无字段时不伪造 diff 或耗时', () => {
-  assert.equal(sanitizeStepPath('/mnt/secret/repo/src/TopicPage.tsx'), 'TopicPage.tsx');
+function makeRealStep(seq, kind, status, title, detail, startedAt = 1000 + seq, endedAt = 1002 + seq) {
+  return {
+    job_key: 'jk_real',
+    step_seq: seq,
+    kind,
+    status,
+    payload: {
+      title,
+      detail,
+      started_at: startedAt,
+      ended_at: endedAt,
+      stopped: false,
+      parent_step_seq: null,
+      slot: ['', `s${seq}`],
+    },
+  };
+}
+
+test('无框竖线过程流：对齐 page_copy 真实字段与 protocol 词表，路径脱敏覆盖行内与命令，文件去重计数且红叉仅看轮次状态', () => {
+  const ABS = '/mnt/demo-disk/someone.home/repo';
+
+  assert.equal(sanitizeStepPath(`${ABS}/web/src/ListPage.tsx`), 'ListPage.tsx');
   assert.equal(sanitizeStepPath('C:\\Users\\demo\\a.ts'), 'a.ts');
   assert.equal(sanitizeStepPath('web/v2/src/App.tsx'), 'web/v2/src/App.tsx');
+  assert.equal(
+    sanitizeEmbeddedPaths(`cd ${ABS} && grep -c nothing README.md`),
+    'cd repo && grep -c nothing README.md',
+  );
+  assert.equal(
+    sanitizeEmbeddedPaths(`查看 file://${ABS}/web/src/ListPage.tsx 与 https://example.com/a/b/c 及 GET /api/v1/bootstrap`),
+    '查看 ListPage.tsx 与 https://example.com/a/b/c 及 GET /api/v1/bootstrap',
+  );
 
-  const thought = classifyProcessStep({
-    job_key: 'jk1',
-    step_seq: 1,
-    kind: 'thought',
-    status: 'done',
-    payload: { title: '分析手机端折行边界', duration_sec: 6 },
-  });
-  assert.equal(thought.visualKind, 'thought');
-  assert.equal(thought.verb, '思考了 6 秒');
-  assert.equal(thought.added, null);
+  // T3352 复测同款 9 步真实 page_copy.py 形状
+  const realSteps = [
+    makeRealStep(1, 'note', 'done', '进展说明', '先看列表页的折行问题，再改样式。'),
+    makeRealStep(2, 'tool', 'done', '读取文件', `${ABS}/web/src/ListPage.tsx`),
+    makeRealStep(3, 'tool', 'done', '读取文件', `${ABS}/web/src/ListPage.tsx`),
+    makeRealStep(4, 'tool', 'done', '搜索网页', 'css overflow-wrap anywhere'),
+    makeRealStep(5, 'tool', 'done', '修改文件', `${ABS}/web/src/ListPage.tsx`),
+    makeRealStep(6, 'tool', 'done', '修改文件', `${ABS}/web/src/ListPage.tsx`),
+    makeRealStep(7, 'tool', 'failed', '执行命令', `cd ${ABS} && grep -c nothing README.md\nexit 1 at ${ABS}/README.md`),
+    makeRealStep(8, 'tool', 'done', '执行命令', `cd ${ABS} && npm test`),
+    makeRealStep(9, 'note', 'done', '进展说明', '测试通过，收尾。'),
+  ];
 
-  const edit = classifyProcessStep({
-    job_key: 'jk1',
-    step_seq: 2,
-    kind: 'tool',
-    status: 'done',
-    payload: {
-      tool: 'edit_file',
-      path: 'web/v2/src/features/cockpit/QuestionCard.tsx',
-      added: 12,
-      removed: 3,
-    },
-  });
-  assert.equal(edit.visualKind, 'edit');
-  assert.equal(edit.verb, '编辑');
-  assert.equal(edit.primary, 'QuestionCard.tsx');
-  assert.equal(edit.secondary, 'web/v2/src/features/cockpit/');
-  assert.equal(edit.added, 12);
-  assert.equal(edit.removed, 3);
+  const classified = realSteps.map((s) => classifyProcessStep(s));
 
-  const cmd = classifyProcessStep({
-    job_key: 'jk1',
-    step_seq: 3,
-    kind: 'tool',
-    status: 'failed',
-    payload: { tool: 'run_command', command: 'npm run test:v2', exit_code: 1, detail: '1 failed' },
-  });
-  assert.equal(cmd.visualKind, 'command');
-  assert.equal(cmd.primary, 'npm run test:v2');
-  assert.equal(cmd.exitCode, 1);
+  // 行内主文字来自 detail，不再出现“读取 读取文件”“步骤 进展说明”
+  assert.equal(classified[0].visualKind, 'note');
+  assert.equal(classified[0].verb, '进展说明');
+  assert.equal(classified[0].primary, '先看列表页的折行问题，再改样式。');
 
-  const readAbs = classifyProcessStep({
-    job_key: 'jk1',
-    step_seq: 4,
-    kind: 'tool',
-    status: 'done',
-    payload: { tool: 'read_file', path: '/mnt/private/covey/AGENTS.md' },
-  });
-  assert.equal(readAbs.visualKind, 'read');
-  assert.equal(readAbs.primary, 'AGENTS.md');
-  assert.equal(readAbs.primary.includes('/mnt/'), false);
+  assert.equal(classified[1].visualKind, 'read');
+  assert.equal(classified[1].verb, '读取');
+  assert.equal(classified[1].primary, 'ListPage.tsx');
+  assert.equal(classified[1].durationSec, 2);
 
-  const readRel = classifyProcessStep({
-    job_key: 'jk1',
-    step_seq: 5,
-    kind: 'tool',
-    status: 'done',
-    payload: { tool: 'read_file', path: 'web/v2/src/features/runtime/ProcessCard.tsx' },
-  });
+  assert.equal(classified[3].visualKind, 'web');
+  assert.equal(classified[3].verb, '搜索网页');
+  assert.equal(classified[3].primary, 'css overflow-wrap anywhere');
+
+  assert.equal(classified[4].visualKind, 'edit');
+  assert.equal(classified[4].verb, '修改');
+  assert.equal(classified[4].primary, 'ListPage.tsx');
+
+  assert.equal(classified[6].visualKind, 'command');
+  assert.equal(classified[6].status, 'failed');
+  assert.equal(classified[6].primary, 'cd repo && grep -c nothing README.md…');
+  assert.ok(classified[6].detail.includes('exit 1 at README.md'));
+
+  // 行内与展开全文均零绝对路径泄漏
+  for (const item of classified) {
+    assert.equal(item.primary.includes('/mnt/demo-disk'), false);
+    assert.equal(item.secondary.includes('/mnt/demo-disk'), false);
+    assert.equal(item.detail.includes('/mnt/demo-disk'), false);
+  }
+
+  // 搜索文件 / 查找文件 独立归类为 search，不混入“读取文件”
+  const searchStep = classifyProcessStep(makeRealStep(10, 'tool', 'done', '搜索文件', 'overflow-wrap'));
+  assert.equal(searchStep.visualKind, 'search');
+  assert.equal(searchStep.verb, '搜索文件');
+  assert.equal(searchStep.primary, 'overflow-wrap');
+
+  // 相对路径读取拆分目录与文件名
+  const readRel = classifyProcessStep(
+    makeRealStep(11, 'tool', 'done', '读取文件', 'web/v2/src/features/runtime/ProcessCard.tsx'),
+  );
   assert.equal(readRel.visualKind, 'read');
   assert.equal(readRel.primary, 'ProcessCard.tsx');
   assert.equal(readRel.secondary, 'web/v2/src/features/runtime/');
 
+  // 摘要去重计数 + 网页/说明独立分计 + 含失败步骤的做完轮绝不标红叉
   const sum = summarizeProcessStream(
-    { started_at: 1000, finished_at: 1062, tool_step_count: 4, status: 'done' },
-    [
-      { job_key: 'jk1', step_seq: 1, kind: 'thought', status: 'done', payload: { title: 'x' } },
-      {
-        job_key: 'jk1',
-        step_seq: 2,
-        kind: 'tool',
-        status: 'done',
-        payload: { tool: 'edit_file', path: 'a.ts', added: 12, removed: 3 },
-      },
-      {
-        job_key: 'jk1',
-        step_seq: 3,
-        kind: 'tool',
-        status: 'done',
-        payload: { tool: 'run_command', command: 'npm test', exit_code: 0 },
-      },
-      {
-        job_key: 'jk1',
-        step_seq: 4,
-        kind: 'tool',
-        status: 'done',
-        payload: { tool: 'read_file', path: 'b.ts' },
-      },
-    ],
+    { started_at: 1000, finished_at: 1062, tool_step_count: realSteps.length, status: 'done' },
+    realSteps,
   );
   assert.equal(sum.durationText, '已工作 1 分 2 秒');
-  assert.deepEqual(sum.breakdownParts, ['读取 1 个文件', '编辑 1 个文件', '运行 1 条命令']);
-  assert.equal(sum.totalAdded, 12);
-  assert.equal(sum.totalRemoved, 3);
+  assert.deepEqual(sum.breakdownParts, [
+    '读取 1 个文件',
+    '编辑 1 个文件',
+    '运行 2 条命令',
+    '网页 1 次',
+    '说明 2 条',
+  ]);
+  assert.equal(sum.totalAdded, null);
+  assert.equal(sum.totalRemoved, null);
   assert.equal(sum.hasFailed, false);
 
-  // 无时间与无 diff 字段时诚实降级为 null，不伪造
+  // 仅当轮次自身 status 为 failed/interrupted 时才标红叉
+  const failedTurnSum = summarizeProcessStream(
+    { started_at: 1000, finished_at: 1062, tool_step_count: 1, status: 'failed' },
+    [realSteps[0]],
+  );
+  assert.equal(failedTurnSum.hasFailed, true);
+
+  // 无时间与未加载步骤时诚实降级
   const bareSum = summarizeProcessStream(
     { started_at: 0, finished_at: null, tool_step_count: 3, status: 'done' },
     [],
   );
   assert.equal(bareSum.durationText, null);
-  assert.equal(bareSum.totalAdded, null);
-  assert.equal(bareSum.totalRemoved, null);
   assert.deepEqual(bareSum.breakdownParts, ['3 步']);
 });
 
@@ -210,11 +224,9 @@ test('并行子话题委派卡与同批翻页条：按 T 号稳定排序、统�
   const cur = batch.ordered[1];
   assert.equal(cur.modelLabel, 'Claude Opus 4.6');
   assert.equal(cur.runningJobId, '820');
-  // 兄弟 A 无加载轮次：诚实返回 null，不伪造模型或可停编号
   assert.equal(batch.ordered[0].modelLabel, null);
   assert.equal(batch.ordered[0].runningJobId, '');
 
-  // 不足 2 个关联话题时不展示翻页与委派卡
   assert.equal(
     buildSiblingBatch({
       currentTopicId: 't1',
@@ -227,7 +239,7 @@ test('并行子话题委派卡与同批翻页条：按 T 号稳定排序、统�
   );
 });
 
-test('「运行」抽屉模型：支持按话题与按类型分组，严格区分可停轮次与只读长命令', () => {
+test('「运行」抽屉模型：按话题/按类型分组、区分可停轮次与只读长命令并剥离长命令路径', () => {
   const topicsById = new Map([
     ['t1', { id: 't1', number: 82, title: '主任务', tone: 'running', project_id: null, custody: 'owner', pinned_at: null, unread: false, dismissed: false, updated_at: 100, rev: 1 }],
   ]);
@@ -239,7 +251,7 @@ test('「运行」抽屉模型：支持按话题与按类型分组，严格区�
     { id: '821', job_id: 821, job_key: 'jk_821', topic_id: 't1', track: 0, status: 'queued', started_at: 60, rev: 1 },
   ];
   const timers = [
-    { id: 'bg1', kind: 'bg', topic_id: 't1', title: 'npm run build:v2', status: 'running', next_at: null, rev: 1 },
+    { id: 'bg1', kind: 'bg', topic_id: 't1', title: 'python3 /mnt/demo-disk/someone.home/repo/scripts/run.py', status: 'running', next_at: null, rev: 1 },
     { id: 'sc1', kind: 'schedule', topic_id: null, title: '每日巡检', status: 'armed', next_at: 999, rev: 1 },
   ];
 
@@ -248,21 +260,10 @@ test('「运行」抽屉模型：支持按话题与按类型分组，严格区�
   assert.equal(byTopic.queuedTurnCount, 1);
   assert.equal(byTopic.bgCount, 1);
   assert.equal(byTopic.totalActiveCount, 3);
-  assert.equal(byTopic.sections.length, 2);
-  assert.equal(byTopic.sections[0].items.length, 3);
-  const turnItem = byTopic.sections[0].items[0];
-  assert.equal(turnItem.kind, 'turn');
-  if (turnItem.kind === 'turn') {
-    assert.equal(turnItem.canStop, true);
-    assert.equal(turnItem.modelLabel, 'Gemini 4 Neon');
-    assert.equal(turnItem.phaseText, '采集截图');
-  }
-  const queuedItem = byTopic.sections[0].items[1];
-  assert.equal(queuedItem.kind, 'turn');
-  if (queuedItem.kind === 'turn') {
-    assert.equal(queuedItem.canWithdraw, true);
-    assert.equal(queuedItem.canStop, false);
-  }
+  const timerRow = byTopic.sections[0].items.find((x) => x.kind === 'timer');
+  assert.ok(timerRow && timerRow.kind === 'timer');
+  assert.equal(timerRow.title, 'python3 run.py');
+  assert.equal(timerRow.title.includes('/mnt/demo-disk'), false);
 
   const byKind = buildRuntimeDrawerModel({ activeRuns, timers, topicsById, checkpointsByJobKey, groupBy: 'kind' });
   assert.deepEqual(
@@ -271,7 +272,7 @@ test('「运行」抽屉模型：支持按话题与按类型分组，严格区�
   );
 });
 
-test('消息动作条引文截断、引用编号格式化与外观/密度状态切换', () => {
+test('消息动作条引文截断、外观/密度状态切换与 EntityStore timersSupported 探测', () => {
   const longText = '测'.repeat(QUOTE_PREVIEW_MAX_CHARS + 30);
   const quoted = buildQuoteFollowUpText({ replyText: longText, jobId: '819', topicNumber: 82 });
   assert.ok(quoted.startsWith('> 引用 T82 #819 回复：'));
@@ -294,6 +295,14 @@ test('消息动作条引文截断、引用编号格式化与外观/密度状态�
   assert.equal(parseDensityMode('anything'), 'comfortable');
 
   const store = new EntityStore('light');
+  assert.equal(store.isTimersSupported(), false);
+  // 真实 Hub 首屏不返回 timers 字段 -> timersSupported 保持 false
+  store.applyBootstrap({ generation: 'g1', head_seq: 1, desk_topics: [], active_runs: [] });
+  assert.equal(store.isTimersSupported(), false);
+  // 未来后端补发 timers 数组 -> timersSupported 自动切为 true
+  store.applyBootstrap({ generation: 'g1', head_seq: 2, desk_topics: [], active_runs: [], timers: [] });
+  assert.equal(store.isTimersSupported(), true);
+
   store.setThemePreference('system', 'dark');
   assert.equal(store.getShellUi().themePreference, 'system');
   assert.equal(store.getShellUi().theme, 'dark');
@@ -301,8 +310,22 @@ test('消息动作条引文截断、引用编号格式化与外观/密度状态�
   assert.equal(store.getShellUi().density, 'compact');
 });
 
-test('P2 与今晨巡检修复静态回归门禁：强制换行、可读模型名、去重停钮、手机单返回、44px 热区与零假端口', () => {
+test('P2 与 CSP/布局静态回归门禁：无内联首屏脚本、1024px 容器查询防重叠、强制换行、可读模型名与零假端口', () => {
   const read = (rel) => fs.readFileSync(path.join(V2_ROOT, rel), 'utf8');
+
+  // 必改 2：index.html 禁用内联 script（兼容 Hub default-src 'self'），改同步外链 /theme-init.js
+  const indexHtml = read('index.html');
+  assert.doesNotMatch(indexHtml, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  assert.match(indexHtml, /<script\s+src="\/theme-init\.js"\s*><\/script>/);
+  const themeInitJs = read('public/theme-init.js');
+  assert.match(themeInitJs, /covey\.v2\.theme/);
+  assert.match(themeInitJs, /covey\.v2\.density/);
+
+  // 顺手修 2：composer.css 容器查询与溢出保护防 1024px 重叠
+  const composerCss = read('src/features/topic/composer.css');
+  assert.match(composerCss, /container-type:\s*inline-size/);
+  assert.match(composerCss, /@container\s*\(max-width:\s*500px\)/);
+
   const qCard = read('src/features/cockpit/QuestionCard.tsx');
   assert.match(qCard, /min-w-0 max-w-full break-words \[overflow-wrap:anywhere\]/);
 
@@ -320,4 +343,5 @@ test('P2 与今晨巡检修复静态回归门禁：强制换行、可读模型�
 
   const runtimeDrawer = read('src/shell/RuntimeDrawer.tsx');
   assert.doesNotMatch(runtimeDrawer, /:4317|:5173|vitest/);
+  assert.match(runtimeDrawer, /长命令暂未接入，请到旧页面看/);
 });

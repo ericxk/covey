@@ -1031,7 +1031,7 @@ export function TopicComposer({
             ? `${displayHarness.name}（切换请到旧页面）`
             : 'Harness 列表（切换请到旧页面）'
       }
-      className="v2-comp-pill v2-focus v2-hit v2-comp-mob-hide"
+      className="v2-comp-pill v2-focus v2-hit v2-comp-mob-hide min-w-0 shrink"
     >
       <span
         style={displayHarness ? { backgroundColor: `var(${displayHarness.badgeVar})` } : undefined}
@@ -1257,6 +1257,7 @@ export function TopicComposer({
               }
               if (e.key === 'Escape') {
                 e.preventDefault();
+                e.stopPropagation();
                 if (triTrigger) {
                   setDismissedTriggerKey(`${triTrigger.start}:${triTrigger.triggerChar}`);
                 }
@@ -1270,6 +1271,7 @@ export function TopicComposer({
             if (e.key === 'Escape') {
               if (openPop !== null) {
                 e.preventDefault();
+                e.stopPropagation();
                 setOpenPop(null);
               } else if (isMobile && !hasDraft) {
                 setMobileExpanded(false);
@@ -1446,7 +1448,9 @@ export function TopicComposer({
                 className="v2-comp-act v2-focus v2-hit"
               >
                 <span>排队</span>
-                <span className="hidden font-mono text-[10.5px] text-ink-3 md:inline">⌘↵</span>
+                <span className="v2-comp-queue-kbd font-mono text-[10.5px] text-ink-3">
+                  ⌘↵
+                </span>
               </button>
             ) : null}
 

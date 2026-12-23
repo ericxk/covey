@@ -13,31 +13,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Covey" />
     <title>Covey</title>
-    <script>
-      (function () {
-        try {
-          var saved = localStorage.getItem('covey.v2.theme');
-          var dark =
-            saved === 'dark' ||
-            (saved === 'system' &&
-              typeof window.matchMedia === 'function' &&
-              window.matchMedia('(prefers-color-scheme: dark)').matches);
-          var theme = dark ? 'dark' : 'light';
-          var savedDensity = localStorage.getItem('covey.v2.density');
-          var density = savedDensity === 'compact' ? 'compact' : 'comfortable';
-          var bg = dark ? '#111214' : '#F7F7F5';
-          var doc = document.documentElement;
-          doc.dataset.theme = theme;
-          doc.dataset.density = density;
-          doc.style.colorScheme = theme;
-          doc.style.backgroundColor = bg;
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', bg);
-        } catch (_e) {
-          /* ignore storage access errors */
-        }
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <style>
       .v2-boot{position:fixed;inset:0;opacity:0;animation:v2-boot-in 0s linear .2s forwards;display:flex;flex-direction:column;gap:12px;padding:64px max(24px,calc(50% - 360px)) 24px;background:#F7F7F5}
       html[data-theme="dark"] .v2-boot{background:#111214}

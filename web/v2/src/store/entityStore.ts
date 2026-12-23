@@ -248,6 +248,7 @@ export class EntityStore implements OptimisticStoreTarget {
   private readonly tombstones = new Map<string, number>();
   private readonly topicDeskAliases = new Map<string, string>();
   private readonly topicToneCache = new Map<string, ToneKey>();
+  private timersSupported = false;
   private readonly overlayCache = new Map<
     string,
     { entityVer: number; overlayVer: number; value: unknown }
@@ -517,6 +518,10 @@ export class EntityStore implements OptimisticStoreTarget {
     return this.indices.timerIds;
   }
 
+  isTimersSupported(): boolean {
+    return this.timersSupported;
+  }
+
   getTopicTone(topicId: string): ToneKey {
     const cached = this.topicToneCache.get(topicId);
     if (cached) return cached;
@@ -660,6 +665,12 @@ export class EntityStore implements OptimisticStoreTarget {
 
     this.tables = nextTables;
     this.overlayCache.clear();
+
+    const nextTimersSupported = Array.isArray(payload.timers);
+    if (nextTimersSupported !== this.timersSupported) {
+      this.timersSupported = nextTimersSupported;
+      this.markDirty('index:timersSupported');
+    }
 
     if (payload.bridge !== undefined) {
       this.bridgeMeta = {
@@ -835,6 +846,10 @@ export class EntityStore implements OptimisticStoreTarget {
       this.topicDeskAliases.set(frame.id, canonicalId);
     }
     table.set(canonicalId, nextRecord);
+    if (frame.entity === 'timer' && !this.timersSupported) {
+      this.timersSupported = true;
+      this.markDirty('index:timersSupported');
+    }
     this.bumpEntityVersion(frame.entity, canonicalId);
     this.recomputeIndexIfNeeded(frame.entity, canonicalId, existing, nextRecord);
     advanceCursor();

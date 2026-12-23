@@ -21,7 +21,11 @@ import {
   TooltipProvider,
 } from '@v2/ui';
 import { BridgeStatusBanner } from '@v2/features/runtime';
-import { applyThemeToDocument, resolveEffectiveTheme } from './appearance';
+import {
+  applyDensityToDocument,
+  applyThemeToDocument,
+  resolveEffectiveTheme,
+} from './appearance';
 import { CommandPalette } from './CommandPalette';
 import { LeftTree } from './LeftTree';
 import { RuntimeDrawerHost } from './RuntimeDrawer';
@@ -95,6 +99,12 @@ export function AppShell({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [store]);
+
+  // 应用挂载及外观状态变更时兜底同步 DOM 属性，确保即使外部预绘脚本未执行也不会出现浮层与页面脱节
+  React.useLayoutEffect(() => {
+    applyThemeToDocument(ui.themePreference, ui.theme, { persist: false });
+    applyDensityToDocument(ui.density, { persist: false });
+  }, [ui.density, ui.theme, ui.themePreference]);
 
   React.useEffect(() => {
     if (ui.themePreference !== 'system') return undefined;

@@ -16,7 +16,10 @@ import {
   FilePenLine,
   FileText,
   Flag,
+  Globe,
   Loader2,
+  MessageSquareText,
+  Search,
   Sparkles,
   Square,
   Terminal,
@@ -65,10 +68,16 @@ function StepKindIcon({
     return <XCircle className="size-3.5 shrink-0 text-err-ink" />;
   }
   switch (kind) {
+    case 'note':
+      return <MessageSquareText className="size-3.5 shrink-0 text-ink-3" />;
     case 'thought':
       return <Sparkles className="size-3.5 shrink-0 text-ink-3" />;
     case 'read':
       return <FileText className="size-3.5 shrink-0 text-ink-3" />;
+    case 'search':
+      return <Search className="size-3.5 shrink-0 text-ink-3" />;
+    case 'web':
+      return <Globe className="size-3.5 shrink-0 text-ink-3" />;
     case 'edit':
       return <FilePenLine className="size-3.5 shrink-0 text-ink-2" />;
     case 'command':
@@ -89,7 +98,10 @@ const ProcessStepLine = React.memo(function ProcessStepLine({
   const [expanded, setExpanded] = React.useState(false);
   const hasExpandable = Boolean(item.detail);
   const isMonoPrimary =
-    item.visualKind === 'command' || item.visualKind === 'read' || item.visualKind === 'edit';
+    item.visualKind === 'command' ||
+    item.visualKind === 'read' ||
+    item.visualKind === 'edit' ||
+    item.visualKind === 'search';
   const hasDiff = item.added !== null || item.removed !== null;
   const exitFailed = item.exitCode !== null && item.exitCode !== 0;
 
@@ -97,7 +109,7 @@ const ProcessStepLine = React.memo(function ProcessStepLine({
     <>
       <StepKindIcon kind={item.visualKind} status={item.status} />
       <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[12.5px] leading-snug">
-        {item.visualKind !== 'command' ? (
+        {item.visualKind !== 'command' || !item.primary ? (
           <span
             className={cn(
               'shrink-0 font-medium',
@@ -107,14 +119,16 @@ const ProcessStepLine = React.memo(function ProcessStepLine({
             {item.verb}
           </span>
         ) : null}
-        <span
-          className={cn(
-            'min-w-0 break-words [overflow-wrap:anywhere]',
-            isMonoPrimary ? 'font-mono text-[12px] text-ink' : 'text-ink-2',
-          )}
-        >
-          {item.primary}
-        </span>
+        {item.primary && !(item.visualKind === 'command' && item.primary === item.verb) ? (
+          <span
+            className={cn(
+              'min-w-0 break-words [overflow-wrap:anywhere]',
+              isMonoPrimary ? 'font-mono text-[12px] text-ink' : 'text-ink-2',
+            )}
+          >
+            {item.primary}
+          </span>
+        ) : null}
         {item.secondary ? (
           <span className="min-w-0 truncate font-mono text-[11.5px] text-ink-3">
             {item.secondary}

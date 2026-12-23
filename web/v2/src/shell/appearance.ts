@@ -65,7 +65,11 @@ export function readStoredDensityMode(): DensityMode {
   return 'comfortable';
 }
 
-export function applyThemeToDocument(pref: ThemePreference, resolved: ThemeMode): void {
+export function applyThemeToDocument(
+  pref: ThemePreference,
+  resolved: ThemeMode,
+  options?: { persist?: boolean },
+): void {
   if (typeof document !== 'undefined') {
     const bg = resolved === 'dark' ? '#111214' : '#F7F7F5';
     const root = document.documentElement;
@@ -75,6 +79,7 @@ export function applyThemeToDocument(pref: ThemePreference, resolved: ThemeMode)
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', bg);
   }
+  if (options?.persist === false) return;
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(THEME_STORAGE_KEY, pref);
@@ -84,10 +89,14 @@ export function applyThemeToDocument(pref: ThemePreference, resolved: ThemeMode)
   }
 }
 
-export function applyDensityToDocument(density: DensityMode): void {
+export function applyDensityToDocument(
+  density: DensityMode,
+  options?: { persist?: boolean },
+): void {
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.density = density;
   }
+  if (options?.persist === false) return;
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(DENSITY_STORAGE_KEY, density);

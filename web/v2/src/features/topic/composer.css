@@ -128,8 +128,9 @@
     line-height: 1.4;
   }
 
-  /* 主输入胶囊盒 */
+  /* 主输入胶囊盒（声明行内尺寸容器，1024px 打开右栏压缩主列时自动收敛文字不叠字） */
   .v2-comp-box {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -188,6 +189,7 @@
 
   .v2-comp-left-group {
     flex: 1 1 0%;
+    overflow: hidden;
   }
 
   /* 底栏轻图标钮（+、@、托管盾牌） */
@@ -370,6 +372,9 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
     height: 30px;
     padding: 0 9px;
     border-radius: var(--v2-r-pill);
@@ -394,6 +399,7 @@
     border-color: var(--v2-line);
   }
 
+  .v2-comp-harness-name,
   .v2-comp-model-name {
     min-width: 0;
     overflow: hidden;
@@ -633,6 +639,23 @@
     border-color: var(--v2-eff-max-thumb);
   }
 
+  /* 桌面窄主列（如 1024px 打开 340px 右栏后主列仅 ~422px）：收起冗余文字保按钮零重叠 */
+  @container (max-width: 500px) {
+    .v2-comp-harness-name,
+    .v2-comp-ctx-label,
+    .v2-comp-queue-kbd {
+      display: none;
+    }
+
+    .v2-comp-pill {
+      padding: 0 7px;
+    }
+
+    .v2-comp-ctx-btn {
+      padding: 0 6px;
+    }
+  }
+
   /* 手机端（<= 767px）：未聚焦单行胶囊 → 聚焦二行（Harness 缩纯图标）+ 触控热区放大 */
   @media (max-width: 767px) {
     .v2-comp-dock {
@@ -706,7 +729,8 @@
     }
 
     /* 手机端 @ 已收入 + 菜单与键盘触发，底栏始终不占宽度 */
-    .v2-comp-at-btn {
+    .v2-comp-at-btn,
+    .v2-comp-queue-kbd {
       display: none;
     }
 

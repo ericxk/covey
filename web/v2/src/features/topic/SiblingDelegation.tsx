@@ -397,7 +397,9 @@ const SiblingRowCard = React.memo(function SiblingRowCard({
   const look = STATE_LOOK[tone] ?? STATE_LOOK.idle;
   const dot = getTopicStatusDotClass(tone);
   const isRunning = tone === 'running' && Boolean(runningTurn);
-  const canStop = Boolean(isRunning && item.runningJobId && runningTurn?.status === 'running');
+  const canStop = Boolean(
+    !item.isCurrent && isRunning && item.runningJobId && runningTurn?.status === 'running',
+  );
 
   const metaParts: string[] = [];
   if (liveTopic.number) metaParts.push(`T${liveTopic.number}`);

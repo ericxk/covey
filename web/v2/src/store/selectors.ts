@@ -313,6 +313,16 @@ export function useTimerIds(): readonly string[] {
   return React.useSyncExternalStore(subscribe, getSnapshot);
 }
 
+export function useTimersSupported(): boolean {
+  const store = useStore();
+  const subscribe = React.useCallback(
+    (cb: () => void) => store.subscribeKey('index:timersSupported', cb),
+    [store],
+  );
+  const getSnapshot = React.useCallback(() => store.isTimersSupported(), [store]);
+  return React.useSyncExternalStore(subscribe, getSnapshot);
+}
+
 export function useActiveRunIds(): readonly string[] {
   const store = useStore();
   const subscribe = React.useCallback(

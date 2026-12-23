@@ -76,6 +76,7 @@ export type { ProcessCardProps } from './ProcessCard';
 
 export {
   classifyProcessStep,
+  sanitizeEmbeddedPaths,
   sanitizeStepPath,
   summarizeProcessStream,
 } from './processStreamLogic';

@@ -7,6 +7,7 @@
 import type { CheckpointEntity, TimerEntity, TopicEntity, TurnEntity } from '@v2/shared';
 import { formatObservedModelName } from '../features/topic/composerLogic';
 import { describeTurnStatus, extractNumericJobIdFromTurn } from '../features/runtime/onlineDetail';
+import { sanitizeEmbeddedPaths } from '../features/runtime/processStreamLogic';
 
 export type RuntimeGroupMode = 'topic' | 'kind';
 
@@ -155,7 +156,7 @@ export function buildRuntimeDrawerModel(params: {
       topicId: tid,
       topicNumber: topic?.number ?? null,
       topicTitle: topic?.title?.trim() || (topic?.number ? `T${topic.number}` : tid || '全局任务'),
-      title: timer.title?.trim() || timer.id,
+      title: sanitizeEmbeddedPaths(timer.title?.trim() || timer.id),
       status: describeTimerStatusLabel(timer.status || ''),
       isActive: active,
       nextAt: typeof timer.next_at === 'number' && Number.isFinite(timer.next_at) ? timer.next_at : null,

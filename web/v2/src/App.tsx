@@ -20,6 +20,8 @@ import {
 } from '@v2/net';
 import { EntityStore, StoreProvider } from '@v2/store';
 import {
+  applyDensityToDocument,
+  applyThemeToDocument,
   readStoredDensityMode,
   readStoredThemePreference,
   resolveEffectiveTheme,
@@ -59,6 +61,8 @@ function createInitialStore(): EntityStore {
   const pref = readStoredThemePreference();
   const resolved = resolveEffectiveTheme(pref);
   const density = readStoredDensityMode();
+  applyThemeToDocument(pref, resolved, { persist: false });
+  applyDensityToDocument(density, { persist: false });
   return new EntityStore(resolved, {
     initialThemePreference: pref,
     initialDensity: density,
