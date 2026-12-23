@@ -1326,6 +1326,15 @@ class HubPageApiE2ETest(unittest.TestCase):
         self.assertTrue(any(f.get("t") == "bridge" and f.get("online") is False for f in sent_b))
         hub.check_bridge_liveness(now=now_t + 35.0)
         self.assertTrue(any(f.get("t") == "bridge" and f.get("online") is False for f in sent_a))
+
+        # 2c) A healthy bridge still pushes each new heartbeat (the page calls it offline once ``at`` is 30s old),
+        # and re-checking an unchanged heartbeat pushes nothing.
+        sent_a.clear()
+        for beat in (40.0, 50.0, 60.0):
+            cur_a.bridge_doc = {"ts": now_t + beat, "version": "v1", "copy_ok_at": now_t + beat, "reconcile_degraded": False}
+            hub._maybe_broadcast_bridge(cur_a, now=now_t + beat)
+            hub.check_bridge_liveness(now=now_t + beat + 5.0)
+        self.assertEqual([(f["online"], f["at"]) for f in sent_a], [(True, now_t + 40.0), (True, now_t + 50.0), (True, now_t + 60.0)])
         hub.sessions.discard(sess_a)  # type: ignore[arg-type]
 
         # 3) HubServer.start() binds sockets BEFORE slow code_hash() finishes on shared disk.

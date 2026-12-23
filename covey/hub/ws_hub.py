@@ -519,7 +519,8 @@ class WsHub:
         frame: dict[str, object] = {"t": "bridge", **status}
         if cursor.bot_id:
             frame["bot_id"] = cursor.bot_id
-        health_key = (status["online"], status["version"], status["reconcile_degraded"])
+        # The page ages ``at`` by itself, so every new heartbeat must reach it, not only health transitions.
+        health_key = (status["online"], status["at"], status["version"], status["reconcile_degraded"])
         return frame, health_key
 
     def _maybe_broadcast_bridge(self, cursor: _BotCursor, now: float | None = None) -> None:
@@ -534,7 +535,7 @@ class WsHub:
                 session.enqueue_json(frame)
 
     def check_bridge_liveness(self, now: float | None = None) -> None:
-        """Re-evaluate cached bridge heartbeats and push ``bridge`` frames on online/health transitions."""
+        """Re-evaluate cached bridge heartbeats so a silent bridge is pushed as offline without a new heartbeat."""
         current = time.time() if now is None else float(now)
         for cursor in list(self._cursors.values()):
             self._maybe_broadcast_bridge(cursor, now=current)
