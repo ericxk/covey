@@ -85,7 +85,11 @@ def model_specs(gateway, rows: dict, default_model: str = "", default_effort: st
             upstream_id=uid if uid != model_id else "",
         ))
         seen.add(model_id)
-    if default_model and default_model not in seen:
+    if default_model and default_model in seen:
+        # Antigravity's /v1beta/models client truncates past 32 expanded model-effort entries;
+        # keep the active turn's model first so tail catalog models stay selectable.
+        specs = [s for s in specs if s.id == default_model] + [s for s in specs if s.id != default_model]
+    elif default_model:
         uid = connection.resolve_upstream_model(gateway, default_model, catalog_rows=rows)
         default_ctx = 1048576 if "gemini" in default_model.lower() else 200000
         specs.insert(0, ModelSpec(

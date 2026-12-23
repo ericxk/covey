@@ -231,6 +231,22 @@ class GatewayTests(AcmeTestCase):
         self.assertEqual(specs[0].efforts, ("none", "minimal", "high"))
         self.assertEqual(agy_auto_compact_override(specs, "ctx-1m"), "512K")
 
+    def test_model_specs_places_active_default_model_first(self):
+        from covey.backends.gateway.catalog import model_specs
+
+        listed = connection.parse_catalog([
+            {"id": f"m-{i}", "protocol": "openai-responses",
+             "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high", "xhigh")]}
+            for i in range(12)
+        ], connection.RESPONSES)
+        gw = gateways.parse("many", {
+            "display": "Many", "prefix": "many/", "base_url": "https://many.example.com",
+            "key_env": "MANY_KEY", "protocols": ["openai-responses"],
+        }, "")
+        specs = model_specs(gw, listed, default_model="m-11", default_effort="high")
+        self.assertEqual(specs[0].id, "m-11")
+        self.assertEqual([s.id for s in specs], ["m-11", *(f"m-{i}" for i in range(11))])
+
     def test_key_comes_from_the_environment_or_an_owner_only_file(self):
         self.assertEqual(connection.api_key(acme_gateway()), KEY)
         del os.environ["ACME_API_KEY"]
