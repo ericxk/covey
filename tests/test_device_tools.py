@@ -17,7 +17,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import REPO, make_context
+from support import make_context
+from support.checkout import local_checkout
 from covey.backends.agy import bridge as agy_bridge
 from covey.backends.agy import home as agy_home
 from covey.backends.claude.argv import NO_MCP, stream_argv
@@ -340,7 +341,7 @@ class AttachmentsTest(Case):
                 self.assertNotIn("allowNonWorkspaceAccess", " ".join(agy_home.settings_args(ctx)))
 
     def test_the_reader_refuses_to_start_with_nothing_to_read(self):
-        done = subprocess.run([sys.executable, str(REPO / "bin" / "covey_workspace_reader.py")], input="", text=True, capture_output=True, timeout=30)
+        done = subprocess.run([sys.executable, "-B", str(local_checkout() / "bin" / "covey_workspace_reader.py")], input="", text=True, capture_output=True, timeout=30)
         self.assertEqual(done.returncode, 2)
 
 
