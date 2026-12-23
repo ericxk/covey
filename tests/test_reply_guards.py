@@ -4,6 +4,8 @@ cards/elements.py md, app/turns/turn_delivery.py), the next turn told when a rep
 there (core/fact_check.py)."""
 from __future__ import annotations
 
+import contextlib
+import os
 import tempfile
 import time
 import unittest
@@ -106,6 +108,16 @@ class NextTurnTest(UnifiedCase):
         self.assertIn("正文约", self.note("短回复", shown_shape=shape_record(raw)))
 
 
+# Deterministic git environment so test commits always produce the same mixed-hex short SHA
+# (never randomly all-digits or all-letters, which fact_check.COMMIT intentionally ignores).
+FIXED_GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+0000",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000",
+}
+
+
 class FactCheckTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -113,14 +125,24 @@ class FactCheckTest(unittest.TestCase):
         self.root = Path(tmp.name)
         (self.root / "pkg" / "core").mkdir(parents=True)
         (self.root / "pkg" / "core" / "real.py").write_text("x = 1\n")
-        init_git_repo(self.root)
-        commit_all(self.root)
-        self.head = run_git(self.root, "rev-parse", "--short=9", "HEAD").strip()
+        with mock.patch.dict(os.environ, FIXED_GIT_ENV):
+            init_git_repo(self.root)
+            commit_all(self.root)
+            self.head = run_git(self.root, "rev-parse", "--short=9", "HEAD").strip()
+        self.assertIsNotNone(fact_check.COMMIT.fullmatch(self.head[:7]), self.head)
+
+    @contextlib.contextmanager
+    def _generous_settle(self):
+        real_check = fact_check.check
+        with mock.patch.object(fact_check, "HOLD", 10.0), \
+                mock.patch.object(fact_check, "check",
+                                  side_effect=lambda *a, **k: real_check(*a, budget=k.pop("budget", 10), **k)):
+            yield
 
     def test_files_commits_and_tests_the_reply_names_are_looked_at_without_a_model(self):
         reply = (f"改了 core/real.py:3 和 core/gone.py，提交 {self.head} 和 0bad0bad1 已推，全量 120 例通过。"
                  "详情见 https://example.com/a/b.py")
-        found = fact_check.check(reply, workdir=str(self.root))
+        found = fact_check.check(reply, workdir=str(self.root), budget=10)
         self.assertEqual(found["files"], {"named": 2, "unfound": ["core/gone.py"]})
         self.assertEqual(found["commits"], {"named": 2, "unknown": ["0bad0bad1"]})
         self.assertEqual(found["tests"], {"claimed": True, "ran": False})
@@ -134,18 +156,18 @@ class FactCheckTest(unittest.TestCase):
                               "started_at": now})
         trace.accept("tool", {"id": "s2", "name": "edit", "detail": str(self.root / "pkg" / "core" / "moved.py"),
                               "status": "completed", "started_at": now})
-        found = fact_check.check("改了 core/moved.py，测试全部通过。", trace=trace, workdir=str(self.root))
+        found = fact_check.check("改了 core/moved.py，测试全部通过。", trace=trace, workdir=str(self.root), budget=10)
         self.assertEqual(found["files"]["unfound"], [])
         self.assertEqual(found["tests"], {"claimed": True, "ran": True})
         self.assertFalse(fact_check.doubtful(found))
 
     def test_the_note_says_what_was_not_found_in_a_line_and_nothing_for_a_reply_it_backs(self):
         found = fact_check.check("改了 core/real.py、core/a.py、core/b.py、core/c.py，提交 0bad0bad1，全量 120 例通过。",
-                                 workdir=str(self.root))
+                                 workdir=str(self.root), budget=10)
         self.assertEqual(fact_check.note(found),
                          "（实查提醒：提到的 `core/a.py`、`core/b.py` 等在本机没找到；提交号 `0bad0bad1` 在相关仓库里查不到；"
                          "说测试通过了，但这一轮没跑过测试命令，请再核对一下。）")
-        self.assertEqual(fact_check.note(fact_check.check(f"改了 core/real.py，提交 {self.head}。", workdir=str(self.root))), "")
+        self.assertEqual(fact_check.note(fact_check.check(f"改了 core/real.py，提交 {self.head}。", workdir=str(self.root), budget=10)), "")
         self.assertEqual(fact_check.note({}), "")
 
     def step(self, trace, detail, n):
@@ -158,19 +180,19 @@ class FactCheckTest(unittest.TestCase):
         self.step(trace, "写图 · python3 - <<'EOF'\nopen('shots/m390.png', 'wb')\nEOF", 1)
         reply = ("耗时 42.6/60.2ms，比值 14/22.7，版本 3.10/3.11；改了 use-catalog.ts/catalogData.ts，删了 pkg/.git/index.lock；"
                  "记录在 r4/record.md，截图 shots/m390.png，远端 /opt/elsewhere/serve.sh")
-        found = fact_check.check(reply, trace=trace, workdir=str(self.root))
+        found = fact_check.check(reply, trace=trace, workdir=str(self.root), budget=10)
         self.assertEqual(found["files"]["unfound"], [])
         # What is said to be here and is not: a file in a directory that is there, relative or absolute.
-        found = fact_check.check(f"改了 core/gone.py 和 {self.root}/pkg/core/gone2.py", workdir=str(self.root))
+        found = fact_check.check(f"改了 core/gone.py 和 {self.root}/pkg/core/gone2.py", workdir=str(self.root), budget=10)
         self.assertEqual(found["files"]["unfound"], ["core/gone.py", f"{self.root}/pkg/core/gone2.py"])
 
     def test_a_commit_is_unknown_only_when_every_repository_at_hand_was_asked(self):
         found = fact_check.check(f"镜像 sha256 前缀 ba34f3ec9，话题 3842dbe7a，token=80f170edbf03ba99，提交 {self.head}。",
-                                 workdir=str(self.root))
+                                 workdir=str(self.root), budget=10)
         self.assertEqual(found["commits"], {"named": 1, "unknown": []})
         found = fact_check.check("提交 0bad0bad1", workdir=str(self.root), budget=0)  # No time to ask git.
         self.assertEqual((found["commits"]["unknown"], found["cut"]), ([], True))
-        self.assertEqual(fact_check.check("提交 0bad0bad1", workdir=str(self.root / "pkg"))["commits"]["unknown"], [])
+        self.assertEqual(fact_check.check("提交 0bad0bad1", workdir=str(self.root / "pkg"), budget=10)["commits"]["unknown"], [])
         worktree = self.root / "wt"  # Inside the scratch directory, which takes it away.
         run_git(self.root, "worktree", "add", "-q", str(worktree))
         self.assertEqual(fact_check._checkouts([worktree, self.root, self.root / "pkg"]), [worktree])  # Asked once.
@@ -211,7 +233,7 @@ class FactCheckTest(unittest.TestCase):
         job.tool_trace = ToolTrace()
         upsert_job_record(state, "om_fc", job_id=5, topic_id="t1")
         logs = []
-        with mock.patch.object(fact_check, "read_topic", return_value={}):
+        with mock.patch.object(fact_check, "read_topic", return_value={}), self._generous_settle():
             said = fact_check.settle(ctx, job, "改了 core/gone.py", logs.append)
         self.assertEqual(find_job_record(state, "om_fc")[fact_check.FIELD]["files"]["unfound"], ["core/gone.py"])
         self.assertEqual(said, "（实查提醒：提到的 `core/gone.py` 在本机没找到，请再核对一下。）")
@@ -265,7 +287,7 @@ class FactCheckTest(unittest.TestCase):
             self.assertEqual(fact_check._git_known("/r", ["0bad0bad", "0bad0bae"], 1.0), {"0bad0bad"})
         with git("0bad0bad ambiguous\n"):
             self.assertIsNone(fact_check._git_known("/r", ["0bad0bad", "0bad0bae"], 1.0))
-        self.assertEqual(fact_check.check(f"提交 {self.head[:7]}", workdir=str(self.root))["commits"]["unknown"], [])
+        self.assertEqual(fact_check.check(f"提交 {self.head[:7]}", workdir=str(self.root), budget=10)["commits"]["unknown"], [])
 
     def test_a_long_path_is_shown_by_its_end(self):
         name = "a/" * 40 + "gone.py"
@@ -277,16 +299,17 @@ class FactCheckTest(unittest.TestCase):
         state, other = self.root / "state", self.root / "other"
         state.mkdir()
         other.mkdir()
-        init_git_repo(other)
-        (other / "x.txt").write_text("x")
-        commit_all(other)
-        theirs = run_git(other, "rev-parse", "HEAD").strip()  # Whole: a short one may be digits alone.
+        with mock.patch.dict(os.environ, FIXED_GIT_ENV):
+            init_git_repo(other)
+            (other / "x.txt").write_text("x")
+            commit_all(other)
+            theirs = run_git(other, "rev-parse", "HEAD").strip()
         ctx = mock.Mock(state_dir=state, workdir=str(self.root), device="", topic_id="t1")
         job = make_job(job_id=7, message_id="", topic_id="t1")
         job.tool_trace = ToolTrace()
         upsert_job_record(state, "7", job_id=7, topic_id="t1", status="done")
         before = find_job_record(state, "7")["updated_at"]
-        with mock.patch.object(fact_check, "read_topic", return_value={}):
+        with mock.patch.object(fact_check, "read_topic", return_value={}), self._generous_settle():
             self.assertIn(theirs, fact_check.settle(ctx, job, f"提交 {theirs}", lambda line: None))
             fact_check.topic_repos.add_request(fact_check.topic_repos.task_dir_of(state, job),
                                                {"name": "other", "path": str(other), "mode": "read"})

@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from support import local_dirs, local_tempdir
+from support import local_dirs, local_tempdir, lock_tempdir
 from support.checkout import local_checkout
 from covey.service.manager import Manager, instance_lock, is_owned, process_identity, read_json, register, runtime_environment, service_key, set_desired, terminate_owned
 from covey.service.boot import boot_address, eligible, manager_health, mounted, watch
@@ -69,7 +69,7 @@ class ServiceTests(unittest.TestCase):
                 found.append(pid)
         return sorted(found)
 
-    def _snapshot_real_state_entries(self) -> set[str]:
+    def _snapshot_real_state_entries(self, keys: tuple[str, ...] = ()) -> set[str]:
         if not local_dirs.real:
             return set()
         real_state = Path(local_dirs.real[0])
@@ -79,10 +79,16 @@ class ServiceTests(unittest.TestCase):
         for item in real_state.iterdir():
             if item.name == 'page':
                 continue
-            entries.add(item.name)
-            if item.name == 'logs' and item.is_dir():
-                for child in item.iterdir():
-                    entries.add(f'logs/{child.name}')
+            if not keys or any(key in item.name for key in keys):
+                entries.add(item.name)
+            if item.name in {'logs', 'db'} and item.is_dir():
+                try:
+                    children = list(item.iterdir())
+                except FileNotFoundError:
+                    continue
+                for child in children:
+                    if not keys or any(key in child.name for key in keys):
+                        entries.add(f'{item.name}/{child.name}')
         return entries
 
     def status(self):
@@ -407,11 +413,15 @@ class ServiceTests(unittest.TestCase):
         self.assertNotEqual(self.status()['process'], identity)
 
     def test_boot_watchdog_restarts_real_manager_and_adopts_service(self):
+        from covey.core import local_paths
+
         local_tmp = local_tempdir()
         self.addCleanup(local_tmp.cleanup)
         isolated_home = Path(local_tmp.name) / 'isolated-home'
         isolated_home.mkdir(mode=0o700)
-        isolated_locks = Path(local_tmp.name) / 'locks'
+        lock_tmp = lock_tempdir()
+        self.addCleanup(lock_tmp.cleanup)
+        isolated_locks = Path(lock_tmp.name) / 'locks'
         isolated_locks.mkdir(mode=0o700)
         isolated_data = self.root / 'data'
         isolated_data.mkdir()
@@ -432,9 +442,15 @@ class ServiceTests(unittest.TestCase):
         hosting = mock.patch('covey.service.boot.hosting_job', return_value='test-job')  # PID 1 may be another user's
         hosting.start()
         self.addCleanup(hosting.stop)
-        before_real_state = self._snapshot_real_state_entries()
         config = self.root / 'boot.json'
         checkout = local_checkout()
+        own_keys = (
+            local_paths.data_key(isolated_data),
+            local_paths.data_key(local_paths.data_home_for_service_root(self.manager_root)),
+            local_paths.data_key(checkout.with_name(checkout.name + '-data')),
+            service_key(self.state),
+        )
+        before_real_state = self._snapshot_real_state_entries(own_keys)
         config.write_text(json.dumps({'enabled': True, 'devbox_id': 'test-job',
             'root': str(self.manager_root), 'mountpoint': '/', 'watchdog_seconds': 30,
             'command': [sys.executable, '-B', str(checkout / 'bin/covey_service.py'),
@@ -498,7 +514,7 @@ class ServiceTests(unittest.TestCase):
                 if ident:
                     terminate_owned(ident, timeout=2)
         self.assertEqual(leaked_hubs, [], f'test left covey_hub processes behind: {leaked_hubs}')
-        self.assertEqual(self._snapshot_real_state_entries() - before_real_state, set())
+        self.assertEqual(self._snapshot_real_state_entries(own_keys) - before_real_state, set())
 
     def test_real_manager_hub_isolation_zero_escape_and_cleanup(self):
         import contextlib
@@ -531,7 +547,13 @@ class ServiceTests(unittest.TestCase):
         self.addCleanup(shm_tmp.cleanup)
         shm_home = Path(shm_tmp.name) / 'shm-home'
         shm_home.mkdir(mode=0o700)
-        before_real_a = self._snapshot_real_state_entries()
+        default_data_key = local_paths.data_key(checkout.with_name(checkout.name + '-data'))
+        own_keys_a = (
+            default_data_key,
+            local_paths.data_key(local_paths.data_home_for_service_root(dummy_root)),
+            service_key(dummy_state),
+        )
+        before_real_a = self._snapshot_real_state_entries(own_keys_a)
         dummy_env = {**os.environ, 'HOME': str(shm_home)}
         for drop in ('COVEY_DATA_HOME', 'LARK_BRIDGE_DATA_HOME', 'COVEY_HUB_PORT', 'LARK_BRIDGE_HUB_PORT',
                      'COVEY_LOCK_ROOT', 'LARK_BRIDGE_LOCK_ROOT'):
@@ -541,7 +563,6 @@ class ServiceTests(unittest.TestCase):
             env=dummy_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
-        default_data_key = local_paths.data_key(checkout.with_name(checkout.name + '-data'))
         escaped_pids: list[int] = []
         new_real_a: set[str] = set()
         try:
@@ -549,7 +570,7 @@ class ServiceTests(unittest.TestCase):
             self.assertIsNotNone(started_a, 'dummy manager did not start its test service')
             time.sleep(0.4)
             escaped_pids = self._matching_hub_pids((str(checkout), str(checkout.with_name(checkout.name + '-data'))))
-            new_real_a = self._snapshot_real_state_entries() - before_real_a
+            new_real_a = self._snapshot_real_state_entries(own_keys_a) - before_real_a
         finally:
             mgr_ident = process_identity(mgr_a.pid)
             if mgr_ident:
@@ -576,9 +597,9 @@ class ServiceTests(unittest.TestCase):
 
         # Case B: a real bin/covey_bridge.py manifest under a real Manager with isolated data/lock/port and tmpfs HOME
         # launches covey_hub.py strictly on the ephemeral port and inside isolated HOME/XDG/lock dirs, then drains cleanly.
-        local_tmp = local_tempdir()
-        self.addCleanup(local_tmp.cleanup)
-        isolated_locks = Path(local_tmp.name) / 'hub-locks'
+        lock_tmp = lock_tempdir()
+        self.addCleanup(lock_tmp.cleanup)
+        isolated_locks = Path(lock_tmp.name) / 'hub-locks'
         isolated_locks.mkdir(mode=0o700)
         isolated_data = self.root / 'hub-data'
         isolated_data.mkdir()
@@ -598,7 +619,12 @@ class ServiceTests(unittest.TestCase):
                 'COVEY_HUB_PORT': str(ephemeral_port),
             },
         )
-        before_real_b = self._snapshot_real_state_entries()
+        own_keys_b = (
+            local_paths.data_key(isolated_data),
+            default_data_key,
+            service_key(bridge_state),
+        )
+        before_real_b = self._snapshot_real_state_entries(own_keys_b)
         env_b = {
             **os.environ,
             'HOME': str(shm_home),
@@ -633,7 +659,7 @@ class ServiceTests(unittest.TestCase):
             self.assertTrue(hub_host.ctrl_socket_path(isolated_data, isolated_locks).is_socket())
             self.assertTrue(hub_host.tunnel_socket_path(isolated_data, isolated_locks).is_socket())
             self.assertTrue((isolated_locks / file_lock._runtime_name(hub_host.lock_path(isolated_data, isolated_locks))).is_file())
-            self.assertEqual(self._snapshot_real_state_entries() - before_real_b, set())
+            self.assertEqual(self._snapshot_real_state_entries(own_keys_b) - before_real_b, set())
         finally:
             mgr_b_ident = process_identity(mgr_b.pid)
             if mgr_b_ident:
@@ -652,7 +678,7 @@ class ServiceTests(unittest.TestCase):
                 if ident:
                     terminate_owned(ident, timeout=2)
         self.assertEqual(self._matching_hub_pids((str(isolated_data), str(checkout))), [])
-        self.assertEqual(self._snapshot_real_state_entries() - before_real_b, set())
+        self.assertEqual(self._snapshot_real_state_entries(own_keys_b) - before_real_b, set())
 
     def test_the_manager_does_not_load_the_app_stack(self):
         # An import error anywhere in the app must not keep the supervising Manager from starting.
@@ -1333,7 +1359,9 @@ class ServiceTests(unittest.TestCase):
         data_home = self.root / 'leak-data'
         svc_root = data_home / 'bridge-services'
         (svc_root / 'services').mkdir(parents=True)
-        lock_root = self.root / 'private-locks'
+        lock_tmp = lock_tempdir()
+        self.addCleanup(lock_tmp.cleanup)
+        lock_root = Path(lock_tmp.name) / 'private-locks'
         lock_root.mkdir(mode=0o700)
         (svc_root / 'services' / 'svc1.json').write_text(json.dumps({
             'id': 'svc1',

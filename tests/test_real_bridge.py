@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import local_tempdir
+from support import local_tempdir, lock_tempdir
 from support.processes import leftover_check, wait_gone
 from support.real_bridge import RealBridge
 
@@ -105,24 +105,61 @@ class RealBridgeTest(unittest.TestCase):
 
 
 class LocalTempdirTest(unittest.TestCase):
-    def test_memory_and_network_disks_are_passed_over(self):
-        with mock.patch.dict(os.environ, {"BRIDGE_TEST_EXEC_TMPDIR": "/on/nfs"}), \
-                mock.patch.object(tempfile, "gettempdir", return_value="/on/tmpfs"):
-            disks = {"/on/nfs": ("network", False), "/on/tmpfs": ("memory", True)}
+    def test_memory_network_and_unsticky_ancestors_are_passed_over(self):
+        from covey.core import file_lock
+
+        parent = "/var/tmp" if Path("/var/tmp").is_dir() else None
+        with tempfile.TemporaryDirectory(dir=parent) as base:
+            safe_exec = Path(base) / "safe-exec"
+            safe_exec.mkdir(mode=0o700)
+            unsticky = Path(base) / "unsticky"
+            unsticky.mkdir()
+            os.chmod(unsticky, 0o777)
+            under_unsticky = unsticky / "exec"
+            under_unsticky.mkdir(mode=0o700)
+
+            exec_str, unsticky_str = str(safe_exec), str(under_unsticky)
+            disks = {exec_str: ("network", False), unsticky_str: ("local", False), "/on/tmpfs": ("memory", True)}
 
             def inspect(place):
                 tier, noexec = disks.get(str(place), ("local", False))
                 return SimpleNamespace(tier=tier, noexec=noexec, writable=True)
 
-            with mock.patch.object(fs, "inspect", inspect), mock.patch.object(tempfile, "TemporaryDirectory") as made:
+            with mock.patch.dict(os.environ, {"BRIDGE_TEST_EXEC_TMPDIR": exec_str}), \
+                    mock.patch.object(tempfile, "gettempdir", return_value="/on/tmpfs"), \
+                    mock.patch.object(fs, "inspect", inspect), \
+                    mock.patch.object(tempfile, "TemporaryDirectory") as made:
                 local_tempdir()
                 made.assert_called_once_with(dir="/var/tmp")
-                disks["/on/nfs"] = ("local", False)
+                disks[exec_str] = ("local", False)
                 local_tempdir()
-                made.assert_called_with(dir="/on/nfs")
-                disks.update({"/on/nfs": ("network", False), "/var/tmp": ("local", True)})
+                made.assert_called_with(dir=exec_str)
+                disks.update({exec_str: ("network", False), "/var/tmp": ("local", True)})
                 with self.assertRaisesRegex(RuntimeError, "BRIDGE_TEST_EXEC_TMPDIR"):
                     local_tempdir()
+
+            # A directory under an unsticky world-writable ancestor (like /tmp mode 0777) is skipped,
+            # even when the leaf directory itself is 0700 and on a local executable disk.
+            disks["/var/tmp"] = ("local", False)
+            with mock.patch.dict(os.environ, {"BRIDGE_TEST_EXEC_TMPDIR": unsticky_str}), \
+                    mock.patch.object(tempfile, "gettempdir", return_value=unsticky_str), \
+                    mock.patch.object(fs, "inspect", inspect), \
+                    mock.patch.object(tempfile, "TemporaryDirectory") as made:
+                local_tempdir()
+                made.assert_called_once_with(dir="/var/tmp")
+                os.chmod(unsticky, 0o1777)
+                local_tempdir()
+                made.assert_called_with(dir=unsticky_str)
+
+            # lock_tempdir() returns a directory whose ancestors always pass file_lock.open_root().
+            os.chmod(unsticky, 0o777)
+            with mock.patch.dict(os.environ, {"BRIDGE_TEST_EXEC_TMPDIR": unsticky_str}), \
+                    mock.patch.object(tempfile, "gettempdir", return_value=unsticky_str):
+                with lock_tempdir() as lock_base:
+                    locks = Path(lock_base) / "locks"
+                    locks.mkdir(mode=0o700)
+                    with mock.patch.dict(os.environ, {file_lock.LOCK_ROOT_ENV: str(locks)}):
+                        os.close(file_lock.open_root())
 
 
 if __name__ == "__main__":

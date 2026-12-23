@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -249,17 +250,51 @@ def exec_tempdir() -> tempfile.TemporaryDirectory:
     return tempfile.TemporaryDirectory(dir=os.environ.get("BRIDGE_TEST_EXEC_TMPDIR") or None)
 
 
+def _safe_lock_ancestor(place: str | os.PathLike[str]) -> bool:
+    """Whether ``place`` and every ancestor satisfy ``core/file_lock.py`` ``_open_root`` (owner and sticky bit)."""
+    try:
+        found = Path(place).resolve()
+        if not found.is_dir():
+            return False
+        euid = os.geteuid()
+        for folder in (found, *found.parents):
+            info = folder.stat()
+            if info.st_uid not in {0, euid} or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def lock_tempdir() -> tempfile.TemporaryDirectory:
+    """A short host-local temporary directory whose ancestors satisfy ``core/file_lock.py`` ``_open_root``.
+
+    Prefers ``/dev/shm`` when writable and sticky-safe (short paths for Unix domain sockets, matching production
+    ``COVEY_LOCK_ROOT``), then ``tempfile.gettempdir()``, then ``/var/tmp``.
+    """
+    from covey.state import fs
+
+    for place in ("/dev/shm", tempfile.gettempdir(), "/var/tmp"):
+        if place and _safe_lock_ancestor(place):
+            disk = fs.inspect(place)
+            if disk.tier in {"local", "memory"} and disk.writable:
+                return tempfile.TemporaryDirectory(prefix="covey-lk-", dir=str(Path(place).resolve()))
+    raise RuntimeError("no host-local temporary directory with safe ancestors for COVEY_LOCK_ROOT")
+
+
 def local_tempdir() -> tempfile.TemporaryDirectory:
     """A temporary directory on a disk of this machine's own, whose files may be executed: one to use as HOME.
 
     Covey keeps its caches and logs under HOME only when that is such a disk, and in the account's real home otherwise
     (core/local_paths.py ``real_home``). The usual temporary directory often is none: /dev/shm under ``scripts/test_map.py``,
-    a network disk where TMPDIR names one, which ``exec_tempdir`` then does as well.
+    a network disk where TMPDIR names one, which ``exec_tempdir`` then does as well. Nor one below a folder others may
+    replace it in (such as ``/tmp`` without its sticky bit): a lock directory made there is refused
+    (core/file_lock.py ``_open_root``).
     """
     from covey.state import fs
 
     for place in (os.environ.get("BRIDGE_TEST_EXEC_TMPDIR"), tempfile.gettempdir(), "/var/tmp"):
-        if place and (disk := fs.inspect(place)).tier == "local" and disk.writable and not disk.noexec:
+        if place and (disk := fs.inspect(place)).tier == "local" and disk.writable and not disk.noexec and _safe_lock_ancestor(place):
             return tempfile.TemporaryDirectory(dir=place)
     raise RuntimeError("no temporary directory on a disk of this machine's own: name one in BRIDGE_TEST_EXEC_TMPDIR")
 
