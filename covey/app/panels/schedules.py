@@ -89,6 +89,7 @@ WAKE_CHECK = ("[Bridge 周期任务] 用户设的周期任务「{title}」的条
 PENDING_NOTE = "条件 {at} 就满足了，那时上一次还没跑完，等它跑完才起这一轮。"
 PAUSED = "检查命令连着出错 {n} 次：{said}"
 PAUSED_LINE = "⚠️ 周期任务「{title}」的检查命令连着出错 {n} 次，已停用：{said}。在网页「周期任务」里改好命令再启用，或跟管家说。"
+FAILED_LINE = "⚠️ 静默周期任务「{title}」到点未能启动：{why}。可在网页「周期任务」查看详情。"
 FIRES_PER_HOUR, FIRES_ALL_PER_HOUR = 6, 30  # Turns a 条件触发 may start in an hour: of one schedule, of all.
 LIMITED = "这一小时已经触发 {n} 次，这次不起"
 
@@ -201,14 +202,16 @@ def pinned(state, record) -> str:
 
 def silent(delivery) -> bool:
     """Whether a quiet schedule turn's reply is held back from Feishu: a turn started by a ``quiet=True`` schedule
-    (or its automatic retry), finished ``done`` with a completed verified reply, whose checkpoint did not explicitly
-    set ``"notify_user": true``. Never raises."""
+    (or its automatic retry, never a manual owner click), finished ``done`` with a completed verified reply, whose
+    checkpoint did not explicitly set ``"notify_user": true``. Never raises."""
     job, turn = delivery.job, delivery.turn
     try:
         if not records.enabled():
             return False
         if (turn.status != "done" or getattr(turn, "verified_delivery", None) is None
                 or getattr(turn.verified_outcome, "status", "") != "completed"):
+            return False
+        if not records.is_quiet_message(job_field(job, "message_id")) and not records.is_auto_retry(job):
             return False
         state = Path(delivery.ctx.state_dir)
         if not records.is_quiet_job(state, job):
@@ -579,6 +582,16 @@ class Schedules:
         except Exception as exc:  # noqa: BLE001 - the page says it
             self.runtime.log(f"schedule paused line not sent id={record.get('id')}: {type(exc).__name__}")
 
+    def tell_failed(self, record, due, why) -> None:
+        """The owner told at the top level when a quiet schedule failed before queueing (normal ones already sent ``shown``)."""
+        try:
+            base = self.topics.apps[self.topics.default].harness.context
+            line = FAILED_LINE.format(title=record.get("title") or "", why=cut(why or "原因未知", 120))
+            self.messenger.send_text(base.profile, str(record.get("chat_id") or ""), line,
+                                     self.voice.safe_key(f"schedule-failed-{record['id']}-{int(due)}"))
+        except Exception as exc:  # noqa: BLE001 - the run record still says why
+            self.runtime.log(f"schedule failed line not sent id={record.get('id')}: {type(exc).__name__}")
+
     def close(self) -> None:
         """The Bridge stops (app/unified.py stop_children): no check starts, and the ones running are stopped (not written)."""
         with self.lock:
@@ -624,6 +637,8 @@ class Schedules:
         except Exception as exc:  # noqa: BLE001 - the run says it; nothing is sent again
             queued, why = "", f"排的时候出错：{type(exc).__name__}"
         self.settle(state, sid, due, queued, why)
+        if not queued and record.get("quiet"):
+            self.tell_failed(record, due, why)
         self.runtime.log(f"schedule {'queued' if queued else 'not queued'} id={sid} due={int(due)}"
                          + (f" late missed={missed}" if late else "") + (f": {why}" if why else ""))
 

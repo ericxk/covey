@@ -49,6 +49,7 @@ LOOK_DAYS = 8  # Days a search for the next or the last time looks through: ever
 QUIET_PREFIX = "schedule-quiet-"  # Synthetic message id prefix for quiet schedule turns (no Feishu reminder sent).
 NOTIFY_FIELD = "notify_user"  # Explicit checkpoint boolean opting a quiet schedule turn into Feishu notification.
 QUIET_HOPS = 8  # Maximum retry_of hops traced when resolving whether a job came from a quiet schedule.
+AUTO_RETRY_FIELDS = ("auto_retry", "auto_continue", "auto_resume", "auto_fault", "auto_quota")
 
 
 def enabled() -> bool:
@@ -279,6 +280,17 @@ def is_quiet_message(message) -> bool:
 def notify_user(checkpoint) -> bool:
     """Whether a quiet schedule turn's checkpoint explicitly opted into Feishu notification (``"notify_user": true``)."""
     return isinstance(checkpoint, dict) and checkpoint.get(NOTIFY_FIELD) is True
+
+
+def is_auto_retry(job) -> bool:
+    """Whether ``job`` (a job or its record) is an automatic retry/continuation rather than an owner click."""
+    from covey.core.jobs import job_field
+
+    for name in AUTO_RETRY_FIELDS:
+        value = job_field(job, name)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return True
+    return False
 
 
 def _quiet_source_matches(obj) -> bool:

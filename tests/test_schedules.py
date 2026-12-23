@@ -597,7 +597,9 @@ class QuietScheduleTest(Case):
         send_text.assert_not_called()
         relay.assert_not_called()
         self.assertIn("巡检正常。", (self.state / "history.jsonl").read_text(encoding="utf-8"))
-        self.assertTrue(question_bounce.silent_wake(
+        # Quiet schedule turns must NOT be skipped by question_bounce.silent_wake, so dangling plain-text questions
+        # without a question card are bounced back instead of disappearing silently.
+        self.assertFalse(question_bounce.silent_wake(
             SimpleNamespace(state_dir=self.state), job_silent, {"phase": "完成"}, is_lead=False
         ))
 
@@ -645,12 +647,13 @@ class QuietScheduleTest(Case):
         questions4.deliver_checkpoint_questions.assert_called_once()
         send_text4.assert_called()
 
-        # 5) Auto-retry lineage: retry job pointing to quiet schedule job stays silent without notify_user.
+        # 5) Auto-retry lineage: automatic retry pointing to quiet schedule job stays silent without notify_user.
         orig_key = job_key(msg, 15)
         write_job(self.state, orig_key, message_id=msg, job_id=15, topic_id=self.root, chat_id=CHAT,
                   status="failed", turn_source=job_silent.turn_source)
         retry_job = self._quiet_job("auto-retry-15-1", job_id=16, retry_of=orig_key,
                                     checkpoint_data={"phase": "重试完成", "requires_user": False})
+        retry_job.auto_retry = 1
         self.assertTrue(records.is_quiet_job(self.state, retry_job))
         self.assertTrue(schedules.silent(SimpleNamespace(
             job=retry_job, turn=self._turn("done"), ctx=SimpleNamespace(state_dir=self.state), runtime=mock.Mock()
@@ -661,6 +664,131 @@ class QuietScheduleTest(Case):
         self.assertEqual((ok_res.errors, ok_res.notes, ok_res.data["notify_user"]), ((), (), True))
         bad_res = checkpoint_write.merged({}, {"notify_user": "yes"}, "2026-12-23T06:00:00Z")
         self.assertTrue(bad_res.errors)
+
+    def test_quiet_plain_text_question_is_bounced_by_question_bounce(self):
+        import uuid
+        from support import make_context
+        from covey.app.turns import question_bounce
+        from covey.core import question_gate
+        from covey.core.result import ExecutionOutcome, VerifiedRootReply
+
+        msg = records.quiet_message_id("abcd1234", at("2026-11-29 09:00"))
+        job = self._quiet_job(msg, job_id=31, checkpoint_data={"phase": "巡检发现异常", "requires_user": False})
+        ctx = make_context(
+            self.state, profile="prof", state_dir=self.state, topic_id=self.root,
+            reply_to_message_id="", history_path=self.state / "history.jsonl",
+        )
+        runs = SimpleNamespace(
+            runtime=SimpleNamespace(log=self.logs.append),
+            lead_turn=lambda c, j: False,
+            slim=lambda c, j: True,
+            questions=SimpleNamespace(has_open_native_questions=lambda c, jid: False),
+        )
+        ask_text = "发现两个坏节点，有两个方案：方案 A 现在重启；方案 B 等明天再重启。请你拍板选哪个方案，定了我再动手。"
+        done_outcome = ExecutionOutcome(
+            status="completed",
+            identity_confirmed=True,
+            cleanup_confirmed=True,
+            protection_confirmed=True,
+            resume_allowed=True,
+        )
+        ask_res = SimpleNamespace(
+            is_error=False,
+            text=ask_text,
+            session_id="sess-1",
+            public_reply=VerifiedRootReply(
+                backend="claude", run_id=str(uuid.uuid4()), session_id="sess-1", boundary=("u1",), message_ids=("a1",), text=ask_text
+            ),
+            outcome=done_outcome,
+        )
+        bounce = question_bounce.due(runs, ctx, job, "sess-1", ask_res)
+        self.assertIsNotNone(bounce)
+        self.assertIn(question_gate.PLAIN_ASK, bounce.reasons)
+
+        ok_text = "巡检一切正常，无需处理。"
+        ok_res = SimpleNamespace(
+            is_error=False,
+            text=ok_text,
+            session_id="sess-1",
+            public_reply=VerifiedRootReply(
+                backend="claude", run_id=str(uuid.uuid4()), session_id="sess-1", boundary=("u2",), message_ids=("a2",), text=ok_text
+            ),
+            outcome=done_outcome,
+        )
+        self.assertIsNone(question_bounce.due(runs, ctx, job, "sess-1", ok_res))
+
+    def test_quiet_manual_retry_delivers_while_auto_retry_stays_silent(self):
+        from covey.core import placement
+        from covey.core.jobs import job_key
+        from support.records import write_job
+
+        msg = records.quiet_message_id("abcd1234", at("2026-11-29 09:00"))
+        orig_key = job_key(msg, 40)
+        source = turn_source.make(
+            turn_source.SCHEDULE, asserted_by=turn_source.PARTY_OWNER, origin={"chat": CHAT, "topic": self.root}
+        )
+        write_job(self.state, orig_key, message_id=msg, job_id=40, topic_id=self.root, chat_id=CHAT,
+                  status="failed", turn_source=source)
+
+        # Manual owner click ("检查并继续"): reaction_message inherits synthetic id, all auto_* counts are 0.
+        manual_job = self._quiet_job("om_manual_click_41", job_id=41, retry_of=orig_key,
+                                     checkpoint_data={"phase": "重试成功", "requires_user": False})
+        manual_job.reaction_message = msg
+        self.assertTrue(placement.quiet(self.state, manual_job))
+        self.assertTrue(placement.cardless(self.state, manual_job))
+        self.assertTrue(placement.aside(self.state, manual_job))
+        delivery, send_text, _, _ = self._make_delivery(manual_job, self._turn("done", text="手动重试已完成，节点恢复正常。"))
+        self.assertFalse(schedules.silent(delivery))
+        with mock.patch.object(type(delivery), "texts", return_value=("手动重试已完成，节点恢复正常。", "手动重试已完成，节点恢复正常。", False)), \
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
+            delivery.deliver(None)
+        self.assertFalse(delivery.silent)
+        send_text.assert_called()
+        self.assertEqual(send_text.call_args.args[0].reply_to_message_id, "")
+
+        # Each automatic retry counter keeps the retry silent unless notify_user=True.
+        for idx, field_name in enumerate(records.AUTO_RETRY_FIELDS, start=42):
+            with self.subTest(auto_field=field_name):
+                auto_job = self._quiet_job(f"auto-retry-40-{idx}", job_id=idx, retry_of=orig_key,
+                                           checkpoint_data={"phase": "自动续跑完成", "requires_user": False})
+                auto_job.reaction_message = msg
+                setattr(auto_job, field_name, 1)
+                self.assertTrue(schedules.silent(SimpleNamespace(
+                    job=auto_job, turn=self._turn("done"), ctx=SimpleNamespace(state_dir=self.state), runtime=mock.Mock()
+                )))
+
+    def test_quiet_schedule_enqueue_failure_sends_feishu_notice(self):
+        schedules.save(
+            self.state, CHAT,
+            {"title": "静默入队失败巡检", "prompt": "检查队列", "rule": {"every": "day", "at": "09:00"}, "quiet": True},
+            by="web", now=at("2026-11-29 08:00"),
+        )
+        [record] = records.records(self.state, CHAT)
+        self.apps["claude"].submission.enqueue_chat_job = lambda *a, **k: None
+        self.tick("2026-11-29 09:00")
+        saved = self.record(record)
+        self.assertEqual(saved["runs"][0]["state"], records.FAILED)
+        self.assertEqual(saved["runs"][0]["why"], "管家没有接下这一轮")
+        self.send_text.assert_called_once()
+        _profile, chat, text, dedup_key = self.send_text.call_args.args
+        self.assertEqual(chat, CHAT)
+        self.assertIn("静默入队失败巡检", text)
+        self.assertIn("管家没有接下这一轮", text)
+        self.assertLessEqual(len(dedup_key), 50)
+
+    def test_cardless_skips_quiet_job_lookup_for_ordinary_topic_retry_chain(self):
+        from covey.core import jobs, placement
+
+        ordinary_job = {
+            "topic_id": TOPIC,
+            "chat_id": CHAT,
+            "message_id": "auto-retry-99-6",
+            "retry_of": "prev-job-key-5",
+        }
+        with mock.patch.object(jobs, "find_job_record", side_effect=AssertionError("should not read job records")) as spy:
+            self.assertFalse(placement.cardless(self.state, ordinary_job))
+            self.assertFalse(placement.quiet(self.state, ordinary_job))
+            spy.assert_not_called()
 
 
 class QuietStorageModeTest(unittest.TestCase):
@@ -703,6 +831,7 @@ class QuietStorageModeTest(unittest.TestCase):
                     retry_job = make_job(job_id=22, chat_id=CHAT, topic_id=root, message_id="auto-retry-21-1",
                                          checkpoint_path=str(cp_path))
                     retry_job.retry_of = orig_key
+                    retry_job.auto_retry = 1
                     retry_job.turn_source = source
                     self.assertTrue(placement.quiet(state, retry_job))
                     self.assertTrue(placement.cardless(state, retry_job))

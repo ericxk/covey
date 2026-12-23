@@ -187,13 +187,14 @@ def quiet(state_dir, job) -> bool:
     opens no thread under it either); a turn the butler's tools started in its topic is not. Never raises: False when
     it cannot be told."""
     try:
-        row = plan(state_dir, job).row
+        found = plan(state_dir, job)
+        row = found.row
         msg = owner_message(job)
         return row.quiet and (
             row.task_card == NONE
             or is_owner_direct_message_id(msg)
             or msg.startswith((CONTINUATION, projects.WAKE_PREFIX, web_sync.PREFIX))
-            or schedules.is_quiet_job(state_dir, job)
+            or (found.role == BUTLER_ROLE and schedules.is_quiet_job(state_dir, job))
         )
     except Exception:  # noqa: BLE001 - as before: the card at once
         return False
@@ -204,7 +205,10 @@ def cardless(state_dir, job) -> bool:
     话题区 layout, or a quiet schedule's butler turn), whatever its record says it had (a card an older release sent).
     Never raises: False when it cannot be told."""
     try:
-        return plan(state_dir, job).row.task_card == NONE or schedules.is_quiet_job(state_dir, job)
+        found = plan(state_dir, job)
+        return found.row.task_card == NONE or (
+            found.role == BUTLER_ROLE and found.row.quiet and schedules.is_quiet_job(state_dir, job)
+        )
     except Exception:  # noqa: BLE001 - as before: its card
         return False
 
