@@ -21,10 +21,9 @@ from covey.app.project import project_facts, project_lead
 from covey.app.web import web_collect as app_collect
 from covey.core import (ask_kinds, board_read, checkpoint, deliveries, desk_state, file_cache, projects, state_adapter, state_router,
                         store, topics)
-from covey.core.jobs import job_key
 from covey.core.state import write_json
 
-from test_project_lead import CHAT, LEAD, PID
+from test_project_lead import CHAT, PID
 from test_project_lead_goals import COLLAB, actions
 from test_web_sync import WebCase
 

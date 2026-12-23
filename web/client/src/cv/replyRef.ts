@@ -2,9 +2,10 @@
  * 常隔着别人的几条，看不出它回的是哪句。这里按归属把每一轮回答和它回的那句对上：
  *   - 大厅、专项的负责人对话：按话题（topic_key）对，管家的回答只认你发给管家的话，负责人的只认发给它的，不串人；
  *   - 话题页：话题里只有一路，按先后对上一句。
- * 回答就画在那句话正下面时不写（一眼就看得出）；同一句已经回过、后面又来一轮（到点回来看、后台命令跑完、检查并继续）
- * 写“同步进展 · 几点”；你没说过话的（管家派来的话题第一轮）、刚才是别人对它说的（群里同事、管家派活）不写。纯函数，单测在 scripts/room.test.mjs。 */
+ * 回答就画在那句话正下面时不写（一眼就看得出）；同一句已经回过、后面又自己醒来一轮（到点回来看、后台命令跑完）
+ * 写“同步进展 · 几点”，不是自己醒来的（isAutoAgentTurn）不写：多半是它回的那句原话不在手里这一段；你没说过话的（管家派来的话题第一轮）、刚才是别人对它说的（群里同事、管家派活）不写。纯函数，单测在 scripts/room.test.mjs。 */
 import type { TurnView } from '@shared/api.interface';
+import { isAutoAgentTurn } from './feedRows';
 import { shownText } from './topicText';
 
 /** 一轮回答上面那一行：回的是你几点说的哪句，或者是没人问、自己接着做的一轮 */
@@ -44,7 +45,8 @@ export function replyRefs(groups: readonly { owner: readonly TurnView[]; agent: 
     const p = last.get(keyOf(a));
     if (!p) continue;
     if (p.answered) {
-      out.set(a.key, { kind: 'sync', at: a.started_at ?? a.ended_at });
+      // 没有房间字段的旧行分不出是不是自己醒来，照旧写
+      if (!a.home_room || isAutoAgentTurn(a)) out.set(a.key, { kind: 'sync', at: a.started_at ?? a.ended_at });
       continue;
     }
     p.answered = true;

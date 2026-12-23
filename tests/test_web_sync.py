@@ -4563,6 +4563,46 @@ class LeadTest(WebCase):
             self.assertEqual(collector.member_ends(self.state, record), ends)
         self.assertEqual(len(collector.member_ends(self.state, record)), 2)
 
+    def archive_ends(self, count):
+        """``count`` receipts of a member's end in the project's archive, all older than the ones of its inbox."""
+        folder = project_lead.archive_dir(self.state, PID)
+        folder.mkdir(parents=True, exist_ok=True)
+        rows = [{"id": f"old-{n}", "kind": "thread_end", "text": f"T{n} 的任务 #{n} 已停止：停了", "at": T0 - 9000 + n} for n in range(count)]
+        (folder / "0001.jsonl").write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+
+    def test_an_archive_unread_at_the_first_look_is_read_at_the_next(self):
+        record = projects.read_record(self.state, PID)
+        self.archive_ends(3)
+        project_lead.add_receipt(self.state, PID, "thread_end", "T9 的任务 #9 已停止：停了", thread=OTHER, at=T0)
+        inbox = project_lead.inbox_dir(self.state, PID)
+        os.utime(inbox, (T0 - 60, T0 - 60))  # Quiet for long: what is kept of it is not looked at again.
+        collector = self.sync.collector
+        for name in ("archived", "file_cache.names"):
+            with self.subTest(unread=name):
+                target = (project_lead, "archived") if name == "archived" else (app_collect.file_cache, "names")
+                with mock.patch.object(*target, side_effect=OSError("disk")), self.assertRaises(OSError):
+                    collector.member_ends(self.state, record)
+                self.assertNotIn(PID, collector.shared.member_ends_cache)
+        self.assertEqual([words for _, words in collector.member_ends(self.state, record)], ["T0 停住了", "T1 停住了", "T2 停住了", "T9 停住了"])
+        with mock.patch.object(project_lead, "archived", side_effect=AssertionError("read again")):
+            self.assertEqual(len(collector.member_ends(self.state, record)), 4)
+
+    def test_an_archive_unread_after_a_restart_writes_over_no_line_of_the_page(self):
+        """With the inbox's ends alone every line's seq would be lower: the lines pushed so would lie over older ones, those out of
+        TURNS_KEPT for good."""
+        self.archive_ends(20)
+        project_lead.add_receipt(self.state, PID, "thread_end", "T90 的任务 #90 已停止：停了", thread=OTHER, at=T0 - 60)
+        self.history(*[line for n in range(8) for line in (("user", f"问 {n}", f"om_{n}"), ("assistant", f"答 {n}", ""))])
+        with mock.patch.object(app_collect, "TURNS_KEPT", 6):
+            rows = self.lead_turns(T0)
+            self.assertEqual(max(rows), 20 + 1 + 16)
+            shared = self.sync.collector.shared
+            for kept in (shared.member_ends_cache, shared.settled_turns, shared.lead_prefix):
+                kept.clear()  # A process started again.
+            with mock.patch.object(project_lead, "archived", side_effect=OSError("disk")):
+                self.assertEqual(self.lead_turns(T0 + 1), rows)
+            self.assertEqual(self.lead_turns(T0 + 2), rows)
+
     def test_a_leads_polished_answer_carries_its_plain_one_beside_the_full_draft(self):
         """Data contract v97 in the lead's conversation (the project page's 对话) as in a topic's."""
         self.conversation()

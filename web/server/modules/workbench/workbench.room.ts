@@ -326,7 +326,7 @@ export class RoomReads {
     };
   }
 
-  /** 增量的轮次；哪一路取满了上限，较早的就可能没带回来（truncated） */
+  /** 增量的轮次；哪一路超过了上限，较早的就没带回来（truncated）。多查一条才分得出刚好取满和超过 */
   private async deltaTurnsQuery(
     scopeKind: RoomScopeKind,
     butler: string | null,
@@ -340,10 +340,10 @@ export class RoomReads {
     const parts: Promise<RoomRow[]>[] = [];
     let truncated = false;
     const take = (query: Frag, limit: number): void => {
-      parts.push(this.db.execute(sql`${query} limit ${limit}`).then((res: unknown): RoomRow[] => {
+      parts.push(this.db.execute(sql`${query} limit ${limit + 1}`).then((res: unknown): RoomRow[] => {
         const rows: RoomRow[] = asRows<RoomRow>(res);
-        if (rows.length >= limit) truncated = true;
-        return rows;
+        if (rows.length > limit) truncated = true;
+        return rows.slice(0, limit);
       }));
     };
     if (scopeKind === 'butler') {

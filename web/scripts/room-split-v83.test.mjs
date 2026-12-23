@@ -557,7 +557,7 @@ test('纯管家房取协作：管家参与的，加上汇总方、协助方全�
   }
 });
 
-test('增量取满一路的上限时带 truncated，没取满和首屏都不带', async () => {
+test('增量超过一路的上限时带 truncated，刚好取满和首屏都不带', async () => {
   const { pg, db } = await makeDb();
   try {
     await pg.query("INSERT INTO projects(key, title, status, rev, data, updated_at) VALUES ('p1', '专项', '在做', 'r', $1::jsonb, 1)", [JSON.stringify({ title: '专项', lead_topic_key: 'L1' })]);
@@ -569,13 +569,13 @@ test('增量取满一路的上限时带 truncated，没取满和首屏都不带'
         FROM generate_series($1::int, $2::int) n`, [from, to]);
     const rooms = new RoomReads(db, new RoomReadStore(db));
     const since = '2020-01-01T00:00:00.000Z';
-    await add(1, 59);
+    await add(1, 60);
     const some = await rooms.room(since, {}, 'p1', { scope: 'lead' });
-    assert.equal(some.turns.length, 59);
-    assert.equal(some.truncated, undefined);
-    await add(60, 75);
+    assert.equal(some.turns.length, 60);
+    assert.equal(some.truncated, undefined, '刚好取满，一条没少');
+    await add(61, 61);
     const cut = await rooms.room(since, {}, 'p1', { scope: 'lead' });
-    assert.equal(cut.turns.length, 60);
+    assert.deepEqual(cut.turns.map((t) => t.seq).sort((a, b) => a - b), Array.from({ length: 60 }, (_, i) => i + 2), '多查的那一条不带回来');
     assert.equal(cut.truncated, true);
     assert.equal((await rooms.room(null, { limit: 40 }, 'p1', { scope: 'lead' })).truncated, undefined);
   } finally {

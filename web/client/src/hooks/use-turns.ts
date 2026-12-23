@@ -15,7 +15,7 @@ import {
   type TurnsWire,
 } from '@client/src/api/workbench';
 import { bootRoom, rememberRoom } from '@client/src/data/snapCache';
-import { hasOlder, mergeRoomCatchUp, mergeRoomInc, mergeRoomOlder, mergeRoomPollResult, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, resolveRoomPollStrategy, roomNeedsFullRefetch } from '@client/src/data/feedPage';
+import { hasOlder, mergeRoomCatchUp, mergeRoomInc, mergeRoomOlder, mergeRoomPollResult, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, resolveRoomPollStrategy, roomNeedsCatchUp, roomNeedsFullRefetch } from '@client/src/data/feedPage';
 import { overlayTurns, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { useFrozenExternalStore, usePaneActive, usePaneTier, type PaneTier } from '@client/src/lib/keepAlive';
 import { panePollInterval, trackFocusedQueryKey, UNFOCUSED_POLL_MS } from '@client/src/data/snapshotMerge';
@@ -307,7 +307,7 @@ export function roomViewKeys(
 /** 页面打开后从服务端拉取过房间首屏的标识，首次线上到达时整份替换冷启动 IDB 缓存，避免残留陈旧在跑行 */
 const fetchedRooms = new Set<string>();
 
-/** 连续同游标且合并结果无实质变化的次数：用于给活动房等返回重复运行行时的轮询做指数退避，一旦出现任何变化立刻清零恢复全速 */
+/** 连续取回重复内容（同游标，或截断的增量）且合并结果无实质变化的次数：用于给活动房等返回重复运行行时的轮询做指数退避，一旦出现任何变化立刻清零恢复全速 */
 const roomSameCursorStreak = new Map<string, number>();
 
 function roomBackoffInterval(base: number | false, streak: number): number | false {
@@ -359,7 +359,7 @@ export function useRoomTurns(
       const cur: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? prev;
       const scopeKey: string | null = scope === 'lead' ? viewKey : (res.butler_key ?? cur?.butler_key ?? null);
       const otherButler: boolean = scope !== 'lead' && roomNeedsFullRefetch(cur, res);
-      if (after && cur && (otherButler || res.truncated)) {
+      if (after && cur && (otherButler || roomNeedsCatchUp(cur, res))) {
         const full: RoomWire = await fetchRoom(null, { limit: roomLimit, intent: 'poll', ...baseOpts });
         const latest: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? cur;
         const mergedFull: RoomWire = otherButler
@@ -372,14 +372,14 @@ export function useRoomTurns(
       }
       const merged: RoomWire = mergeRoomPollResult(cur, res, { seeded, after, scopeKey });
       const nextCursor: string | null = res.cursor ?? after;
-      const unchangedSameCursor: boolean = Boolean(
+      const repeated: boolean = Boolean(
         after
         && nextCursor
-        && nextCursor === after
+        && (nextCursor === after || res.truncated)
         && cur
         && replaceEqualDeep(cur, merged) === cur,
       );
-      if (unchangedSameCursor) {
+      if (repeated) {
         roomSameCursorStreak.set(roomId, (roomSameCursorStreak.get(roomId) ?? 0) + 1);
       } else {
         roomSameCursorStreak.delete(roomId);

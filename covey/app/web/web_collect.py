@@ -759,7 +759,6 @@ class _LeadPrefix:
     questions_prefix: tuple
     entries: tuple
     floor: float
-    shown: frozenset
     by_message_keys: frozenset
     prefix_user_mids: frozenset
     prefix_asst_jids: frozenset
@@ -4156,14 +4155,13 @@ class Collector:
 
     # -- a project's lead ---------------------------------------------------------------------------------------------------
 
-    def _build_lead_rows(self, state, topic, paired_ordered, wakes, answered, reported, *, floor=0.0, shown=None, cut_at=None) -> tuple:
+    def _build_lead_rows(self, state, topic, paired_ordered, wakes, answered, reported, *, floor=0.0, cut_at=None) -> tuple:
         """Assemble lead history entries from an already-paired, queue-ordered sequence.
 
-        When ``cut_at`` is given, captures ``(entry_count, floor, frozenset(shown), frozenset(by_message))`` immediately after
+        When ``cut_at`` is given, captures ``(entry_count, floor, frozenset(by_message))`` immediately after
         processing index ``cut_at - 1`` so the caller can snapshot a settled prefix without re-running the loop."""
         out: list = []
         by_message: dict = {}
-        shown = set() if shown is None else shown
         waking, woke = False, ""
         snap = None
         for idx, (row, job, asked) in enumerate(paired_ordered):
@@ -4206,25 +4204,21 @@ class Collector:
                     self.mark_collab(data, mid, prompt=True)
                     out.append((at, data, None))
                 if cut_at is not None and idx + 1 == cut_at:
-                    snap = (len(out), floor, frozenset(shown), frozenset(by_message))
+                    snap = (len(out), floor, frozenset(by_message))
                 continue
             key = job_key(job.get("message_id"), job.get("job_id")) if job is not None else ""
             has_report, is_deduped = reported(key) if key else (False, False)
             if waking and (job is None or projects.woken(job) and not has_report):
                 waking = False
                 started = (wakes.get(key) or []) if key else []
-                if key:
-                    shown.add(key)  # What it started rides on its line, not a line of its own.
                 if at < floor:
                     at = floor
                 floor = max(floor, at)
                 out.append((at, wake_entry(woke, str(row.get("content") or ""), at, started), None))
                 if cut_at is not None and idx + 1 == cut_at:
-                    snap = (len(out), floor, frozenset(shown), frozenset(by_message))
+                    snap = (len(out), floor, frozenset(by_message))
                 continue
             waking = False
-            if key:
-                shown.add(key)
             if at < floor:
                 at = floor
             floor = max(floor, at)
@@ -4236,12 +4230,12 @@ class Collector:
                 self.mark_collab(data, job.get("message_id"))
             out.append((at, data, job))
             if cut_at is not None and idx + 1 == cut_at:
-                snap = (len(out), floor, frozenset(shown), frozenset(by_message))
-        return out, floor, shown, snap
+                snap = (len(out), floor, frozenset(by_message))
+        return out, floor, snap
 
     def _build_lead_prefix(self, state, project, slice_data, wakes, answered, reported, base: _LeadPrefix | None = None) -> _LeadPrefix:
         """Build or extend a ``_LeadPrefix`` over a newly settled slice of rows/records/questions."""
-        s_rows, s_paired, s_entries, s_records, s_questions, floor, shown, by_message_keys = slice_data
+        s_rows, s_paired, s_entries, s_records, s_questions, floor, by_message_keys = slice_data
         pid = str(project.get("id") or "")
         user_mids = set(base.prefix_user_mids) if base else set()
         asst_jids = set(base.prefix_asst_jids) if base else set()
@@ -4358,7 +4352,6 @@ class Collector:
             questions_prefix=(base.questions_prefix + tuple(s_questions)) if base else tuple(s_questions),
             entries=(base.entries + tuple(s_entries)) if base else tuple(s_entries),
             floor=floor,
-            shown=frozenset(shown),
             by_message_keys=(base.by_message_keys | by_message_keys) if base else by_message_keys,
             prefix_user_mids=frozenset(user_mids),
             prefix_asst_jids=frozenset(asst_jids),
@@ -4492,16 +4485,16 @@ class Collector:
             if tail_safe:
                 tail_ordered = web_pairing.order_queued_users(tail_paired) if tail_paired else []
                 delta_p, delta_r, delta_q = _find_lead_prefix_cut(tail_rows, tail_paired, tail_ordered, tail_records, tail_questions)
-                tail_entries, _, _, snap = self._build_lead_rows(
+                tail_entries, _, snap = self._build_lead_rows(
                     state, topic, tail_ordered, wakes, answered, reported,
-                    floor=cached.floor, shown=set(cached.shown), cut_at=delta_p or None,
+                    floor=cached.floor, cut_at=delta_p or None,
                 )
                 if delta_p >= 2 and snap is not None:
-                    delta_e, cut_floor, cut_shown, cut_mids = snap
+                    delta_e, cut_floor, cut_mids = snap
                     advanced = self._build_lead_prefix(
                         state, project,
                         (tail_rows[:delta_p], tail_paired[:delta_p], tail_entries[:delta_e],
-                         tail_records[:delta_r], tail_questions[:delta_q], cut_floor, cut_shown, cut_mids),
+                         tail_records[:delta_r], tail_questions[:delta_q], cut_floor, cut_mids),
                         wakes, answered, reported, base=cached,
                     )
                     self.shared.keep(self.shared.lead_prefix, topic, advanced, LEAD_PREFIX_KEPT)
@@ -4510,15 +4503,15 @@ class Collector:
             paired = list(web_pairing.pair(rows, records, questions))
             ordered = web_pairing.order_queued_users(paired)
             cut_p, cut_r, cut_q = _find_lead_prefix_cut(rows, paired, ordered, records, questions)
-            out, _, _, snap = self._build_lead_rows(
+            out, _, snap = self._build_lead_rows(
                 state, topic, ordered, wakes, answered, reported, cut_at=cut_p or None,
             )
             if cut_p >= 2 and snap is not None:
-                cut_e, cut_floor, cut_shown, cut_mids = snap
+                cut_e, cut_floor, cut_mids = snap
                 fresh = self._build_lead_prefix(
                     state, project,
                     (rows[:cut_p], paired[:cut_p], out[:cut_e],
-                     records[:cut_r], questions[:cut_q], cut_floor, cut_shown, cut_mids),
+                     records[:cut_r], questions[:cut_q], cut_floor, cut_mids),
                     wakes, answered, reported,
                 )
                 self.shared.keep(self.shared.lead_prefix, topic, fresh, LEAD_PREFIX_KEPT)
@@ -4602,7 +4595,9 @@ class Collector:
         there is still one of the lead's history), every one of them (``lead_entries``: a line that left would move the seq of
         all after it): only the receipts of a member's end, which the owner reads as they are. Built again when the inbox's
         stamp moves, which a move into the archive does (it removes the inbox's files). What does not read this time leaves the
-        ends as they last were (an archive with none before: the inbox's), and is read again at the next look."""
+        ends as they last were and is read again at the next look; with none before (the process's first look), the OSError is raised
+        and the lead's topic left out of this look (``build_each``): with the inbox's ends alone, every line's seq would be lower and
+        the page's rows written over."""
         pid = project["id"]
         folder = project_lead.inbox_dir(state, pid)
         stamp = file_stamp(folder)
@@ -4613,6 +4608,8 @@ class Collector:
         try:
             names = file_cache.names(folder)
         except OSError:
+            if kept is None:
+                raise
             return last
         seen = self.receipts.setdefault(pid, {})
         for name in names:
@@ -4626,9 +4623,9 @@ class Collector:
         except OSError as exc:
             if self.log:
                 self.log(f"web collect project inbox archive failed project={str(pid)[:12]}: {type(exc).__name__}")
-            if last:
-                return last
-            ends = {}
+            if kept is None:
+                raise
+            return last
         ends.update((row["id"], row) for row in map(seen.get, names) if row and row.get("id"))  # The inbox's copy counts.
         found = []
         for row in ends.values():

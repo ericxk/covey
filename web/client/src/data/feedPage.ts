@@ -269,11 +269,17 @@ export function dedupeRoomRunning(turns: TurnView[]): TurnView[] {
 
 /**
  * 手里那份和刚取到的最近一页之间缺了一段：这一页前面还有更早的（has_more），手里最新的常规轮次却比这一页的起点（floor）还早。
- * 两份直接并在一起，中间那段既不画，往上翻也取不到（下界沿用手里那份的）。
+ * 两份直接并在一起，中间那段既不画，往上翻也取不到（下界沿用手里那份的）。prev 先去掉这次响应说没了的行（trimRoomTurns）再传：
+ * 唯一挨得上的那行正要被删掉时，也算接不上。
  */
 function roomPageGap(prev: readonly TurnView[], res: RoomWire, pageFloor: number | undefined): boolean {
   if (res.has_more !== true || pageFloor === undefined) return false;
   return !prev.some((t: TurnView) => !isRoomPinnedTurn(t) && turnAt(t) >= pageFloor);
+}
+
+/** 手里那份去掉这次响应说没了的行：超出水位的（cutRoomTurns）和带删除墓碑的 */
+function trimRoomTurns(turns: TurnView[], res: RoomWire, scopeKey: string | null): TurnView[] {
+  return applyTurnTombstones(cutRoomTurns(turns, res.last_seq, res.last_seqs, scopeKey), res.deleted);
 }
 
 export interface MergeRoomOptions {
@@ -294,20 +300,19 @@ const sameRoomRead = (a: RoomReadMark | null | undefined, b: RoomReadMark | null
  *  轮次按 key 合并（同一轮的新内容覆盖旧的），协作按 key 合并，发件与服务端已读水位取最新的；has_more 沿用上一份。
  *  两端都有具体 butler_key 且不相等（真换了管家）时整份换掉；某次响应 butler_key 暂缺（null）或从 null 恢复时不丢弃已有历史 */
 export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire, opts: MergeRoomOptions = {}): RoomWire {
-  const { floor: _resFloor, ...cleanRes } = withoutCursor(res) as Omit<RoomWire, 'cursor' | 'deleted'> & Floor;
+  const { floor: _resFloor, truncated: _truncated, ...cleanRes } = withoutCursor(res) as Omit<RoomWire, 'cursor' | 'deleted'> & Floor;
   const incomingBase: TurnView[] = dedupeRoomRunning(applyTurnTombstones(res.turns, res.deleted));
   const initialFloor: number | undefined = roomFloorOf(res) ?? roomMinAt(incomingBase);
   if (!prev) {
     return { ...cleanRes, turns: incomingBase, cursor: null, ...(initialFloor === undefined ? {} : { floor: initialFloor }) } as RoomWire;
   }
-  if ((prev.butler_key && res.butler_key && prev.butler_key !== res.butler_key) || (opts.full && roomPageGap(prev.turns, res, initialFloor))) {
+  const butlerKey: string | null = res.butler_key ?? prev.butler_key;
+  const scopeKey: string | null = opts.scopeKey ?? butlerKey;
+  let kept: TurnView[] = trimRoomTurns(prev.turns, res, scopeKey);
+  if ((prev.butler_key && res.butler_key && prev.butler_key !== res.butler_key) || (opts.full && roomPageGap(kept, res, initialFloor))) {
     return { ...cleanRes, turns: incomingBase, cursor: null, ...(initialFloor === undefined ? {} : { floor: initialFloor }) } as RoomWire;
   }
-  const butlerKey: string | null = res.butler_key ?? prev.butler_key;
   const nextRoomRead: RoomReadMark | null | undefined = res.room_read !== undefined ? res.room_read : prev.room_read;
-  const scopeKey: string | null = opts.scopeKey ?? butlerKey;
-  let kept: TurnView[] = cutRoomTurns(prev.turns, res.last_seq, res.last_seqs, scopeKey);
-  kept = applyTurnTombstones(kept, res.deleted);
   if (opts.full) {
     const liveKeys = new Set<string>();
     const liveJobs = new Set<string>();
@@ -348,10 +353,27 @@ export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire, opts: Me
   return (hasMore === undefined ? rest : { ...rest, has_more: hasMore }) as RoomWire;
 }
 
-/** 增量被服务端截断（truncated：停很久再回来，变过的行比一次能回的多）时，用另取的最近一页补：接得上就两份都并，接不上只留最近一页 */
+/**
+ * 增量被服务端截断（truncated）时，中间会不会缺一段、要不要另取最近一页补：每一路都从最新的往回取，取满才截断，被截掉的只会比带回来的更早。
+ * 带回来的常规轮次手里都有（或比往上翻的下界还早，翻得到），就没缺。游标往前留了 60 秒，一次批量重推之后的一分钟里每次轮询都会截断，
+ * 只看 truncated 会每次都多取一页。
+ */
+export function roomNeedsCatchUp(prev: RoomWire, inc: RoomWire): boolean {
+  if (!inc.truncated) return false;
+  const held = new Set<string>(prev.turns.map((t: TurnView) => t.key));
+  const floor: number = roomFloorOf(prev) ?? roomMinAt(prev.turns) ?? 0;
+  return inc.turns.some((t: TurnView) => !isRoomPinnedTurn(t) && !held.has(t.key) && turnAt(t) >= floor);
+}
+
+/**
+ * 增量被截断、中间可能缺一段（roomNeedsCatchUp）时，用随后另取的最近一页补：接不上只留最近一页，接得上就两份都并。
+ * 页比增量后取、更新，所以后并：反过来的话，增量的旧水位会剪掉这中间新到的轮次，发件和已读也退回旧的。
+ */
 export function mergeRoomCatchUp(prev: RoomWire, inc: RoomWire, page: RoomWire, scopeKey: string | null): RoomWire {
-  const joined: RoomWire = mergeRoomInc(prev, page, { full: true, scopeKey });
-  return roomPageGap(prev.turns, page, roomFloorOf(page) ?? roomMinAt(page.turns)) ? joined : mergeRoomInc(joined, inc, { scopeKey });
+  // 接不接得上只看手里原来那份：增量先并进去就总挨得上了。删除墓碑只有增量带，页不带
+  const held: RoomWire = { ...prev, turns: applyTurnTombstones(prev.turns, inc.deleted) };
+  const gap: boolean = roomPageGap(trimRoomTurns(held.turns, page, scopeKey), page, roomFloorOf(page) ?? roomMinAt(page.turns));
+  return mergeRoomInc(gap ? held : mergeRoomInc(prev, inc, { scopeKey }), page, { full: true, scopeKey });
 }
 
 /** 大厅往上翻取到的更早一段：轮次合并，发件、协作照上一份；has_more 照这一段的；往上翻的下界到这一段的最早处 */
