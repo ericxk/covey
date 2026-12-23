@@ -202,6 +202,7 @@
     "test:catalog": "node --import ./scripts/alias.mjs --test scripts/topic-catalog.test.mjs",
     "test:panels": "node --import ./scripts/alias.mjs --test scripts/panels.test.mjs",
     "test:unified-topics": "node --import ./scripts/alias.mjs --test scripts/unified-topics.test.mjs",
+    "test:room-gap": "node --import ./scripts/alias.mjs --test scripts/room-gap.test.mjs",
     "test:older-scroll": "node --import ./scripts/alias.mjs --test scripts/older-scroll.test.mjs",
     "test:reply-variant": "node --import ./scripts/alias.mjs --test scripts/reply-variant.test.mjs",
     "test:handover-cross-project": "node --import ./scripts/alias.mjs --test scripts/handover-cross-project.test.mjs",

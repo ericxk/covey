@@ -267,8 +267,17 @@ export function dedupeRoomRunning(turns: TurnView[]): TurnView[] {
   return changed ? out : turns;
 }
 
+/**
+ * 手里那份和刚取到的最近一页之间缺了一段：这一页前面还有更早的（has_more），手里最新的常规轮次却比这一页的起点（floor）还早。
+ * 两份直接并在一起，中间那段既不画，往上翻也取不到（下界沿用手里那份的）。
+ */
+function roomPageGap(prev: readonly TurnView[], res: RoomWire, pageFloor: number | undefined): boolean {
+  if (res.has_more !== true || pageFloor === undefined) return false;
+  return !prev.some((t: TurnView) => !isRoomPinnedTurn(t) && turnAt(t) >= pageFloor);
+}
+
 export interface MergeRoomOptions {
-  /** 首屏整页拉取（after 为空）：服务端保底带回全部在跑轮次，不在响应里的旧 running 行一律清退 */
+  /** 首屏整页拉取（after 为空）：服务端保底带回全部在跑轮次，不在响应里的旧 running 行一律清退；和手里那份接不上时整份换掉 */
   full?: boolean;
   /** 仅带单值 last_seq 时的兜底归属话题键（如专项负责人键或管家键） */
   scopeKey?: string | null;
@@ -291,7 +300,7 @@ export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire, opts: Me
   if (!prev) {
     return { ...cleanRes, turns: incomingBase, cursor: null, ...(initialFloor === undefined ? {} : { floor: initialFloor }) } as RoomWire;
   }
-  if (prev.butler_key && res.butler_key && prev.butler_key !== res.butler_key) {
+  if ((prev.butler_key && res.butler_key && prev.butler_key !== res.butler_key) || (opts.full && roomPageGap(prev.turns, res, initialFloor))) {
     return { ...cleanRes, turns: incomingBase, cursor: null, ...(initialFloor === undefined ? {} : { floor: initialFloor }) } as RoomWire;
   }
   const butlerKey: string | null = res.butler_key ?? prev.butler_key;
@@ -337,6 +346,12 @@ export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire, opts: Me
   };
   const hasMore: boolean | undefined = prev.has_more === true || res.has_more === true ? true : prev.has_more;
   return (hasMore === undefined ? rest : { ...rest, has_more: hasMore }) as RoomWire;
+}
+
+/** 增量被服务端截断（truncated：停很久再回来，变过的行比一次能回的多）时，用另取的最近一页补：接得上就两份都并，接不上只留最近一页 */
+export function mergeRoomCatchUp(prev: RoomWire, inc: RoomWire, page: RoomWire, scopeKey: string | null): RoomWire {
+  const joined: RoomWire = mergeRoomInc(prev, page, { full: true, scopeKey });
+  return roomPageGap(prev.turns, page, roomFloorOf(page) ?? roomMinAt(page.turns)) ? joined : mergeRoomInc(joined, inc, { scopeKey });
 }
 
 /** 大厅往上翻取到的更早一段：轮次合并，发件、协作照上一份；has_more 照这一段的；往上翻的下界到这一段的最早处 */

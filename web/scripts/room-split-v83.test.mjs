@@ -556,3 +556,29 @@ test('纯管家房取协作：管家参与的，加上汇总方、协助方全�
     await pg.close();
   }
 });
+
+test('增量取满一路的上限时带 truncated，没取满和首屏都不带', async () => {
+  const { pg, db } = await makeDb();
+  try {
+    await pg.query("INSERT INTO projects(key, title, status, rev, data, updated_at) VALUES ('p1', '专项', '在做', 'r', $1::jsonb, 1)", [JSON.stringify({ title: '专项', lead_topic_key: 'L1' })]);
+    await pg.query("INSERT INTO topics(key, project_key, title, state, unseen, rev, data, updated_at) VALUES ('L1', 'p1', '负责人', '空闲', false, 'r', $1::jsonb, 1)", [JSON.stringify({ kind: 'lead', project_key: 'p1', title: '负责人' })]);
+    const add = (from, to) => pg.query(
+      `INSERT INTO turns(key, topic_key, seq, role, status, body, rev, data)
+        SELECT 'L1:' || n, 'L1', n, 'agent', 'done', 'x', 'r' || n,
+          jsonb_build_object('home_room', 'lead:p1', 'feed_scopes', jsonb_build_array('lead:p1', 'activity'), 'room_at', 1765000000 + n)
+        FROM generate_series($1::int, $2::int) n`, [from, to]);
+    const rooms = new RoomReads(db, new RoomReadStore(db));
+    const since = '2020-01-01T00:00:00.000Z';
+    await add(1, 59);
+    const some = await rooms.room(since, {}, 'p1', { scope: 'lead' });
+    assert.equal(some.turns.length, 59);
+    assert.equal(some.truncated, undefined);
+    await add(60, 75);
+    const cut = await rooms.room(since, {}, 'p1', { scope: 'lead' });
+    assert.equal(cut.turns.length, 60);
+    assert.equal(cut.truncated, true);
+    assert.equal((await rooms.room(null, { limit: 40 }, 'p1', { scope: 'lead' })).truncated, undefined);
+  } finally {
+    await pg.close();
+  }
+});

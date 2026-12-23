@@ -165,7 +165,6 @@ RECORD_STATS_KEPT = 256  # Topics whose settled-prefix record aggregates (turn_s
 QUESTION_REFS_KEPT, QUESTION_REFS_SECONDS = 8192, 1800.0
 SETTLED_QUESTIONS = frozenset({"answered", "cancelled", "superseded"})
 FILES_GOING, FILES_SETTLED = 15.0, 300.0  # Seconds a turn's 产物 are kept before they are read again: while one goes up, and after.
-RECEIPTS_KEPT = 200  # The newest receipts of a project's inbox that are looked at.
 # A lead's wake-up turn that told the owner nothing (data contract v68): one folded event line on the page, never left out. The line
 # says the first words of its 调度记录 (WAKE_LINE_CHARS at most); opened, why it woke and the record (WAKE_TEXT_CHARS at most).
 WAKE_HEAD = "[Bridge 唤醒]"
@@ -1018,6 +1017,18 @@ def _dedup_running_turns(turns: list) -> list:
 
 _HANDOFF_REF_KINDS = frozenset({"dispatch", "project_send", "ask_butler", "ask_lead"})
 _NOISE_EVENTS = frozenset({"collab_helper", "member_end", "dispatch"})
+
+
+def first_kept_seq(entries) -> int:
+    """The seq (from 1) of the oldest of ``entries`` that is pushed: the newest TURNS_KEPT lines the page can show, and the lines between
+    them it never shows (``_NOISE_EVENTS``), which hold a seq but take no place of the ones shown."""
+    left = TURNS_KEPT
+    for seq in range(len(entries), 0, -1):
+        if entries[seq - 1][1].get("event") not in _NOISE_EVENTS:
+            left -= 1
+            if not left:
+                return seq
+    return 1
 
 
 def clean_handoff_ref(raw) -> dict | None:
@@ -3519,6 +3530,7 @@ class Collector:
             if syn is not None:
                 entries.append(syn)
         total = len(entries)
+        first_kept = first_kept_seq(entries)
         self.count_unpaired(ctx.topic, entries)
         before = web_pairing.retried(ctx.records, entries)
         out = []
@@ -3545,7 +3557,7 @@ class Collector:
                     prev_owner_wake = (owner_mid, owner_wake)
                 else:
                     prev_owner_wake = None
-            if seq <= total - TURNS_KEPT:
+            if seq < first_kept:
                 continue
             turn = {"topic_key": ctx.topic, "seq": seq, **data}
             self.dress(ctx.state, ctx.topic, turn, entry_job, recent=seq > total - EXTRA_TURNS, before=before, wakes=wakes,
@@ -4449,13 +4461,13 @@ class Collector:
         """The lead's conversation: the owner's words and the lead's answers, as ``entries``; a wake-up turn (the Bridge's, not the owner's
         words) is not his words: its answer is the lead's when the lead meant it for the owner (project_loop.reported), else one folded
         line of the page's own (role event, ``wake``: why it woke and its 调度记录, with the topics it started), so the page shows the
-        lead at work without the record filling it (data contract v68). What a wake-up turn nobody sees started is a line of its own (role
-        event); so is a member's end (the inbox's ``thread_end`` receipt). All in the order they happened."""
-        running = {job_key(job.get("message_id"), job.get("job_id")) for job in records if job.get("status") in RUNNING or job.get("status") == "waiting_user"}
+        lead at work without the record filling it (data contract v68). A member's end (the inbox's ``thread_end`` receipt) is a line of its
+        own (role event) the page does not show; it stays for its seq. All in the order they happened. A line's place is its seq, the page's
+        key of it, so no line may leave once it was there: every later one would take the seq before it, and the one at the edge of
+        TURNS_KEPT would be written over on the page and never sent again."""
         reported = self.reported_by(state, topic, project, topic_data=topic_data)
         cached = self.shared.recall(self.shared.lead_prefix, topic)
         out = None
-        shown: set = set()
         if cached is not None and self._can_reuse_lead_prefix(state, project, cached, rows, records, wakes, answered, questions, reported):
             p_len, r_len, q_len = len(cached.rows_prefix), len(cached.records_prefix), len(cached.questions_prefix)
             tail_rows = rows[p_len:]
@@ -4480,7 +4492,7 @@ class Collector:
             if tail_safe:
                 tail_ordered = web_pairing.order_queued_users(tail_paired) if tail_paired else []
                 delta_p, delta_r, delta_q = _find_lead_prefix_cut(tail_rows, tail_paired, tail_ordered, tail_records, tail_questions)
-                tail_entries, _, shown, snap = self._build_lead_rows(
+                tail_entries, _, _, snap = self._build_lead_rows(
                     state, topic, tail_ordered, wakes, answered, reported,
                     floor=cached.floor, shown=set(cached.shown), cut_at=delta_p or None,
                 )
@@ -4498,7 +4510,7 @@ class Collector:
             paired = list(web_pairing.pair(rows, records, questions))
             ordered = web_pairing.order_queued_users(paired)
             cut_p, cut_r, cut_q = _find_lead_prefix_cut(rows, paired, ordered, records, questions)
-            out, _, shown, snap = self._build_lead_rows(
+            out, _, _, snap = self._build_lead_rows(
                 state, topic, ordered, wakes, answered, reported, cut_at=cut_p or None,
             )
             if cut_p >= 2 and snap is not None:
@@ -4513,16 +4525,6 @@ class Collector:
             elif cached is not None:
                 with self.shared.lock:
                     self.shared.lead_prefix.pop(topic, None)
-        begun = None  # job key -> its record, made once: a lead has hundreds of wake-ups and as many records.
-        for key, started in wakes.items():  # What a wake-up turn nobody sees started.
-            if key in shown or key in running or not started:
-                continue
-            if begun is None:
-                begun = {job_key(job.get("message_id"), job.get("job_id")): job for job in reversed(records)}
-            at = board_read.started_at(begun[key]) if key in begun else 0
-            words = "、".join((f"T{each['number']} " if each["number"] else "") + each["title"] for each in started)
-            out.append((at, {"role": "event", "event": "dispatch", "body": "负责人派出了 " + words, "status": "done", "job_id": "", "started_at": at, "ended_at": at,
-                             "artifacts": [], "started_topics": started}, None))
         for at, words in self.member_ends(state, project):
             out.append((at, {"role": "event", "event": "member_end", "body": words, "status": "done", "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}, None))
         out.extend(self.butler_ask_entries(state, topic))
@@ -4597,21 +4599,21 @@ class Collector:
 
     def member_ends(self, state, project) -> list:
         """[(time, "T34 做完了")] of the project's inbox and its archive (app/project/project_lead.py archived: a receipt moved
-        there is still one of the lead's history), the newest RECEIPTS_KEPT: only the receipts of a member's end, which the
-        owner reads as they are. Built again when the inbox's stamp moves, which a move into the archive does (it removes
-        the inbox's files); an archive that does not read leaves the inbox's, logged."""
+        there is still one of the lead's history), every one of them (``lead_entries``: a line that left would move the seq of
+        all after it): only the receipts of a member's end, which the owner reads as they are. Built again when the inbox's
+        stamp moves, which a move into the archive does (it removes the inbox's files). What does not read this time leaves the
+        ends as they last were (an archive with none before: the inbox's), and is read again at the next look."""
         pid = project["id"]
         folder = project_lead.inbox_dir(state, pid)
         stamp = file_stamp(folder)
-        if stamp is None:
-            return []
         kept = self.shared.recall(self.shared.member_ends_cache, pid)
-        if kept is not None and kept[0] == stamp and kept[2]:
-            return list(kept[1])
+        last = list(kept[1]) if kept is not None else []
+        if stamp is None or (kept is not None and kept[0] == stamp and kept[2]):
+            return last
         try:
-            names = file_cache.names(folder)[-RECEIPTS_KEPT:]
+            names = file_cache.names(folder)
         except OSError:
-            return []
+            return last
         seen = self.receipts.setdefault(pid, {})
         for name in names:
             if name not in seen:
@@ -4624,6 +4626,8 @@ class Collector:
         except OSError as exc:
             if self.log:
                 self.log(f"web collect project inbox archive failed project={str(pid)[:12]}: {type(exc).__name__}")
+            if last:
+                return last
             ends = {}
         ends.update((row["id"], row) for row in map(seen.get, names) if row and row.get("id"))  # The inbox's copy counts.
         found = []
@@ -4631,7 +4635,7 @@ class Collector:
             words = web_turns.event_words(row.get("text"))
             if words:
                 found.append((float(row.get("at") or 0), words))
-        found = sorted(found, key=lambda pair: pair[0])[-RECEIPTS_KEPT:]
+        found.sort(key=lambda pair: pair[0])
         self.shared.keep(self.shared.member_ends_cache, pid, (stamp, tuple(found), settled(stamp)), LEAD_STARTS_KEPT)
         return found
 

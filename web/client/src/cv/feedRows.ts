@@ -242,10 +242,12 @@ export function groupTime(g: Group): number | null {
   return g.owner[0]?.started_at ?? g.agent?.started_at ?? g.agent?.ended_at ?? (rt?.room_at || null);
 }
 
-/** 这一条回答是否由系统自动唤醒/定时触发（优先认结构化 auto/source，老数据退回引用行与前缀） */
-export function isAutoAgentTurn(t: Pick<TurnView, 'auto' | 'source' | 'body'>, replyRef?: ReplyRef): boolean {
+/** 这一条回答是否由系统自动唤醒/定时触发（优先认结构化 auto/source，老数据退回引用行与前缀）。带 home_room（v83 起每轮都带）的行，
+ * 自动触发的一定写了 source（v78），没写就不是：手里缺了你那句原话时，也不把回答标成“自己醒来” */
+export function isAutoAgentTurn(t: Pick<TurnView, 'auto' | 'source' | 'body' | 'home_room'>, replyRef?: ReplyRef): boolean {
   if (t.auto === true) return true;
   if (t.source) return AUTO_SOURCES.has(t.source);
+  if (t.home_room) return false;
   if (replyRef?.kind === 'sync') return true;
   if (replyRef?.kind === 'reply') return false;
   return LEGACY_AUTO_BODY.test((t.body ?? '').trim());

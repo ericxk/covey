@@ -339,7 +339,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 - `kind: lead`，`number` 为 0，标题“负责人”，`project_key` 是专项 id。`unseen` 代表整个专项的“有结果没看”：专项里有话题正常做完、你还没看过（看板按专项算的那一格，`core/board_read.py` 的 `unseen`），不管负责人自己在跑、在等你还是空闲；做完的是哪个话题，看那个话题的 `board` 是 `result`。网页的「有结果」按专项列这一条，点进专项页就发 `seen`（`topic_key` 是负责人），Covey 记下负责人的看过时间，专项到那时为止做完的都算看过。
 - 各轮来自负责人话题的历史：你在里面说的话（`owner`）、负责人的回答（`agent`）。Bridge 叫醒负责人的那一轮（回执，不是你说话）不推，它的回复只有负责人标了要告诉你时才算回答。
-- 看得懂的回执变成一行 `role: event`：话题做完、失败、中断、停住（`T34 做完了`）；负责人在唤醒轮里派出话题时，也有一行 `负责人派出了 T31 …`。
+- 看得懂的回执变成一行 `role: event`：话题做完、失败、中断、停住（`T34 做完了`）。网页不画这种行，留着是为了占住它的序号：轮次的主键是 `<话题>:<seq>`，`seq` 就是它排在第几行，中间少一行，后面每一行都往前错一位，刚好在推送范围边上的那行会被盖掉。所以收件箱和归档里的收尾回执一条不少地算进来（读不出时沿用上一份），推送范围（最新 `TURNS_KEPT` 行）只数网页画的行。
 - 每轮的 `started_topics`（`{key, number, title, harness}`）是这一轮派出去的话题：话题第一个任务进来时，哪一轮负责人最近开始过，就归哪一轮。
 - 负责人在跑或有问题等你时每秒看一次，被网页碰过后看一次，每 60 秒全量对时再看一次。
 
@@ -978,7 +978,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **搜索**（`GET /api/search?q=&v=2`，`web/server/modules/workbench/workbench.search.ts`）：拆词同 `web/shared/search.ts`（NFKC、小写、空格分开、最多 6 个词；`T12`、`#12` 只认话题号，正文里照字面找 `t12`；纯数字既认号也照字面）。一轮算中：至少一个词在这一轮正文里，其余的词在正文或这个话题的标题、号、专项名、群名里；只有用户那一轮读 `data.display`（改过的话），别的轮次只读 `body`（不展开 Agent 轮次很大的 `data`）。一个话题算中：每个词都中号、标题、要点、专项名或群名，且至少一个词中在话题自己身上（号、标题、要点或群名）；这一条在库里取候选、限量 80 之前就筛，号对上的先排再限量，同名专项下的大量新话题挤不掉真正标题命中的老话题。回 `SearchResult`：`groups`（一个会话一组：`fields` 话题这一级哪里中了，`count` 命中几轮，`hits` 最新 3 轮的 `seq`、`role`、`by`、命中处前后 120 字，`chat` 是这个会话的群聊键、私聊是空串，⌘K 限定管家时据它排除群聊；旧服务端不带，页面退回拿近期快照确认，确认不了不算私聊），号对上的话题排最前，再是话题级命中的，再是只有正文命中的，同一档新的在前，最多 40 个（`more` 说还有）；`projects`（名字、目标，写成 T 号时不找）；`archived`（历史话题目录里中的，网页上还在的不重复列）。请求带 `X-Covey-Intent: user` 时按交互排（不带是普通档，不再是最低档），内存紧（critical）时也不回 503。不带 `v=2` 的旧页面照旧拿平铺的 `SearchHit[]`。库里多一个索引 `idx_topics_number`（`schema.sql`、自托管 `schema.ts`；老库的迁移脚本放 `migrations/`，topics 只有近 30 天的一千来行，不急着跑）。
 - **历史话题目录**（`settings` 条目 `topic_archive`，`app/web/web_sync.py` 的 `push_archive`）：全量一遍开头留下的话题之外（超过 `TOPIC_DAYS` 天、没置顶、没取回；任务记录已经全部挪进按月归档的话题也算，从各月的 `.manifest.jsonl` 读出，见 `core/job_archive.py` 的 `topics_of`），按最后一次任务时间新的在前，最多 3000 个（`cut` 是没放下的个数）：`{key, number, title, project, essence, at}`，负责人的写“专项名 · 负责人”，管家的不进。这些话题没变就不重推。旧网页不认这个键、会整批拒收，所以只推给说了 v68 及以上的网页（`core/web_sync.py` 的 `ARCHIVE_FROM`）。
 - **按需载入对话**（发件 `topic_fetch`）：点开尚未常驻快照的更早话题或外部直答话题时，话题页自动发 `topic_fetch` 载入对话（界面只写“正在载入对话…”，不提供手动取回按钮；机器连不上时写“运行 Covey 的机器现在连不上，对话暂时打不开”），等快照里有了它再画对话并清理一次性查询参数；Covey 记进 `<state>/web/fetched.json`（`core/web_sync.py` 的 `fetch`、`fetched`），`FETCH_DAYS`（7）天里全量一遍留着它、结束时也不删。
-- **负责人调度**：负责人被 Bridge 叫醒、回复没对外汇报的那一轮（以前整轮不推，网页上像负责人停了）推成一行事件：`role: event`，`body` 是“负责人调度：”加调度记录的头一句（60 字，多了带省略号），`wake` 是 `{why, text}`（为什么醒，调度记录原文，最多 1200 字，多了带省略号），这一轮派出的话题在 `started_topics` 上（不再另起一行“负责人派出了…”）。网页画成一行淡字，点开看原文和派出的话题（`WakeLine.tsx`）；旧网页只画 `body` 那一行。
+- **负责人调度**：负责人被 Bridge 叫醒、回复没对外汇报的那一轮（以前整轮不推，网页上像负责人停了）推成一行事件：`role: event`，`body` 是“负责人调度：”加调度记录的头一句（60 字，多了带省略号），`wake` 是 `{why, text}`（为什么醒，调度记录原文，最多 1200 字，多了带省略号），这一轮派出的话题在 `started_topics` 上（不另起一行“负责人派出了…”；没有回答的唤醒轮派出的话题也不再推这一行，它会随任务归档消失）。网页画成一行淡字，点开看原文和派出的话题（`WakeLine.tsx`）；旧网页只画 `body` 那一行。
 - **兼容**：新字段、新键、新操作都可选；旧 Covey 不推目录时搜索没有 `archived`，网页设置的 `ops` 里没有 `topic_fetch` 时话题页提示“当前版本暂不支持在网页打开这个话题”。
 
 ### 数据约定 v69：叙事主线交织执行过程
@@ -1039,7 +1039,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 - **轮次可选字段 `source`、`auto` 和 `auto_wake`**：你说的那一行和回答都带。`source` 取任务记录里的轮次来源（`core/turn_source.py`：`handover`、`relay`、`lead`、`wake`、`answer`、`answer_for`、`schedule`、`bridge_wake`、`collab_ask`、`collab_reply`）；你自己说的不带。没有轮次来源的旧任务按消息 id 推断（`revisit-`、`bg-wake-`、`bg-hook-` 是 `bridge_wake`，`lead-` 是 `wake`），推不出就不带。周期任务、到点/条件回看和长命令通知、负责人同步这几种是 Covey 自己起的，另带 `auto: true`；除负责人 `wake`（负责人页沿用「同步进展」）外，按确定性触发类型透传可选 `auto_wake`（`{kind: 'bg_exit'|'bg_timeout'|'revisit_due'|'revisit_check'|'schedule', summary?, detail?}`，已做路径清理与令牌脱敏并滤掉给模型看的指令尾巴），供话题页回答头直接标明触发来源与展开原触发详情。
 - **Covey 写的那一行带一行 `display`**：周期任务、叫醒和话题转给管家那一轮的用户行，`display` 是一行字（回看写“到点回来看：要看什么”），记录里的原文不变。
-- **事件行可选字段 `event`**：`wake`（负责人调度）、`dispatch`（负责人派出了）、`member_end`（成员话题做完了）、`handover`（转交回执）、`collab_helper`（协助方回执）。
+- **事件行可选字段 `event`**：`wake`（负责人调度）、`dispatch`（负责人派出了，只有旧 Covey 推）、`member_end`（成员话题做完了）、`handover`（转交回执）、`collab_helper`（协助方回执）。
 - **负责人直连**（[专项 · 负责人直连](projects.md#负责人直连)）：直连记录的转交回执 `handover.target` 写 `lead`（页面上按“负责人”画），去向照常是对方专项和它那一轮；对方负责人话题里转来的那一句是负责人写的（`by: lead`，轮次来源 `relay`、经 `lead`；它的任务记录没了也按消息 id 前缀 `peer-` 认，不会退成 `by: owner`）：对方专项页的负责人对话照画这一句、标“负责人说”，发起方回执芯片带的 `?job_key=peer-…` 在对方那一轮还排着时也定位到它；大厅不画它，也不把它算成经管家转来。回执行：排上时一行“已直接转给专项「B」负责人……”（`phase: queued`），对方开跑后一行“专项「B」负责人正在处理……”（`phase: running`）。成员话题经负责人直连转出的求助，回执带对方负责人的去向，等对方那一轮结束才结案；去向超过 8 个时负责人排在话题前面，不会被截掉。
 - **管家其余几路并进管家对话**：轮次可选字段 `track`、`track_seq`（见上文“管家”），前端同号时管家自己的在前、几路按路和先后排，你说的话只配同一路的回答，链接里的 `?seq=` 只认管家自己那一条。
 - **大厅不拿负责人的事件行占名额**：大厅取负责人那一路时滤掉 `role` 为 `event` 的行（页面本来也不画），专项页照旧取调度行和转交回执行。

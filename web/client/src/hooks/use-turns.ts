@@ -15,7 +15,7 @@ import {
   type TurnsWire,
 } from '@client/src/api/workbench';
 import { bootRoom, rememberRoom } from '@client/src/data/snapCache';
-import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeRoomPollResult, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, resolveRoomPollStrategy, roomNeedsFullRefetch } from '@client/src/data/feedPage';
+import { hasOlder, mergeRoomCatchUp, mergeRoomInc, mergeRoomOlder, mergeRoomPollResult, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, resolveRoomPollStrategy, roomNeedsFullRefetch } from '@client/src/data/feedPage';
 import { overlayTurns, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { useFrozenExternalStore, usePaneActive, usePaneTier, type PaneTier } from '@client/src/lib/keepAlive';
 import { panePollInterval, trackFocusedQueryKey, UNFOCUSED_POLL_MS } from '@client/src/data/snapshotMerge';
@@ -42,7 +42,7 @@ export function afterOf(prev: TurnsResponse | undefined): number | null {
 /**
  * 话题轮次、大厅增量的游标：不放进缓存的数据里（T1081：以前在缓存里，每次都变，对话区每 1–2 秒整段重画），挂在“落进缓存的那份数据对象”上
  * （WeakMap）。取回来的结果被丢掉（cancelQueries 撤回）时缓存里还是旧对象、拿到的还是旧游标，这段变化下次照样取得到；
- * 结构共享沿用了旧对象时把新游标挪到它上面（keepCursor）。缓存被别处 setQueryData 换成新对象时没有游标：下次按 after 取（大厅取最近一段再并），不丢
+ * 结构共享沿用了旧对象时把新游标挪到它上面（keepCursor）。缓存被别处 setQueryData 换成新对象时没有游标：下次按 after 取（大厅取最近一段，接得上才并，接不上整份换），不丢
  */
 const cursors = new WeakMap<object, string | null>();
 
@@ -358,10 +358,13 @@ export function useRoomTurns(
       fetchedRooms.add(roomId);
       const cur: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? prev;
       const scopeKey: string | null = scope === 'lead' ? viewKey : (res.butler_key ?? cur?.butler_key ?? null);
-      if (after && cur && scope !== 'lead' && roomNeedsFullRefetch(cur, res)) {
+      const otherButler: boolean = scope !== 'lead' && roomNeedsFullRefetch(cur, res);
+      if (after && cur && (otherButler || res.truncated)) {
         const full: RoomWire = await fetchRoom(null, { limit: roomLimit, intent: 'poll', ...baseOpts });
         const latest: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? cur;
-        const mergedFull: RoomWire = mergeRoomInc(latest, full, { full: true, scopeKey: full.butler_key });
+        const mergedFull: RoomWire = otherButler
+          ? mergeRoomInc(latest, full, { full: true, scopeKey: full.butler_key })
+          : mergeRoomCatchUp(latest, res, full, scopeKey);
         pendingOps.reconcileRoom(mergedFull, roomViewKeys(mergedFull, roomProject, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey, scope));
         roomSameCursorStreak.delete(roomId);
         if (cacheSlot) rememberRoom(cacheSlot, mergedFull);

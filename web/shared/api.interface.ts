@@ -2539,6 +2539,8 @@ export interface RoomResponse {
   last_seqs?: Record<string, number>;
   /** 翻页时的常规轮次时间下界（秒） */
   floor?: number;
+  /** 增量（after）才有：变过的轮次比一次能回的多，较早的那些没带回来；页面另取最近一页补上，接不上就整份换 */
+  truncated?: boolean;
   /** v83：当前房间服务端已读水位基准，便于独立刷新直接渲染未读分界线 */
   room_read?: RoomReadMark | null;
 }

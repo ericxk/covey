@@ -644,9 +644,9 @@ export function keepRooms(stored: Record<string, RoomTail>, seen: ReadonlyMap<st
   return out;
 }
 
-/** 冷启动读到的这个专项负责人对话的尾巴（本页已经取到过的不算：那份在查询缓存里） */
+/** 这个专项负责人对话的初始数据：本页取到过的用最近取到的那份（离开 KEEP_MS 后查询缓存已经回收），没取到过才用冷启动读到的尾巴 */
 export function bootRoom(project: string): RoomTail | null {
-  return bootRooms[project] ?? null;
+  return seenRooms.get(project) ?? bootRooms[project] ?? null;
 }
 
 let roomsTimer: number | undefined;

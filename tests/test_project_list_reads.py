@@ -21,7 +21,7 @@ from covey.app.project import project_facts, project_lead
 from covey.app.web import web_collect as app_collect
 from covey.core import (ask_kinds, board_read, checkpoint, deliveries, desk_state, file_cache, projects, state_adapter, state_router,
                         store, topics)
-from covey.core.jobs import job_key, topic_window
+from covey.core.jobs import job_key
 from covey.core.state import write_json
 
 from test_project_lead import CHAT, LEAD, PID
@@ -160,27 +160,6 @@ class LongProjectTest(WebCase):
             write_json(folder / "end-2.json", {"id": "end-2", "kind": "thread_end", "thread": self.MEMBERS[2], "text": "改过", "at": self.base + 2,
                                                "taken_by": "lead-1"})
             self.assertEqual(self.sync.collector.inbox_of(self.state, PID)[2]["text"], "改过")  # A new inode: read again.
-
-    def test_the_leads_wake_ups_find_their_turns_without_going_over_them_all_for_each(self):
-        def look(count):
-            """({body of each 派出了 line: when it began}, how many job keys were made) of a build of the lead's page with ``count`` wake-ups."""
-            wakes = {}
-            for n in range(count):
-                self.lead_job(f"k-wake-{n}", job_id=100 + n, status="done", message_id=f"om_w{n}", timings={"backend_started": self.base - 5000 + n})
-                wakes[job_key(f"om_w{n}", 100 + n)] = [{"key": self.MEMBERS[0], "number": n + 1, "title": "小修"}]
-            wakes["gone"] = [{"key": self.MEMBERS[0], "number": 0, "title": "记录没了"}]
-            collector = self.sync.collector
-            state = collector.look_begins(CHAT, time.time())
-            records = topic_window(state, LEAD, chat_id=CHAT)
-            with mock.patch.object(app_collect.Collector, "_lead_starts", return_value=wakes), \
-                    mock.patch.object(app_collect, "job_key", wraps=job_key) as made:
-                items = collector.topic_items(state, CHAT, LEAD, records, time.time())
-            return {item["data"]["body"]: item["data"]["started_at"] for item in items
-                    if item["type"] == "turn" and str(item["data"].get("body")).startswith("负责人派出了")}, made.call_count
-        shown, few = look(20)
-        self.assertEqual(shown, {**{f"负责人派出了 T{n + 1} 小修": self.base - 5000 + n for n in range(20)}, "负责人派出了 记录没了": 0})
-        _, many = look(60)
-        self.assertLess(many, few * 4)  # As many again as there are turns, not turns times wake-ups.
 
     def test_a_quick_look_goes_by_the_storage_mode_of_a_moment_ago(self):
         """``state_adapter.is_db_mode`` looks at mode.json every time: what the quick look reads only to show it goes by recent_mode_of."""

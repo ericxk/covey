@@ -4518,6 +4518,51 @@ class LeadTest(WebCase):
         self.assertEqual([turn["seq"] for turn in turns], list(range(1, len(turns) + 1)))
         self.assertNotIn(("topic", OTHER + "x"), by)
 
+    def lead_turns(self, at):
+        """{seq: body} of the lead's lines on the page's database after a push at ``at``, a new row written over the old one of its key."""
+        self.sync.collector.touch(LEAD)
+        self.sync.push_once(at)
+        rows = {}
+        for item in self.web.items("turn"):
+            if item["data"]["topic_key"] == LEAD:
+                rows[item["data"]["seq"]] = item["data"]["body"]
+        return rows
+
+    def test_a_lines_seq_stays_whatever_receipts_come_after_it(self):
+        """The page's key of a line is its seq: with only the newest receipts counted, each new one moved every line one down, and the one at
+        the edge of TURNS_KEPT was written over and never sent again."""
+        now = time.time()
+        for n in range(230):
+            project_lead.add_receipt(self.state, PID, "thread_end", f"T{n} 的任务 #{n} 已停止：停了", thread=OTHER, at=now - 9000 + n)
+        self.history(*[line for n in range(8) for line in (("user", f"问 {n}", f"om_{n}"), ("assistant", f"答 {n}", ""))])
+        with mock.patch.object(app_collect, "TURNS_KEPT", 6):
+            said = [body for body in self.lead_turns(T0).values() if body[0] in "问答"]
+            self.assertEqual(said, ["问 5", "答 5", "问 6", "答 6", "问 7", "答 7"])
+            for n in range(4):
+                project_lead.add_receipt(self.state, PID, "thread_end", f"T{900 + n} 的任务 #{900 + n} 已停止：停了", thread=OTHER, at=now + 60 + n)
+                rows = self.lead_turns(T0 + 1 + n)
+                self.assertEqual([body for body in rows.values() if body[0] in "问答"], said)
+        self.assertEqual(max(rows), 230 + 16 + 4)
+
+    def test_the_lines_the_page_never_shows_take_no_place_of_the_ones_it_does(self):
+        lines = [{"role": "owner"}, {"role": "event", "event": "wake"}, *[{"role": "event", "event": "member_end"}] * 5, {"role": "agent"}]
+        entries = [(n, data, None) for n, data in enumerate(lines)]
+        for kept, first in ((1, 8), (2, 2), (3, 1), (9, 1)):
+            with self.subTest(kept=kept), mock.patch.object(app_collect, "TURNS_KEPT", kept):
+                self.assertEqual(app_collect.first_kept_seq(entries), first)
+        self.assertEqual(app_collect.first_kept_seq([]), 1)
+
+    def test_an_archive_that_does_not_read_this_time_moves_no_line(self):
+        record = projects.read_record(self.state, PID)
+        project_lead.add_receipt(self.state, PID, "thread_end", "T1 的任务 #1 已停止：停了", thread=OTHER, at=T0)
+        collector = self.sync.collector
+        ends = collector.member_ends(self.state, record)
+        self.assertEqual(ends, [(float(T0), "T1 停住了")])
+        project_lead.add_receipt(self.state, PID, "thread_end", "T2 的任务 #2 已停止：停了", thread=OTHER, at=T0 + 1)
+        with mock.patch.object(project_lead, "archived", side_effect=OSError("disk")):
+            self.assertEqual(collector.member_ends(self.state, record), ends)
+        self.assertEqual(len(collector.member_ends(self.state, record)), 2)
+
     def test_a_leads_polished_answer_carries_its_plain_one_beside_the_full_draft(self):
         """Data contract v97 in the lead's conversation (the project page's 对话) as in a topic's."""
         self.conversation()
