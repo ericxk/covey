@@ -3,8 +3,11 @@
 topic reads, no wider reach for either of them, and the conclusion taken back to where it came from."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -14,17 +17,21 @@ from unittest import mock
 import test_project_lead
 from support import enter_context
 from support.processes import leftover_check
-from support.records import write_topic
+from support.records import write_job, write_topic
 from support.state_db import db_home, file_home
 from test_project_lead import CHAT, LEAD, PID
 
-from covey.app.butler import branching
+from covey.app.butler import branching, butler_tools, butler_topics, config_basis
+from covey.app.project import lead_thread
 from covey.app.launch import switch_handoff
 from covey.app.launch.switch_handoff import LONG_SOURCE_ROUNDS
+from covey.app.turns import worker
 from covey.app.web import web_branch, web_collect, web_launch
 from covey.core import branch_context, butler, butler_tracks, projects
-from covey.core.jobs import topic_job_records
+from covey.core.butler_requests import Request
+from covey.core.jobs import BridgeReplyJob, topic_job_records
 from covey.core.state import read_object
+from covey.core.topic_repos import job_key_of
 from covey.core.topics import load_topic
 
 setUpModule, tearDownModule = leftover_check(timeout=5)
@@ -71,6 +78,14 @@ class Talks(test_project_lead.ToolsCase):
         return context, {path.name: path.read_text(encoding="utf-8") for path in folder.glob("*.md")}
 
 
+    def page(self, key) -> list:
+        """The lines of the page of ``key``, as it has them (app/web/web_collect.py): each with its ``seq`` and ``body``."""
+        collector = web_collect.Collector(self.env, shared=web_collect.Shared(), log=lambda _: None)
+        collector.leads = {LEAD: self.reload()}
+        return [item["data"] for item in collector.topic_items(self.state, CHAT, key, topic_job_records(self.state, key), time.time())
+                if item["type"] == "turn"]
+
+
 class OneFormatTest(Talks):
     def test_the_page_and_feishu_hand_a_new_topic_the_same_of_the_butlers_conversation(self):
         _, web = self.web("op-b", BUTLER)
@@ -78,6 +93,7 @@ class OneFormatTest(Talks):
         self.assertTrue(answer["ok"], answer)
         self.assertIn("已从管家对话分叉出", answer["text"])
         self.same(web, answer["data"]["topic_id"], "from-butler.md", ("先把账单迁走", "顺便看看缓存", "对账放周五"), "管家对话",
+                  "# 管家对话只读会话记录（来自管家对话）",
                   {"key": BUTLER, "number": None, "title": "", "kind": "butler"})
 
     def test_the_page_and_feishu_hand_a_new_topic_the_same_of_a_leads_conversation(self):
@@ -86,18 +102,20 @@ class OneFormatTest(Talks):
         self.assertTrue(answer["ok"], answer)
         feishu = answer["data"]["topic_id"]
         self.same(web, feishu, "from-lead.md", ("负责人先出方案", "按方案一"), "负责人对话",
+                  "# 负责人对话只读会话记录（来自专项「迁移账单」）",
                   {"key": LEAD, "number": None, "title": "迁移账单", "kind": "lead", "project_key": PID})
         for topic in (web, feishu):  # Both are the project's, neither is its lead.
             self.assertIn(topic, self.reload()["threads"])
             self.assertEqual(load_topic(self.state, topic)["project"], projects.project_field(PID, projects.MEMBER))
 
-    def same(self, web, feishu, name, order, called, branched):
+    def same(self, web, feishu, name, order, called, heading, branched):
         contexts, records = [], []
         for topic in (web, feishu):
             context, files = self.files(topic)
             self.assertEqual(list(files), [name])
             text = files[name]
-            self.assertTrue(text.startswith(f"# 原话题只读会话记录（来自{called}"), text[:60])
+            self.assertEqual(text.partition("\n")[0], heading)
+            self.assertNotIn("原话题", text)  # Neither is a topic to the owner.
             self.assertEqual([words for words in order if words not in text], [], text)
             places = [text.index(words) for words in order]
             self.assertEqual(places, sorted(places))  # One conversation in the order it was held, the butler's tracks together.
@@ -106,12 +124,13 @@ class OneFormatTest(Talks):
             self.assertEqual(data["branch"]["state"], "exploring")  # Either may be taken back or dropped (web_branch.py).
             self.assertNotIn("forked_from", data)  # No session of the butler's or a lead's is copied.
             contexts.append({key: value for key, value in context.items() if key not in ("transcript_path", "at", "created_at")})
-            records.append(text.split("\n", 3)[3])
+            records.append([line for line in text.splitlines() if not line.startswith("生成时间：")])
         self.assertEqual(contexts[0], contexts[1])
         self.assertEqual(records[0], records[1])
         note = switch_handoff.branch_note(self.files(feishu)[0], 2)
         self.assertIn(f"本话题是从{called}", note)
-        self.assertNotIn(f"原话题 {called}", note)
+        self.assertIn(f"由你处理用户的新问题；{called}保持原样不受影响", note)
+        self.assertNotIn("原话题", note)
 
     def test_its_first_turn_in_feishu_says_where_it_comes_from_and_the_source_is_not_touched(self):
         before = {topic: (self.state / "topics" / topic / "history.jsonl").read_bytes() for topic in (BUTLER, TRACK)}
@@ -150,7 +169,37 @@ class SourceTest(Talks):
         self.assertEqual(context["rounds"], LONG_SOURCE_ROUNDS)
         self.assertNotIn("先把账单迁走", text)
         self.assertIn(f"第 {9 + LONG_SOURCE_ROUNDS} 分钟的话", text)
-        self.assertIn(f"这里只有最近 {LONG_SOURCE_ROUNDS} 轮，更早的没有收进来，仍在管家对话里", text)
+        # Two tracks, each counting its own: no number of either is given for the whole, only the order here.
+        self.assertIn(f"这里只有最近 {LONG_SOURCE_ROUNDS} 轮（几路按开始时间排在一起，轮次从这里数起），更早的没有收进来，仍在管家对话里", text)
+
+    def test_a_conversation_left_whole_says_nothing_of_a_window(self):
+        for source in (BUTLER, LEAD):
+            context, files = self.files(self.web(f"op-{source[:4]}", source)[1])
+            self.assertNotIn("first_round", context)
+            self.assertNotIn("这里只有最近", "".join(files.values()))
+
+    def test_a_lead_whose_project_ended_or_whose_record_is_gone_is_no_source_and_nothing_goes_back_in_both_modes(self):
+        for mode, make in (("file", file_home), ("db", db_home)):
+            state = make(self).state
+            write_topic(state, {"topic_id": LEAD}, topic_id=LEAD, chat_id=CHAT, harness_id="claude", project=projects.project_field(PID, projects.LEAD))
+            projects.create(state, projects.new_record(chat_id=CHAT, name="迁移账单", goal="目标", project_id=PID))
+            said(state, LEAD, (1, "负责人先出方案", "方案一"))
+            for status in (projects.ACTIVE, projects.PAUSED):
+                projects.set_state(state, PID, status)
+                with self.subTest(mode=mode, status=status):
+                    self.assertEqual(branching.ended(state, CHAT, LEAD), "")
+                    self.assertEqual(branching.source(state, CHAT, LEAD).kind, "lead")
+                    self.assertEqual(web_branch._validate_origin(state, CHAT, LEAD), "负责人对话")
+            for status, why in ((projects.DONE, "原来的专项已经结束"), (projects.CANCELLED, "原来的专项已经结束"), ("", "原来的专项记录找不到或读不出")):
+                if status:
+                    projects.set_state(state, PID, projects.ACTIVE)
+                    projects.set_state(state, PID, status)
+                gone = mock.patch.object(projects, "lead_record", return_value={}) if not status else contextlib.nullcontext()
+                with self.subTest(mode=mode, status=status or "gone"), gone:
+                    with self.assertRaisesRegex(ValueError, f"{why}，不能再从负责人对话另开话题"):
+                        branching.source(state, CHAT, LEAD)
+                    with self.assertRaisesRegex(ValueError, f"{why}，不能并回"):
+                        web_branch._validate_origin(state, CHAT, LEAD)
 
     def test_only_the_repositories_it_said_it_uses_go_along_all_to_read(self):
         repos = [{"name": "covey", "mode": "write", "worktree": "/w", "source": "declared"}, {"name": "seen", "mode": "read", "source": "cli"}]
@@ -191,6 +240,206 @@ class SourceTest(Talks):
                 write_topic(state, {"topic_id": sealed}, topic_id=sealed, chat_id=CHAT, harness_id="claude")
                 with self.assertRaisesRegex(ValueError, "已经封存"):
                     branching.source(state, CHAT, sealed)
+
+
+class RoundTest(Talks):
+    """The page names a line of its own (``seq``: a question and its answer are two), the record counts rounds: the round a new
+    topic is told is the one its record has at that very message."""
+
+    def line(self, source, words) -> dict:
+        return next(turn for turn in self.page(source) if words in turn["body"])
+
+    def opened(self, op, source, line):
+        """A topic opened on the page at its ``line`` of ``source``: (its context, its record, what it is told)."""
+        context, files = self.files(self.web(op, source, from_seq=line["seq"], excerpt=line["body"])[1])
+        self.assertEqual(context["from_seq"], line["seq"])  # The page's own, to go back to the line.
+        return context, "".join(files.values()), switch_handoff.branch_note(context, 3)
+
+    def heading(self, text, words) -> int:
+        """The round of the record's heading ``words`` stand under."""
+        return int(re.findall(r"^## 第 (\d+) 轮", text[:text.index(words)], re.M)[-1])
+
+    def test_a_leads_conversation_past_the_limit_keeps_its_own_round_numbers(self):
+        def go_on(first, last):
+            said(self.state, LEAD, *((minute, f"第 {minute} 轮怎么定", f"第 {minute} 轮定了方案 {minute}") for minute in range(first, last + 1)))
+        go_on(3, 6)
+        early = self.line(LEAD, "定了方案 5")  # The page pushes its newest lines only: an older one is from when it was new.
+        rounds = LONG_SOURCE_ROUNDS + 28
+        go_on(7, rounds)
+        first = rounds - LONG_SOURCE_ROUNDS + 1
+        context, text, note = self.opened("op-in", LEAD, self.line(LEAD, "定了方案 102"))
+        self.assertEqual((context["rounds"], context["first_round"], context["from_round"]), (LONG_SOURCE_ROUNDS, first, 102))
+        self.assertEqual(self.heading(text, "定了方案 102"), 102)
+        self.assertEqual([self.heading(text, f"定了方案 {at}") for at in (first, rounds)], [first, rounds])
+        self.assertNotIn(f"定了方案 {first - 1}\n", text)
+        self.assertIn(f"这里只有最近 {LONG_SOURCE_ROUNDS} 轮（第 {first} 到 {rounds} 轮），更早的没有收进来，仍在负责人对话里", text)
+        self.assertIn("重点承接内容（负责人对话第 102 轮）：", note)
+        self.assertIn(f"第 {first} 到 {rounds} 轮，共 {LONG_SOURCE_ROUNDS} 轮", note)
+        for told in (text, note):
+            self.assertNotIn("原话题", told)
+        # A round before the window: its number, and that the file has no such round.
+        context, text, note = self.opened("op-before", LEAD, early)
+        self.assertEqual(context["from_round"], 5)
+        self.assertIn("重点承接内容（负责人对话第 5 轮，早于下面的记录文件，文件里没有这一轮）：", note)
+
+    def test_a_topics_line_is_told_as_the_round_it_is_in_and_the_same_words_twice_as_the_nearest(self):
+        source = "ab" * 16
+        write_topic(self.state, {"topic_id": source}, topic_id=source, chat_id=CHAT, harness_id="claude", topic_number=42)
+        write_job(self.state, "its-job", topic_id=source, chat_id=CHAT, job_id=42, status="done")
+        said(self.state, source, *((minute, f"问题 {minute}", "好的，继续" if minute in (2, 7) else f"答复 {minute}") for minute in range(1, 9)))
+        context, text, note = self.opened("op-1", source, self.line(source, "答复 6"))
+        self.assertEqual((context["from_seq"], context["from_round"], self.heading(text, "答复 6")), (12, 6, 6))
+        self.assertIn("重点承接内容（原话题第 6 轮）：", note)
+        for seq, round_ in ((4, 2), (14, 7)):
+            with self.subTest(seq=seq):
+                context, _ = self.files(self.web(f"op-same-{seq}", source, from_seq=seq, excerpt="好的，继续")[1])
+                self.assertEqual(context["from_round"], round_)
+        # Words the record does not have (the page cut or drew them): no number is made up. None at all: about that line.
+        context, _ = self.files(self.web("op-none", source, from_seq=12, excerpt="页面上另外拼出来的一句")[1])
+        self.assertNotIn("from_round", context)
+        self.assertIn("- 重点承接内容：\n", switch_handoff.branch_note(context, 3))
+        context, _ = self.files(self.web("op-line", source, from_seq=12)[1])
+        self.assertIn("- 触发位置：原话题第 6 轮附近。", switch_handoff.branch_note(context, 3))
+
+
+class ClaimTest(Talks):
+    """The butler's tracks read one conversation's notes: each note is in one turn's prompt, and in the next one's when that
+    turn never delivered."""
+
+    def note(self, state, text="结论：命中率低是键没归一", topic="c" * 32):
+        return branch_context.add_pending(state, BUTLER, kind="merge", source_key=topic, source_number=7, source_title="查缓存", text=text)
+
+    def take(self, state, job, topic=BUTLER):
+        return branch_context.prompt_block(state, topic, chat_id=CHAT, job_key=job)
+
+    def homes(self):
+        """A state directory with one note waiting for the butler, of either mode."""
+        for mode, make in (("file", file_home), ("db", db_home)):
+            state = make(self).state
+            for topic in (BUTLER, TRACK):
+                write_topic(state, {"topic_id": topic}, topic_id=topic, chat_id=CHAT, harness_id="claude")
+            self.note(state)
+            yield mode, state
+
+    def test_two_tracks_at_once_give_a_note_to_one_of_them_in_both_modes(self):
+        for mode, state in self.homes():
+            with self.subTest(mode=mode):
+                for at in range(4):
+                    write_job(state, f"t{at}", topic_id=TRACK if at % 2 else BUTLER, chat_id=CHAT, job_id=at + 1, status="running")
+                found, gate = {}, threading.Barrier(4)
+                def turn(at):
+                    gate.wait(10)
+                    found[at] = self.take(state, f"t{at}", TRACK if at % 2 else BUTLER)
+                threads = [threading.Thread(target=turn, args=(at,)) for at in range(4)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(30)
+                told = [at for at, (block, ids) in found.items() if ids]
+                self.assertEqual((len(found), len(told)), (4, 1), found)
+                self.assertIn("键没归一", found[told[0]][0])
+                self.assertEqual(self.take(state, f"t{told[0]}"), found[told[0]])  # Its prompt made again: the same notes.
+                self.assertEqual(len(branch_context.snapshot_pending(state, BUTLER)), 1)  # On the page until it is delivered.
+
+    def test_a_note_whose_turn_never_delivered_goes_to_the_next_one_in_both_modes(self):
+        for mode, state in self.homes():
+            with self.subTest(mode=mode):
+                write_job(state, "t1", topic_id=BUTLER, chat_id=CHAT, job_id=1, status="running")
+                ids = self.take(state, "t1")[1]
+                self.assertEqual(self.take(state, "t2", TRACK), ("", []))
+                for status in ("failed", "cancelled", "interrupted"):  # Ended without settling: nobody waits for it.
+                    write_job(state, f"x-{status}", topic_id=BUTLER, chat_id=CHAT, job_id=1, status="running")
+                    branch_context.release_pending(state, TRACK, "t1")
+                    self.assertEqual(self.take(state, f"x-{status}")[1], ids)
+                    write_job(state, f"x-{status}", topic_id=BUTLER, chat_id=CHAT, job_id=1, status=status)
+                    self.assertEqual(self.take(state, "t1", TRACK)[1], ids, status)
+                write_job(state, "t1", topic_id=BUTLER, chat_id=CHAT, job_id=1, status="done")
+                self.assertEqual(self.take(state, "t3"), ("", []))  # Delivered: it is about to take the note out.
+                with mock.patch.object(branch_context, "CLAIM_GRACE", -1):
+                    self.assertEqual(self.take(state, "t3")[1], ids)  # It never did.
+                branch_context.consume_pending(state, BUTLER, ids)
+                self.assertEqual(self.take(state, "t4"), ("", []))
+
+    def test_words_changed_while_a_turn_has_them_are_new_to_the_next(self):
+        for mode, state in self.homes():
+            with self.subTest(mode=mode):
+                write_job(state, "t1", topic_id=BUTLER, chat_id=CHAT, job_id=1, status="running")
+                self.take(state, "t1")
+                self.note(state)  # The same words again: still that turn's.
+                self.assertEqual(self.take(state, "t2"), ("", []))
+                self.note(state, "结论改了：是过期时间太短")
+                self.assertIn("过期时间太短", self.take(state, "t2")[0])
+
+    def test_the_turn_settles_what_it_took_by_whether_its_answer_went_out(self):
+        self.note(self.state)
+        runtime = SimpleNamespace(log=self.fail)
+        for delivered in (False, True):
+            job = BridgeReplyJob(job_id=5, chat_id=CHAT, message_id="om_five", user_text="x", prompt_text="x", timeout=60, topic_id=TRACK)
+            _, job.pending_branch_ids = self.take(self.state, job_key_of(job), TRACK)
+            self.assertTrue(job.pending_branch_ids, delivered)
+            worker.settle_branch_notes(self.ctx, job, runtime, delivered=delivered)
+            self.assertEqual(bool(self.take(self.state, "om_next")[1]), not delivered)
+            branch_context.release_pending(self.state, BUTLER, "om_next")
+
+    def test_a_turn_with_no_note_reads_one_file_and_takes_no_lock(self):
+        with mock.patch.object(branch_context, "resource_lock", side_effect=AssertionError("locked")), \
+                mock.patch.object(branch_context, "topic_file", side_effect=AssertionError("topic.json read")):
+            for topic in (LEAD, BUTLER, "ab" * 16):
+                self.assertEqual(self.take(self.state, "t1", topic), ("", []))
+
+
+class ForkToolTest(Talks):
+    """topic_fork and project_topic_fork on the model's side: what they take, what they say, and the same call again."""
+
+    def test_a_configuration_named_for_a_fork_needs_the_owners_words_as_for_a_start(self):
+        self.assertLessEqual({"topic_start", "project_topic_start", "topic_fork"}, config_basis.CHECKED)
+        ran = []
+        tools = butler_tools.ButlerTools(self.env, {"topic_fork": lambda env, request: ran.append(request.id) or {"ok": True, "text": "ok", "data": {}}})
+        write_job(self.state, "main-job", topic_id=BUTLER, chat_id=CHAT, job_id=7, status="running", user_text="单独查缓存，用 codex", prompt_text="单独查缓存，用 codex")
+        def call(name, **args):
+            return tools.execute(Request(name, "topic_fork", {"topic": "管家", "title": "查缓存", "prompt": "查缓存", **args}, "main-job", time.time()))
+        self.assertEqual(call("r1", harness="codex")["text"], config_basis.MISSING)
+        self.assertFalse(call("r2", harness="codex", basis="我说过都用 codex")["ok"])
+        self.assertTrue(call("r3", harness="codex", basis="用 codex")["ok"])
+        self.assertTrue(call("r4")["ok"])
+        self.assertEqual(ran, ["r3", "r4"])
+
+    def test_one_that_waits_for_the_owner_does_not_say_it_started(self):
+        real = butler_topics.plan_start
+        with mock.patch.object(butler_topics, "plan_start", lambda *args: {**real(*args), "worktree_wanted": True}):
+            answer = self.call("topic_fork", "f1", topic="管家", title="查缓存", prompt="单独查缓存命中率")
+        self.assertIn("已从管家对话分叉出", answer["text"])
+        self.assertIn("启动卡在话题里，等用户点开始", answer["text"])
+        self.assertNotIn("直接开工", answer["text"])
+        self.assertFalse(answer["data"]["started"])
+
+    def test_a_lead_is_told_what_its_fork_does_not_take(self):
+        for name, value in (("harness", "codex"), ("model", "gpt-5"), ("effort", "high"), ("repos", ["covey"]), ("readonly", True), ("why", "独立任务")):
+            answer = self.tool("project_topic_fork", thread="负责人", title="查缓存", prompt="单独查缓存命中率", **{name: value})
+            with self.subTest(name=name):
+                self.assertFalse(answer["ok"])
+                self.assertIn(f"project_topic_fork 不收 {name}", answer["text"])
+                self.assertIn("project_topic_start", answer["text"])
+        self.assertEqual(self.reload().get("threads") or [], [])
+
+    def test_the_leads_same_call_again_says_and_does_nothing_twice(self):
+        with mock.patch.object(lead_thread, "handed", wraps=lead_thread.handed) as handed:
+            first, again = (self.tool("project_topic_fork", request_id="f2", thread="负责人", title="查账单", prompt="单独查账单") for _ in range(2))
+        self.assertTrue(first["ok"] and again["ok"], again)
+        self.assertEqual(handed.call_count, 1)
+        self.assertEqual(self.reload()["threads"], [first["data"]["topic_id"]])
+
+    def test_a_fork_whose_first_turn_was_not_queued_is_said_to_be_there(self):
+        real = butler_topics.topic_fork
+        def half(env, request):
+            answer = real(env, request)
+            return {**answer, "ok": False, "text": "T9 已开，但第一轮没有排上：队列满了。用 topic_send 再发一次。"}
+        with mock.patch.object(butler_topics, "topic_fork", half):
+            answer = self.tool("project_topic_fork", thread="负责人", title="查账单", prompt="单独查账单")
+        self.assertNotIn("没有分叉", answer["text"])
+        self.assertIn(answer["data"]["topic_id"], self.reload()["threads"])
+        with mock.patch.object(butler_topics, "topic_fork", return_value={"ok": False, "text": "没有分叉：原因。", "data": {}}):
+            self.assertEqual(self.tool("project_topic_fork", thread="负责人", title="查账单二", prompt="单独查账单二")["text"], "没有分叉：原因。")
 
 
 class BackTest(Talks):

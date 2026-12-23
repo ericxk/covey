@@ -19,7 +19,7 @@ import {
 import { newOpId, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { RouteCloseGuard } from '@/components/ui/portal';
-import { branchOriginLabel, branchOriginPath, branchOriginWord } from './branchContext';
+import { branchOriginEnded, branchOriginLabel, branchOriginPath, branchOriginWord } from './branchContext';
 import { topicAllows } from './groups';
 import { isRunning, isWaiting } from './lib';
 import { usePaneNavigate } from './PaneContext';
@@ -263,7 +263,8 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
     : originTopic?.title || target.title || originLabel;
   const originMissing: boolean = !originTopic;
   const originRetired: boolean = Boolean(originTopic?.caps?.readonly_reason);
-  const originReadOnly: boolean = originMissing || originRetired || Boolean(originTopic && !topicAllows(originTopic, 'say'));
+  const originEnded: boolean = branchOriginEnded(target, snap?.projects);
+  const originReadOnly: boolean = originMissing || originRetired || originEnded || Boolean(originTopic && !topicAllows(originTopic, 'say'));
   const originWaiting: boolean = Boolean(originTopic && isWaiting(originTopic));
   const originRunning: boolean = Boolean(originTopic && isRunning(originTopic));
 
@@ -320,13 +321,13 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
 
   const autoRanRef = useRef<boolean>(false);
   useEffect(() => {
-    if (autoDistill && supportsDistill && !autoRanRef.current) {
+    if (autoDistill && supportsDistill && !originEnded && !autoRanRef.current) {
       autoRanRef.current = true;
       if (!editedRef.current) {
         void runDistill('auto');
       }
     }
-  }, [autoDistill, supportsDistill, runDistill]);
+  }, [autoDistill, supportsDistill, originEnded, runDistill]);
 
   const trimmedDraft: string = draft.trim();
   const draftChars: number = Array.from(trimmedDraft).length;
@@ -384,17 +385,19 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
     }
   };
 
-  const originSub: string = originMissing
-    ? `${originWord}不在当前列表中（可能已归档），请先打开${originWord}确认状态后再并回`
-    : originRetired
-      ? `${originWord}已停用只读，不能直接并回`
-      : originReadOnly
-        ? `${originWord}当前只读，不能并回`
-        : originWaiting
-          ? `${originWord}在等你确认问题；选“立即发给${originWord}继续”会自动排队等回答完再跑`
-          : originRunning
-            ? `${originWord}正在运行；选“附入下一轮背景”不打断它，选“立即继续”会排在当前轮后`
-            : `${originWord}当前空闲，两种并回方式都可用`;
+  const originSub: string = originEnded
+    ? `专项已经结束，${originWord}只读，不能并回；需要留下的结论请先复制出来`
+    : originMissing
+      ? `${originWord}不在当前列表中（可能已归档），请先打开${originWord}确认状态后再并回`
+      : originRetired
+        ? `${originWord}已停用只读，不能直接并回`
+        : originReadOnly
+          ? `${originWord}当前只读，不能并回`
+          : originWaiting
+            ? `${originWord}在等你确认问题；选“立即发给${originWord}继续”会自动排队等回答完再跑`
+            : originRunning
+              ? `${originWord}正在运行；选“附入下一轮背景”不打断它，选“立即继续”会排在当前轮后`
+              : `${originWord}当前空闲，两种并回方式都可用`;
 
   const immediateDesc: string = originWaiting
     ? `${originWord}正在等你确认问题，发送后会自动排在问题处理完再继续`
@@ -435,7 +438,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
                     ) : null}
                     <TopicText text={originTitle} />
                   </div>
-                  <div className="shm-row-sub" data-testid="bring-back-status">{originSub}</div>
+                  <div className="shm-row-sub is-whole" data-testid="bring-back-status">{originSub}</div>
                 </div>
                 {originTopic?.state ? <span className="shm-note">{originTopic.state}</span> : null}
               </div>
@@ -513,7 +516,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
               </div>
             </div>
 
-            {supportsMerge ? (
+            {supportsMerge && !originEnded ? (
               <div className="shm-field">
                 <div className="shm-label">并回方式</div>
                 <div className="shm-modes" role="radiogroup" aria-label="选择并回方式">
@@ -558,7 +561,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
 
           <div className="shm-foot">
             <button type="button" className="shm-btn" onClick={onClose}>取消</button>
-            {originMissing ? (
+            {originMissing && !originEnded ? (
               <button
                 type="button"
                 className="shm-btn"

@@ -6,11 +6,14 @@ import {
   BRANCH_EXCERPT_MAX,
   BRANCH_TOPIC_KEY_RE,
   type LaunchData,
+  type SnapshotProject,
   type SnapshotTopic,
   type TopicBranchOrigin,
+  type TopicKind,
   type TopicRepo,
 } from '@shared/api.interface';
 import { convPath } from './convPath';
+import { selectProjectStatus } from './topicSelectors';
 
 export interface BranchLaunchContext {
   from_topic: string;
@@ -98,6 +101,17 @@ export function branchOriginPath(origin: Pick<TopicBranchOrigin, 'key' | 'kind' 
   return convPath(origin.kind ?? 'topic', origin.key, origin.project_key ?? null);
 }
 
+/** 来源是负责人对话、而它的专项已经结束或取消：那段对话只读，结论不能再并回去（和后端 branching.ended 同一条规矩） */
+export function branchOriginEnded(
+  origin: Pick<TopicBranchOrigin, 'key' | 'kind' | 'project_key'>,
+  projects: readonly SnapshotProject[] | null | undefined,
+): boolean {
+  if (origin.kind !== 'lead') return false;
+  const project = projects?.find((p: SnapshotProject) => p.key === origin.project_key || p.lead_topic_key === origin.key);
+  const status = project ? selectProjectStatus(project) : undefined;
+  return Boolean(status?.finished || status?.cancelled);
+}
+
 /** 从哪个对话另开：带给新话题页的来源提示。管家对话只有一个，负责人对话按专项名认（新话题页从快照里取），都不带标题和仓库 */
 export function branchSourceOf(
   topic: Pick<SnapshotTopic, 'key' | 'number' | 'title' | 'kind' | 'project_key' | 'repos'>,
@@ -129,15 +143,22 @@ export function canLaunchSubmit(opts: {
   return opts.canSubmit !== false && Boolean(opts.text.trim()) && !opts.sending && opts.attachmentsReady;
 }
 
+/** 后端收不收从这类对话另开。旧版 Covey 只有 supports_branch、没有 branch_sources，那时只收普通话题 */
+export function canBranchFromKind(
+  launch: Pick<LaunchData, 'supports_branch' | 'branch_sources'> | null | undefined,
+  kind: TopicKind,
+): boolean {
+  return Boolean(launch?.supports_branch && (kind === 'topic' || launch.branch_sources?.includes(kind)));
+}
+
 /** 判断一个对话能不能作为「带上下文另开话题」的来源：私聊里没退役的普通话题，以及后端在 branch_sources 里写明的管家、负责人对话 */
 export function canBranchFromTopic(
   topic: SnapshotTopic | undefined,
   launch: Pick<LaunchData, 'supports_branch' | 'branch_sources'> | null | undefined,
 ): boolean {
   return Boolean(
-    launch?.supports_branch
-    && topic
-    && (topic.kind === 'topic' || launch.branch_sources?.includes(topic.kind))
+    topic
+    && canBranchFromKind(launch, topic.kind)
     && !topic.chat
     && !topic.outside
     && !topic.caps?.readonly_reason,

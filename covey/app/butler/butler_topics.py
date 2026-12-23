@@ -1388,9 +1388,9 @@ def _open(env, request, path, record, chat, prompt, args):
              else "，话题串的根是顶层一张小卡（用户这条提问下面已经有一个话题串）" if record.get("area_taken") else "")
     twins = repo_peers.duplicates(env.state_dir, record["topic_id"], plan.get("workdir"), title)
     on = f"，在设备 {plan['device_title']} 上" if plan.get("device_title") else ""
-    text = (f"已从{branching.name_of(branched.get('kind'))}分叉出 {named}，带上了那边的对话记录：直接开工{on}{where}" if branched
-            else f"已开 {named}：直接开工{on}{where}" if plan["start"]
-            else f"已开 {named}：启动卡在话题里，等用户点开始{on}{where}"
+    opened = (f"已从{branching.name_of(branched.get('kind'))}分叉出 {named}，带上了那边的对话记录" if branched else f"已开 {named}")
+    text = (f"{opened}：直接开工{on}{where}" if plan["start"]
+            else f"{opened}：启动卡在话题里，等用户点开始{on}{where}"
             + ("（运行方式是独立 worktree，由启动卡创建）" if plan["run_mode"] == "worktree" else "")
             + ("（设备上的工作区只能用原目录运行，设置里的独立 worktree 用不了，启动卡预选了原目录）"
                if plan.get("worktree_wanted") else ""))

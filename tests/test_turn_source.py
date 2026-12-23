@@ -411,7 +411,7 @@ class RunnerGateTest(unittest.TestCase):
     def run_job(self, source):
         job = SimpleNamespace(topic_id="t5", chat_id="oc_1", job_id=8, message_id="collab-c1-1", kind="chat",
                               cancelled_before_start=False, execution_lock=threading.Lock(), execution_started=False,
-                              turn_source=source)
+                              turn_source=source, pending_branch_ids=())
         record, logs = mock.Mock(), []
         with mock.patch.object(worker, "context_for_job", side_effect=lambda ctx, job: ctx), \
              mock.patch.object(worker, "_start_turn", return_value=(0, None)) as start, \

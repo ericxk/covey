@@ -803,7 +803,7 @@ class ReleaseTest(TracksCase):
         track = self.pointer(SLOT1)
         track.write_text("00000000-0000-4000-8000-000000000005")
         job = SimpleNamespace(topic_id=SLOT1, chat_id=CHAT, job_id=2, message_id="om_x", kind="chat", cancelled_before_start=False,
-                              execution_lock=threading.Lock(), execution_started=False)
+                              execution_lock=threading.Lock(), execution_started=False, pending_branch_ids=())
         turn = SimpleNamespace(status="waiting_user", final_text="")
         calls = []
         with mock.patch.object(worker, "context_for_job", side_effect=lambda ctx, job: ctx), \

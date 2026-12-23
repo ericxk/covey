@@ -593,7 +593,7 @@ class WorkerTest(unittest.TestCase):
     def settle(self, status, delivery):
         job = SimpleNamespace(topic_id="t5", chat_id="oc_1", job_id=8, message_id="om_w", kind="chat",
                               cancelled_before_start=False, execution_lock=threading.Lock(), execution_started=False,
-                              turn_source={}, fact_note="")
+                              turn_source={}, fact_note="", pending_branch_ids=())
         turn = SimpleNamespace(status=status, final_text=CLAIM, verified_delivery=delivery)
         with mock.patch.object(worker, "context_for_job", side_effect=lambda ctx, job: ctx), \
              mock.patch.object(worker, "_start_turn", return_value=(0, None)), \

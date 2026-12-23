@@ -1159,10 +1159,10 @@ class AppFeelTest(unittest.TestCase):
             page,
             r'composerLead=\{\s*!hold \? <TopicAutoWakeBar topic=\{t\} /> : undefined\s*\}',
         )
-        # 待注入支线背景条由对话组件统一画：话题、管家和负责人的对话都有，全部动态里没有
+        # 待注入支线背景条由对话组件统一画：话题、管家和负责人的对话都有；全部动态里没有，只读页（不会再开下一轮）也没有
         self.assertRegex(
             (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8"),
-            r'\{hold \|\| isActivityRoom \? null : <PendingBranchBanner notes=\{topic\?\.pending_branch_notes\} />\}\s*\{composerLead\}',
+            r'\{hold \|\| isActivityRoom \|\| readonly \? null : <PendingBranchBanner notes=\{topic\?\.pending_branch_notes\} />\}\s*\{composerLead\}',
         )
         self.assertIn('<TopicWakeHeadChip topic={t} />', page)
         self.assertRegex(page, r'lead=\{\s*desktop && wide \? \(\s*<TopicOverview topicKey=\{key\} />')

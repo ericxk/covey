@@ -160,8 +160,8 @@ class BranchTopicTests(LaunchCase):
                     op_id,
                     model_key,
                     text=f"在 {harness_name} 里继续深挖缓存方案",
-                    from_seq=4,
-                    excerpt="重点检查缓存失效边界与重放幂等",
+                    from_seq=4,  # The page's fourth line: the answer of round 2.
+                    excerpt="原话题第 2 轮回答：阶段结论 2",
                 )
                 self.assertIn("直接开工", answer)
                 new_tid = rec["topic_id"]
@@ -203,8 +203,7 @@ class BranchTopicTests(LaunchCase):
                 out_ctx, prompt = app.runs._turn_message(tctx, job, session_id=None)
                 self.assertNotIn("fork_session", out_ctx.options)
                 self.assertIn("本话题是从原话题 T42「数据合成策略讨论」带上下文另开的独立话题", prompt)
-                self.assertIn("重点承接内容（原话题第 4 轮）", prompt)
-                self.assertIn("重点检查缓存失效边界与重放幂等", prompt)
+                self.assertIn("重点承接内容（原话题第 2 轮）：\n\n> 原话题第 2 轮回答：阶段结论 2\n", prompt)
                 self.assertIn(f"完整会话记录：{tpath}", prompt)
                 self.assertEqual(switch_handoff.transcript_path_of(prompt), tpath)
                 # Recent 3 rounds present in prompt; round 1 stays in transcript file only.

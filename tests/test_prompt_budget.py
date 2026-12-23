@@ -21,6 +21,7 @@ from covey.app.prompts import RULES_GUIDE, RULES_GUIDE_HEAD, RULES_SEARCH_LEAD, 
 from covey.app.turns import reply_polish
 from covey.app.turns.home_turn import DEVICE_RULE, LEAD_DEVICE_RULE, RULES as HOME_RULES
 from covey.backends.agy.home import EAGER_BYTES, tool_size
+from covey.backends.codex.workspace_reader import ATTACHMENT
 from covey.core import browser_mcp, device_tools, question_gate, triage
 from covey.core.butler_tool_specs import listed
 from covey.core.checkpoint import BUTLER_CHECKPOINT_RULE, LEAD_RULE, checkpoint_rules
@@ -50,9 +51,11 @@ CEILINGS = {
     # 3100 until the click, type and press tools said the Bridge itself asks on the page before a change, and the ask tool
     # that such a request is waited on, not asked again on a card (a second ask for the same click).
     "tools.browser": 3300,
-    "tools.devices": 1230,
-    # What each role's turn really loads at once: a topic the browser's, the butler the Bridge's, a lead the Bridge's and the
-    # read-only device tools' (core/tool_limits_map.py DEVICE_TOOLS). Antigravity moves what does not fit EAGER_BYTES to
+    # 1230 until their schemas left additionalProperties to Tools.call, which refuses the same: room for ATTACHMENT below.
+    "tools.devices": 1060,
+    # What each role's turn really loads at once: a topic the browser's, the butler the Bridge's, a lead the Bridge's, the
+    # read-only device tools' (core/tool_limits_map.py DEVICE_TOOLS) and the one that reads its attachments when they are
+    # outside its workspace (backends/agy/home.py workspace_server). Antigravity moves what does not fit EAGER_BYTES to
     # load on demand without a word (backends/agy/home.py eager_names), so a lead's is held to it exactly, no room added.
     "tools.lead+devices": EAGER_BYTES,
     # The fixed parts of each role's rules together, as one turn has them (constraints, its own rules, its checkpoint
@@ -142,7 +145,7 @@ def measured() -> dict:
     """The size of each CEILINGS entry now, in a clean environment (no COVEY_ variable of the machine running the test)."""
     by_text = texts()
     with clean_covey_env():
-        lead_tools = tools_bytes((*listed(LEAD_ENV), *device_tools.TOOLS))
+        lead_tools = tools_bytes((*listed(LEAD_ENV), *device_tools.TOOLS, ATTACHMENT))
         tool_sizes = {
             "tools.butler": tools_bytes(listed(BUTLER_ENV)),
             "tools.lead": tools_bytes(listed(LEAD_ENV)),
@@ -181,12 +184,11 @@ class PromptBudgetTest(unittest.TestCase):
     def test_the_tools_of_a_role_fit_antigravitys_up_front_room_with_the_ceilings(self):
         """By what each role's turn loads together, not tool list by tool list: a lead's Bridge tools were under their
         ceiling while with the device tools it mounts too they stood 42 bytes from EAGER_BYTES, and a ceiling of the two
-        apart (14,000 + 1,230) would have let them pass it."""
+        apart would have let them pass it."""
         for role in ("tools.browser", "tools.butler", "tools.lead+devices"):
             with self.subTest(role):
                 self.assertLessEqual(CEILINGS[role], EAGER_BYTES)
-        sizes = measured()
-        self.assertLessEqual(sizes["tools.lead"] + sizes["tools.devices"], EAGER_BYTES)
+        self.assertLessEqual(measured()["tools.lead+devices"], EAGER_BYTES)
 
     def test_a_lead_not_woken_by_its_topics_still_fits_the_up_front_room(self):
         """A machine without COVEY_PROJECT_AUTOWAKE=1 gives project_topic_start the longer NOT_WOKEN words: measured with
@@ -195,7 +197,7 @@ class PromptBudgetTest(unittest.TestCase):
         with clean_covey_env():
             for autowake in ("1", "0"):
                 with self.subTest(autowake=autowake):
-                    size = tools_bytes((*listed({**LEAD_ENV, "COVEY_PROJECT_AUTOWAKE": autowake}), *device_tools.TOOLS))
+                    size = tools_bytes((*listed({**LEAD_ENV, "COVEY_PROJECT_AUTOWAKE": autowake}), *device_tools.TOOLS, ATTACHMENT))
                     self.assertLessEqual(size, EAGER_BYTES - 50, f"a lead's tools with AUTOWAKE={autowake}: {size} bytes")
 
 

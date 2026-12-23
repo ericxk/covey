@@ -10,17 +10,20 @@ import dataclasses
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import make_context
+from support import REPO, make_context
 from covey.backends.agy import bridge as agy_bridge
 from covey.backends.agy import home as agy_home
 from covey.backends.claude.argv import NO_MCP, stream_argv
 from covey.backends.claude.bridge import ClaudeBackend
 from covey.backends.codex import appserver, events, workspace_reader
+from covey.core import attachments
 from covey.core import device_access as access
 from covey.core import device_cli, device_tools, devices
 from covey.core import device_transport as dt
@@ -265,6 +268,80 @@ class HarnessesTest(Case):
             argv = stream_argv(ClaudeBackend(), self.ctx(**{TOOL_LIMIT: READ}))
             at = argv.index("--strict-mcp-config")
             self.assertEqual(argv[at:at + 3], NO_MCP, "as before with the switch off")
+
+
+class AttachmentsTest(Case):
+    """Antigravity's file tools stop at the workspace: a turn that may not run commands reads the topic's own attachments, when
+    they are outside it, with one tool of ``bridge_workspace``, never by a wider reach of agy's own."""
+
+    BRIDGE = HarnessesTest.BRIDGE
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.words = "先把账单表迁过去，" * 600 + "\n最后一条：不许删旧库"
+        self.kept = attachments.keep_words(self.state, TOPIC, "m1", self.words)
+
+    def ctx(self, workdir=None, **fields):
+        options = {**fields.pop("options", {})}
+        return make_context(self.root, state_dir=self.state, topic_id=TOPIC, workdir=workdir or self.repo, options=options, **fields)
+
+    def lead(self, **fields):
+        return self.ctx(options={TOOL_LIMIT: LEAD, "mcp_config": self.BRIDGE}, **fields)
+
+    def read(self, server, **args):
+        """The answer of the server agy starts, a process of its own, to one reading."""
+        rows = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_read_file", "arguments": args}}]
+        done = subprocess.run([server["command"], *server["args"]], input="".join(json.dumps(row) + "\n" for row in rows), text=True,
+                              capture_output=True, timeout=30, env={**os.environ, **(server.get("env") or {})})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)["result"]
+
+    def test_a_lead_outside_its_state_directory_reads_the_kept_words_and_nothing_else(self):
+        other = attachments.keep_words(self.state, "b" * 32, "m1", "别的话题里的机密")
+        (self.repo / "notes.md").write_text("仓库里的文件")
+        (self.kept.parent / "link.md").symlink_to(other)
+        for devices_on in ("1", "0"):
+            with self.subTest(devices=devices_on), mock.patch.dict(os.environ, {"COVEY_DEVICES": devices_on}):
+                lead = self.lead()
+                server = agy_bridge.home_config(lead)["mcpServers"]["bridge_workspace"]
+                self.assertEqual(server["args"][-2:], ["--extra-root", str(self.kept.parent)])
+                self.assertNotIn("--root", server["args"])
+                names = [tool["name"] for tool in agy_home.listed_tools(server, dict(os.environ))]
+                self.assertEqual(names, ["workspace_read_file", *(device_tools.NAMES if devices_on == "1" else ())])
+                answer = self.read(server, path=str(self.kept))
+                self.assertFalse(answer["isError"], answer)
+                self.assertIn("最后一条：不许删旧库", answer["content"][0]["text"])
+                for path in (str(other), str(self.kept.parent / "link.md"), str(self.kept.parent / ".." / "topic.json"), "original-m1.md",
+                             "/etc/hostname", str(self.repo / "notes.md")):
+                    with self.subTest(path=path):
+                        answer = self.read(server, path=path)
+                        self.assertTrue(answer["isError"], answer)
+                        self.assertNotIn("机密", answer["content"][0]["text"])
+                self.assertNotIn("allowNonWorkspaceAccess", " ".join(agy_home.settings_args(lead)))
+                self.assertIn("workspace_read_file", agy_bridge.AntigravityBackend().prompt_runtime_note(lead))
+
+    def test_only_a_turn_that_cannot_reach_them_gets_the_tool(self):
+        inside = self.lead(workdir=self.root)  # The home: the attachments are in agy's workspace.
+        self.assertIsNone(agy_home.attachments_out_of_reach(inside))
+        self.assertNotIn("--extra-root", agy_home.workspace_server(inside)["args"])
+        self.assertNotIn("workspace_read_file", agy_bridge.AntigravityBackend().prompt_runtime_note(inside))
+        ordinary = self.ctx()
+        self.assertEqual(agy_home.workspace_server(ordinary), {})  # It runs commands, and nothing of it changes.
+        self.assertIsNone(agy_bridge.home_config(ordinary))
+        self.assertEqual(agy_home.settings_args(ordinary), [])
+        for name, ctx in (("consult", self.ctx(options={TOOL_LIMIT: CONSULT})), ("external", self.ctx(options={EXTERNAL: {"dir": "/x"}}))):
+            with self.subTest(turn=name):  # agy itself is let out of the workspace for these, as before.
+                self.assertIsNone(agy_home.attachments_out_of_reach(ctx))
+        for name, ctx in (("read", self.ctx(options={TOOL_LIMIT: READ})), ("asks", self.ctx(skip_permissions=False))):
+            with self.subTest(turn=name):
+                self.assertEqual(agy_home.attachments_out_of_reach(ctx), self.kept.parent)
+                self.assertNotIn("allowNonWorkspaceAccess", " ".join(agy_home.settings_args(ctx)))
+
+    def test_the_reader_refuses_to_start_with_nothing_to_read(self):
+        done = subprocess.run([sys.executable, str(REPO / "bin" / "covey_workspace_reader.py")], input="", text=True, capture_output=True, timeout=30)
+        self.assertEqual(done.returncode, 2)
 
 
 class CommandLineHintTest(Case):

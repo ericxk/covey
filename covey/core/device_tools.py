@@ -38,26 +38,27 @@ PAGE = 200
 STAT_MAX = 50
 KEPT_ENV = ("SSH_AUTH_SOCK",)  # The ssh client's agent, beside what a Harness gives its servers itself.
 DEVICE = {"type": "string", "description": "alias from device_list"}
+# Short, with no ``additionalProperties``: they share Antigravity's up-front room with a lead's tools (tests/test_prompt_budget.py),
+# and ``Tools.call`` refuses an argument a schema does not name.
 READING = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
 TOOLS = [
-    {"name": "device_list", "description": "List the devices (devices.json) this turn may use. This turn is read-only: "
-                                           "every device can only be read.",
-     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}, "annotations": READING},
+    {"name": "device_list", "description": "List the devices this turn may use, all of them only to read.",
+     "inputSchema": {"type": "object", "properties": {}}, "annotations": READING},
     {"name": "device_ls", "description": "List a directory on a device (default its home).",
      "inputSchema": {"type": "object", "properties": {"device": DEVICE, "path": {"type": "string"},
                                                       "offset": {"type": "integer", "minimum": 0}},
-                     "required": ["device"], "additionalProperties": False}, "annotations": READING},
+                     "required": ["device"]}, "annotations": READING},
     {"name": "device_stat", "description": "Whether paths exist on a device: type, size, mtime.",
      "inputSchema": {"type": "object", "properties": {"device": DEVICE, "paths": {"type": "array", "items": {"type": "string"},
                                                                                    "minItems": 1, "maxItems": STAT_MAX}},
-                     "required": ["device", "paths"], "additionalProperties": False}, "annotations": READING},
+                     "required": ["device", "paths"]}, "annotations": READING},
     {"name": "device_get", "description": "Read a UTF-8 text file on a device by lines (follow next_line; under 4 MiB). "
                                           "save=true fetches the file into the topic's outputs directory instead.",
      "inputSchema": {"type": "object", "properties": {"device": DEVICE, "path": {"type": "string"},
                                                       "start_line": {"type": "integer", "minimum": 1},
                                                       "limit": {"type": "integer", "minimum": 1, "maximum": 500},
                                                       "save": {"type": "boolean"}},
-                     "required": ["device", "path"], "additionalProperties": False},
+                     "required": ["device", "path"]},
      "annotations": {**READING, "readOnlyHint": False}},
 ]
 NAMES = tuple(tool["name"] for tool in TOOLS)

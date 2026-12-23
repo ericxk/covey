@@ -16,6 +16,7 @@ import {
   branchOriginPath,
   branchOriginWord,
   branchSourceOf,
+  canBranchFromKind,
   clearBranchDraft,
   clipBranchExcerpt,
   parseBranchParams,
@@ -99,7 +100,7 @@ const NewTopicPage: React.FC = () => {
 
   const launchCatalog = useSettings().data?.data?.launch;
   const supportsProject: boolean = Boolean(launchCatalog?.supports_project);
-  const supportsBranch: boolean = Boolean(launchCatalog?.supports_branch);
+  const supportsBranch: boolean = canBranchFromKind(launchCatalog, knownSource?.kind ?? 'topic');
   const branchUnsupported: boolean = Boolean(parsed.fromTopic && !supportsBranch);
   const availableContainers: SnapshotProject[] = useMemo(
     () => (snap?.projects ?? []).filter((p: SnapshotProject) => {
@@ -247,11 +248,11 @@ const NewTopicPage: React.FC = () => {
               </div>
               {branchUnsupported ? (
                 <div className="lx-from-warn" role="alert" data-testid="new-topic-branch-unsupported">
-                  当前 Covey 版本暂不支持带上下文另开话题，请先升级 Covey；或点击右上角“移除”改为普通新话题。
+                  当前 Covey 版本暂不支持从{knownSource?.kind ? sourceLabel : '话题'}带上下文另开，请先升级 Covey；或点击右上角“移除”改为普通新话题。
                 </div>
               ) : (
                 <div className="lx-from-sub">
-                  静默支线只在网页工作台更新，不往飞书大厅发顶层卡 · AI 按需查阅{sourceHint.kind ? `${sourceLabel}最近 ${BRANCH_LONG_SOURCE_ROUNDS} 轮的` : '原话题'}只读记录{parsed.fromSeq ? ` · 承接第 ${parsed.fromSeq} 轮` : ''}
+                  静默支线只在网页工作台更新，不往飞书大厅发顶层卡 · AI 按需查阅{sourceHint.kind ? `${sourceLabel}最近 ${BRANCH_LONG_SOURCE_ROUNDS} 轮的` : '原话题'}只读记录{parsed.fromSeq ? ' · 从你点的那条接着聊' : ''}
                   {inheritedReposText ? ` · 参考${inheritedReposText}（只读）` : ''}
                 </div>
               )}

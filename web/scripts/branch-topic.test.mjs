@@ -89,6 +89,14 @@ test('branchContext：URL 构造、解析、摘录截断与可见性判定', () 
     assert.equal(B.canBranchFromTopic({ key: 'b1', kind, caps: { readonly_reason: 'harness' } }, now), false);
   }
   assert.equal(B.canBranchFromTopic(ordinary, { supports_branch: true }), true);
+  // 新话题页按来源问同一条规则：链接直接打开时，旧 Covey 也不能收管家、负责人的
+  for (const [kind, old, ...rest] of [['topic', true], ['butler', false], ['lead', false]]) {
+    assert.equal(rest.length, 0);
+    assert.equal(B.canBranchFromKind(now, kind), true, kind);
+    assert.equal(B.canBranchFromKind({ supports_branch: true }, kind), old, kind);
+    assert.equal(B.canBranchFromKind({ supports_branch: false, branch_sources: [kind] }, kind), false, kind);
+    assert.equal(B.canBranchFromKind(undefined, kind), false, kind);
+  }
 
   B.saveBranchDraft({
     from_topic: 'a1b2c3d4e5f60000',
@@ -111,6 +119,14 @@ test('来源是管家或负责人对话：叫法、链接和带给新话题页�
   assert.deepEqual([butler, lead, topic].map(B.branchOriginWord), ['管家对话', '负责人对话', '原话题']);
   assert.deepEqual([butler, lead, topic].map(B.branchOriginPath), ['/butler', '/projects/p1/chat', '/topics/c1b2c3d4e5f60000']);
   for (const origin of [butler, lead, topic]) assert.ok(S.parsePaneTarget(B.branchOriginPath(origin)), '分屏要认得这个地址');
+
+  // 负责人对话跟着专项走：专项结束或取消后不能再并回；别的来源不看专项；快照里没有这个专项时由“不在当前列表中”那句管
+  const project = (status) => [{ key: 'p1', status, lead_topic_key: lead.key }];
+  assert.deepEqual(['推进中', '停住', '收起', '做完', '已取消'].map((status) => B.branchOriginEnded(lead, project(status))), [false, false, false, true, true]);
+  assert.equal(B.branchOriginEnded({ key: lead.key, kind: 'lead' }, project('做完')), true);
+  for (const origin of [butler, topic]) assert.equal(B.branchOriginEnded(origin, project('做完')), false);
+  assert.equal(B.branchOriginEnded(lead, []), false);
+  assert.equal(B.branchOriginEnded(lead, undefined), false);
 
   // 管家的话题记录有标题、有仓库，都不带过去：后端只带它声明用的仓库，页面不能说多
   const repos = [{ name: 'covey', mode: 'read', rules_read: false }];
@@ -278,7 +294,7 @@ test('界面文案与复审回归守卫：能力门控、等待态排队带回�
     assert.doesNotMatch(src, /分支树|轻分组|\bsidecar\b|\bfork\b/iu, `${rel} 不得引入底层或禁用词`);
   }
   const newTopicSrc = readFileSync(new URL('../client/src/cv/NewTopic.tsx', import.meta.url), 'utf8');
-  assert.match(newTopicSrc, /supports_branch/u);
+  assert.match(newTopicSrc, /canBranchFromKind\(launchCatalog/u);
   assert.match(newTopicSrc, /new-topic-branch-unsupported/u);
   assert.match(newTopicSrc, /useTurns\(parsed\.fromTopic/u);
   assert.match(newTopicSrc, /归入该专项，新建时不打扰负责人/u);
@@ -601,4 +617,26 @@ test('T2931 二轮复审三轮补修守卫：单轮带回权限、满 12 签舍�
   const searchSrc = readFileSync(new URL('../server/modules/workbench/workbench.history-search.ts', import.meta.url), 'utf8');
   assert.match(searchSrc, /const BRANCH_DISTILL_EXPIRE_S = 90;/u);
   assert.match(searchSrc, /kind = 'branch_distill' and _created_at <= now\(\) - make_interval\(secs => \$\{BRANCH_DISTILL_EXPIRE_S\}\)/u);
+});
+
+test('只读页不给另开入口、不挂支线横幅；来源怎么称呼不写死', () => {
+  const read = (name) => readFileSync(new URL(`../client/src/cv/${name}`, import.meta.url), 'utf8');
+  const conversation = read('Conversation.tsx');
+  assert.match(conversation, /const branchEligible: boolean = !readonly && /u);
+  assert.match(conversation, /isActivityRoom \|\| readonly \? null : <PendingBranchBanner /u);
+  assert.match(read('NewTopic.tsx'), /const supportsBranch: boolean = canBranchFromKind\(launchCatalog, /u);
+
+  const modal = read('ForwardLeadModal.tsx');
+  assert.match(modal, /const originReadOnly: boolean = [^;]*originEnded/u);
+  assert.match(modal, /专项已经结束，\$\{originWord\}只读，不能并回/u);
+  assert.match(modal, /supportsMerge && !originEnded \?/u);
+  // 不能并回的原因要整句看得到：手机上这一行曾被省略号截掉后半句
+  assert.match(modal, /className="shm-row-sub is-whole" data-testid="bring-back-status"/u);
+  assert.match(read('share.css'), /\.shm-row-sub\.is-whole\s*\{\s*white-space:\s*normal;/u);
+
+  // 管家、负责人对话开出来的支线也用这些菜单：写死“原话题”就叫错了，只许 branchOriginWord 给
+  for (const name of ['AnswerFoot.tsx', 'TopicHeadMore.tsx', 'SplitPaneMoreMenu.tsx', 'TopicPage.tsx']) {
+    const spoken = read(name).split('\n').filter((line) => !/^\s*(?:\/\/|\*|\/\*)/u.test(line) && /[带并]回原话题|发回原话题|附入原话题|给原话题/u.test(line));
+    assert.deepEqual(spoken, [], name);
+  }
 });

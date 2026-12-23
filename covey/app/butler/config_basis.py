@@ -1,8 +1,8 @@
 """Why a topic the butler or a project's lead opens, or a batch of topics it switches, names a Harness, model or budget
 (T786): the owner's words, not a preference stretched past the kind of work it was said for.
 
-A model's call of topic_start or project_topic_start (``CHECKED``, refused by app/butler/butler_tools.py before it runs) that names
-``harness``, ``model`` or ``effort``, and every call of topics_switch (app/butler/batch_switch.py), gives ``basis``: a run of the owner's own words of the turn (app/butler/butler_handoff.py
+A model's call of topic_start, project_topic_start or topic_fork, which opens one from its own conversation the same way
+(``CHECKED``, refused by app/butler/butler_tools.py before it runs), that names ``harness``, ``model`` or ``effort``, and every call of topics_switch (app/butler/batch_switch.py), gives ``basis``: a run of the owner's own words of the turn (app/butler/butler_handoff.py
 ``asked``: the message the turn answers and the supplements it took), a run of a principle's text, of a rule or a decision of
 the owner's (core/memstore.py) or of a line of the lead's project memory, or the short code of a memory entry
 (core/memstore.py CODE_RE, ``R7K2M``: one the owner said that holds, or one the turn carried), the id of a principle
@@ -24,7 +24,7 @@ from covey.app.butler.butler_env import arg_text
 
 FIELDS = ("harness", "model", "effort")
 # The model's calls app/butler/butler_tools.py checks before they run (ButlerTools.refusal): topics_switch checks its own.
-CHECKED = frozenset({"topic_start", "project_topic_start"})
+CHECKED = frozenset({"topic_start", "project_topic_start", "topic_fork"})
 SHORTEST = 3  # Characters of a quote, compacted.
 SHOWN = 24  # Characters of what the cards say of a basis.
 PRINCIPLE_ID = re.compile(r"\bp[0-9a-f]{6}\b")

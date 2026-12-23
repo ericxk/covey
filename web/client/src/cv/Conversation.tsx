@@ -137,7 +137,7 @@ import {
 import { TurnActionsCtx, syncTopicStatusIndex, type TurnActions } from './AnswerFoot';
 import { ExcerptFloat } from './Md';
 import { pairTopicWakeTriggers } from './autoWake';
-import { branchOriginLabel, branchSourceOf, buildBranchNewPath, canBranchFromTopic, clipBranchExcerpt, saveBranchDraft } from './branchContext';
+import { branchOriginLabel, branchOriginWord, branchSourceOf, buildBranchNewPath, canBranchFromTopic, clipBranchExcerpt, saveBranchDraft } from './branchContext';
 import { PendingBranchBanner } from './PendingBranchBanner';
 import { stripLegacyGreyNote } from './replyVariant';
 import type { ShareRound, ShareSpeaker } from './shareFormat';
@@ -1329,8 +1329,8 @@ const ConversationInner: React.FC<ConversationProps & {
   }, [shareKey, forwardKey, bringBackKey, groups, mode, topicWho, topicFace, room, snap, getLatestSnap, butlerKey, who, topic]);
 
   branchRef.current = { groups, topic, topicKey, nav, openBranchInSplit: convOpenBranchInSplit, paneId: convPaneId, desktop, wide };
-  // 话题页，以及管家、负责人自己的对话（房间里别的话题发来的消息不算，见 AnswerFoot branchKey）
-  const branchEligible: boolean = (room ? hasOwnRoomAsk : mode === 'topic') && canBranchFromTopic(topic, convSettings?.data?.launch);
+  // 话题页，以及管家、负责人自己的对话（房间里别的话题发来的消息不算，见 AnswerFoot branchKey）；只读页（如专项已结束）不给
+  const branchEligible: boolean = !readonly && (room ? hasOwnRoomAsk : mode === 'topic') && canBranchFromTopic(topic, convSettings?.data?.launch);
   const isActiveBranchTopic: boolean = Boolean(
     mode === 'topic'
     && !room
@@ -1348,6 +1348,7 @@ const ConversationInner: React.FC<ConversationProps & {
   );
   const branchOrigin = canBringBackTopic ? topic?.branched_from : undefined;
   const bringBackLabel: string | undefined = branchOrigin ? `带回 ${branchOriginLabel(branchOrigin)}` : undefined;
+  const bringBackWord: string | undefined = branchOrigin ? branchOriginWord(branchOrigin) : undefined;
   const turnActions: TurnActions = useMemo(() => ({
     onShare: (k: string) => setShareKey(k),
     onForward: (k: string) => setForwardKey(k),
@@ -1392,9 +1393,10 @@ const ConversationInner: React.FC<ConversationProps & {
       ? {
           onBringBack: (k: string) => setBringBackKey(k),
           bringBackLabel,
+          bringBackWord,
         }
       : {}),
-  }), [branchEligible, topicKey, bringBackLabel]);
+  }), [branchEligible, topicKey, bringBackLabel, bringBackWord]);
 
   const askEl = useRef<HTMLDivElement>(null);
   const askMounted: boolean = !!question && (hold || (!!data && !isPlaceholderData));
@@ -2290,7 +2292,7 @@ const ConversationInner: React.FC<ConversationProps & {
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>
         </div>
       ) : null}
-      {hold || isActivityRoom ? null : <PendingBranchBanner notes={topic?.pending_branch_notes} />}
+      {hold || isActivityRoom || readonly ? null : <PendingBranchBanner notes={topic?.pending_branch_notes} />}
       {composerLead}
       {!readonly && !showQuestionYield && answering && chatAside ? (
         <QuestionAsideBanner

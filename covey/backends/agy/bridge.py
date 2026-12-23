@@ -61,7 +61,8 @@ from covey.backends.agy import trajectory
 from covey.backends.agy.control import AgyControl, StallWatch, stall_seconds
 from covey.backends.agy.errors import AUTH_RE, error_code, failure_words, stderr_lines, stream_outcome
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows, tool_inputs
-from covey.backends.agy.home import READ_ONLY_SETTINGS, Homes, consulting, device_server, home_config, settings_args
+from covey.backends.agy.home import (READ_ONLY_SETTINGS, Homes, attachments_out_of_reach, consulting, device_server, home_config,
+                                     settings_args)
 from covey.backends.agy.models import EFFORTS, GATEWAY_EFFORTS, extension_models, gateway_models, models_from_listing, with_extension_models
 from covey.backends.agy.runtime import MAX_SWITCHES, run_stream
 from covey.backends.agy.sessions import AntigravitySessionStore, native_home
@@ -592,7 +593,9 @@ class AntigravityBackend(BackendRuntime):
         if tool_limit(ctx) == LEAD:
             return ("Antigravity 权限模式：只读，这一轮写文件、执行命令和读网址都会被拒绝，Bridge 工具照常可用"
                     + ("；别的设备用 bridge_workspace 的 device_list、device_ls、device_stat、device_get 看（只读）"
-                       if device_server(ctx) else ""))
+                       if device_server(ctx) else "")
+                    + ("；话题收到的附件（incoming_media 里的绝对路径）用 bridge_workspace 的 workspace_read_file 读"
+                       if attachments_out_of_reach(ctx) else ""))
         return ("Antigravity 权限模式：always-proceed（--dangerously-skip-permissions）" if ctx.skip_permissions
                 else "Antigravity 权限模式：request-review，要批准的操作会被跳过")
 

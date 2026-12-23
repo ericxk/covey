@@ -14,6 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { RouteCloseGuard } from '@/components/ui/portal';
 import { copyActionLink, topicActionFlags, topicHref, useActionCaps, type TopicCustodyFlags } from './actions';
 import { moveTopicToProject } from './TitleEdit';
+import { branchOriginWord } from './branchContext';
 import {
   ScopeAutonomyIcon,
   TopicAutonomyInlinePanel,
@@ -284,7 +285,7 @@ export const TopicHeadMore: React.FC<{
         }}
       >
         <Sparkles className="sp-more-ic" aria-hidden="true" />
-        <span className="sp-more-tx">{branchMergeLabel === '带回原话题' ? '带回原话题' : '提炼并回原话题'}</span>
+        <span className="sp-more-tx">{branchMergeLabel?.startsWith('带回') || !t.branched_from ? branchMergeLabel : `提炼并回${branchOriginWord(t.branched_from)}`}</span>
       </button>,
     );
   }

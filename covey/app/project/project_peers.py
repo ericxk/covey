@@ -127,7 +127,7 @@ def send(env, request, pid, record, *, owner) -> dict:
         words = butler_asks.owner_words(state, topic, said, request.job_key) if said and not heard.said else ""
         heard = Asked(said=((words, 0),)) if words else heard
     if heard.said:
-        parts.append(f"用户在专项「{own}」那一轮的原话（全文，和上面的说明一起核对）：\n"
+        parts.append(f"用户在专项「{own}」那一轮的原话（和上面的说明一起核对）：\n"
                      + quote_block(heard, (state, lead_topic, mid)))
     prompt = "\n\n".join(parts)
     shown = SHOWN.format(name=own, how="征询" if back else "移交", ask=ask)

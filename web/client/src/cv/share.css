@@ -746,6 +746,11 @@
     white-space: nowrap;
   }
 
+  /* 整句都要看到的说明（能不能并回、为什么）：窄屏换行，不省略 */
+  .shm-row-sub.is-whole {
+    white-space: normal;
+  }
+
   .shm-row > .shm-note {
     flex: none;
     white-space: nowrap;

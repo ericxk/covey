@@ -357,7 +357,7 @@ PROJECT_TOOLS = (
          "memory": MEMORY_ARG,
          "approval": APPROVAL_ARG}}},
     {"name": "project_topic_fork",
-     "description": "从已停话题分叉做另一件事（在跑的不行）；其余同 project_topic_start。",
+     "description": "从已停话题分叉做另一件事（在跑的不行），模型、仓库不能另选。",
      "input_schema": {"type": "object", "required": ["thread", "title", "prompt"], "properties": {
          "thread": {"type": "string", "description": "T 号；你自己的对话填“负责人”"},
          "title": {"type": "string"},

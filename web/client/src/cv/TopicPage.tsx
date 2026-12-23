@@ -428,6 +428,7 @@ const TopicHead = React.memo(function TopicHead({
   };
   const origin = t.branched_from;
   const originLabel: string = origin ? branchOriginLabel(origin) : '';
+  const originWord: string = origin ? branchOriginWord(origin) : '';
   const go = (): void => {
     if (act?.target === 'question') scrollPaneToQuestion(paneRoot.current);
     else scrollPaneToRecover(paneRoot.current);
@@ -644,7 +645,7 @@ const TopicHead = React.memo(function TopicHead({
                   data-fold="branch_merge"
                   onClick={onBranchMerge}
                   data-testid="topic-branch-merge-btn"
-                  title={branchMergeLabel === '带回原话题' ? `把结论带回 ${originLabel}` : `提炼支线结论并回 ${originLabel}`}
+                  title={branchMergeLabel?.startsWith('带回') ? `把结论带回 ${originLabel}` : `提炼支线结论并回 ${originLabel}`}
                 >
                   <Sparkles size={13} aria-hidden="true" />
                   <span>{branchMergeLabel}</span>
@@ -1054,11 +1055,11 @@ const TopicHead = React.memo(function TopicHead({
               >
                 <Sparkles aria-hidden="true" />
                 <span className="tm-item-tx">
-                  <span>{branchMergeLabel === '带回原话题' ? `带回 ${originLabel}` : `提炼并回 ${originLabel}`}</span>
+                  <span>{branchMergeLabel?.startsWith('带回') ? `带回 ${originLabel}` : `提炼并回 ${originLabel}`}</span>
                   <span className="tm-item-sub">
-                    {branchMergeLabel === '带回原话题'
-                      ? '把这条支线的结论或摘要发回原话题继续推进'
-                      : '把这条支线压成可编辑结论草稿，附入原话题下一轮或立即继续'}
+                    {branchMergeLabel?.startsWith('带回')
+                      ? `把这条支线的结论或摘要发回${originWord}继续推进`
+                      : `把这条支线压成可编辑结论草稿，附入${originWord}下一轮或立即继续`}
                   </span>
                 </span>
               </button>
@@ -1076,7 +1077,7 @@ const TopicHead = React.memo(function TopicHead({
                 <Trash2 aria-hidden="true" />
                 <span className="tm-item-tx">
                   <span>舍弃这条支线</span>
-                  <span className="tm-item-sub">归档收起不占侧栏，可选给原话题记一句不采纳原因</span>
+                  <span className="tm-item-sub">归档收起不占侧栏，可选给{originWord}记一句不采纳原因</span>
                 </span>
               </button>
             ) : null}
@@ -1584,7 +1585,7 @@ const TopicPage: React.FC = () => {
   const legacyBranchBringBack: boolean = Boolean(isActiveBranch && !canDo(webOps, 'branch_merge') && canDo(webOps, 'say') && topicAllows(t, 'say'));
   const canBranchMerge: boolean = supportsBranchMerge || legacyBranchBringBack;
   const canBranchDiscard: boolean = Boolean(isActiveBranch && canDo(webOps, 'branch_discard') && topicAllows(t, 'branch_discard'));
-  const branchMergeLabel: string = supportsBranchDistill ? '提炼并回' : '带回原话题';
+  const branchMergeLabel: string = supportsBranchDistill || !t?.branched_from ? '提炼并回' : `带回${branchOriginWord(t.branched_from)}`;
   const triggerBranchMerge = useCallback((): void => setBranchMergeOpen(true), []);
   const triggerBranchDiscard = useCallback((): void => setBranchDiscardOpen(true), []);
   const handleBranchDiscarded = useCallback((): void => {

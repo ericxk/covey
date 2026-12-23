@@ -4,6 +4,10 @@ Stored per origin topic under ``<state>/topics/<origin_topic_id>/pending-branch-
 next turn via ``Runs._turn_tail()`` (preserving prompt cache across Claude, Codex, and Antigravity). Protected by a
 cross-process ``SharedFileLock`` (``locks.SHARED`` ``"branch-context"``) and consumed only after ``_deliver_turn``
 finishes cleanly on ``done`` or ``waiting_user`` so failed, interrupted, or crashed runs never drop the user's draft.
+
+The butler's parallel tracks read one conversation's notes, so a turn claims those it takes (``prompt_block`` with its
+``job_key``, under the same lock): each note goes to one turn. The claim ends with the note (``consume_pending``), when its
+turn does not take it after all (``release_pending``), or by itself once that turn ended otherwise (``_held``).
 """
 from __future__ import annotations
 
@@ -16,8 +20,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from covey.core import butler_tracks, file_cache, state_adapter
+from covey.core.jobs import find_job_record
 from covey.core.locks import LOCK, resource_lock
-from covey.core.state import Unreadable, read_for_write, read_object, update_json, write_json
+from covey.core.state import Unreadable, epoch_seconds, read_for_write, read_object, update_json, write_json
+from covey.core.statuses import RUNNING, TERMINAL
 from covey.core.text import cut
 from covey.core.topics import topic_file
 
@@ -31,6 +37,8 @@ MAX_PENDING_CHARS = 4000
 MERGE_TEXT_MAX = 4000
 DISCARD_REASON_MAX = 300
 PREVIEW_CHARS = 200
+# How long a note stays with a turn that delivered (it takes the note out right after its record says so) or has no record.
+CLAIM_GRACE = 600
 TITLE_CHARS = 120
 _HEX_ID_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
 _SAFE_TOPIC_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -119,6 +127,10 @@ def _clean_item(raw: object, log_bad: bool = False) -> dict | None:
     att_note = str(raw.get("attachments_note") or "").strip()
     if att_note:
         out["attachments_note"] = att_note
+    claim = raw.get("claim")
+    if isinstance(claim, dict) and claim.get("job"):
+        since = claim.get("at")
+        out["claim"] = {"job": str(claim["job"]), "at": float(since) if type(since) in (int, float) else 0.0}
     return out
 
 
@@ -143,11 +155,12 @@ def _read_pending_doc(state_dir: Path | str, topic_id: str) -> tuple[list[dict],
     return out, omitted
 
 
-def _heard_by(state_dir: Path | str, topic_id: str) -> str:
+def _heard_by(state_dir: Path | str, topic_id: str, chat_id: str = "") -> str:
     """The topic whose notes a turn of ``topic_id`` reads: the butler's own for a turn on one of its parallel tracks, which is the
-    one conversation the owner put the note into; ``topic_id`` itself for any other."""
+    one conversation the owner put the note into; ``topic_id`` itself for any other. ``chat_id``: the topic's chat where the
+    caller has it (every turn does), so its topic.json is not read once more for it."""
     try:
-        chat = file_cache.read_object_cached(topic_file(Path(state_dir), _validate_topic_id(topic_id)), copy_result=False).get("chat_id")
+        chat = chat_id or file_cache.read_object_cached(topic_file(Path(state_dir), _validate_topic_id(topic_id)), copy_result=False).get("chat_id")
     except ValueError:
         return str(topic_id)  # No topic's id: ``pending_path`` refuses it.
     return str(topic_id) if butler_tracks.slot_of(topic_id, chat) is None else butler_tracks.root_topic_id(chat)
@@ -259,14 +272,57 @@ def add_pending(
             entry["reuse_images"] = merged_reuse
         if merged_att:
             entry["attachments_note"] = merged_att
+        if same_content and prev_same.get("claim"):
+            entry["claim"] = prev_same["claim"]  # The turn that has these very words goes on having them.
         filtered = [it for it in existing if not (it["source_key"] == clean_source_key and it["kind"] == kind)]
         filtered.append(entry)
-        capped, omitted = _cap_items(filtered, prior_omitted)
-        doc: dict = {"schema_version": 1, "items": capped}
-        if omitted > 0:
-            doc["omitted_count"] = omitted
-        write_json(path, doc, ensure_ascii=False, indent=2)
+        _write_doc(path, *_cap_items(filtered, prior_omitted))
     return entry
+
+
+def _write_doc(path: Path, items: list[dict], omitted: int = 0) -> None:
+    write_json(path, {"schema_version": 1, "items": items, **({"omitted_count": omitted} if omitted > 0 else {})},
+               ensure_ascii=False, indent=2)
+
+
+def _held(state_dir: Path, claim: dict, now: float) -> bool:
+    """Whether the turn that made ``claim`` still has its note: it has not ended, or it delivered within CLAIM_GRACE. One that
+    failed or was stopped does not (it delivered nothing the note is in), so what never settled its claim blocks nobody."""
+    record = find_job_record(state_dir, claim["job"]) or {}
+    status = record.get("status")
+    if status in RUNNING:
+        return True
+    if status in TERMINAL and status != "done":
+        return False
+    return now - (epoch_seconds(record.get("updated_at")) or claim["at"]) < CLAIM_GRACE
+
+
+def _claim(state_dir: Path, topic_id: str, job_key: str) -> tuple[list[dict], int]:
+    """The notes of ``topic_id`` that are the turn ``job_key``'s, those no other turn has claimed now among them, and the omitted
+    count. A second reading in the same turn (its prompt made again) has the same ones."""
+    path, now = pending_path(state_dir, topic_id), time.time()
+    with resource_lock("branch-context", str(path)):
+        items, omitted = _read_existing_under_lock(path, now)
+        free = [at for at, item in enumerate(items) if "claim" not in item
+                or (item["claim"]["job"] != job_key and not _held(state_dir, item["claim"], now))]
+        for at in free:
+            items[at] = {**items[at], "claim": {"job": job_key, "at": now}}
+        if free:
+            _write_doc(path, items, omitted)
+    return [item for item in items if item["claim"]["job"] == job_key], omitted
+
+
+def release_pending(state_dir: Path, topic_id: str, job_key: str) -> int:
+    """The notes the turn ``job_key`` claimed and did not deliver, free for the next turn; returns how many."""
+    path = pending_path(Path(state_dir), _heard_by(state_dir, topic_id))
+    with resource_lock("branch-context", str(path)):
+        items, omitted = _read_existing_under_lock(path, time.time())
+        mine = [at for at, item in enumerate(items) if (item.get("claim") or {}).get("job") == job_key]
+        for at in mine:
+            items[at] = {key: value for key, value in items[at].items() if key != "claim"}
+        if mine:
+            _write_doc(path, items, omitted)
+    return len(mine)
 
 
 def consume_pending(state_dir: Path, topic_id: str, item_ids: Sequence[str]) -> int:
@@ -291,8 +347,7 @@ def consume_pending(state_dir: Path, topic_id: str, item_ids: Sequence[str]) -> 
             return 0
         if kept:
             # Consuming a delivered turn already showed prior omission notice; reset omitted_count so it never accumulates.
-            doc: dict = {"schema_version": 1, "items": kept}
-            write_json(path, doc, ensure_ascii=False, indent=2)
+            _write_doc(path, kept)
         elif db_mode:
             state_adapter.delete_workflow(state_dir, "pending_branch_context", str(topic_id))
         else:
@@ -304,7 +359,10 @@ def consume_pending(state_dir: Path, topic_id: str, item_ids: Sequence[str]) -> 
 
 
 def pending_attachments_note(state_dir: Path | str, topic_id: str, item_ids: Sequence[str] | None = None) -> str:
-    """Return raw copied attachment lines for pending branch notes so ``Runs._image_attachments`` mounts them natively."""
+    """Return raw copied attachment lines for pending branch notes so ``Runs._image_attachments`` mounts them natively.
+    ``item_ids``: those the turn took (``prompt_block``), none of them for an empty one; None all."""
+    if item_ids is not None and not item_ids:
+        return ""
     items = list_pending(state_dir, _heard_by(state_dir, topic_id))
     if not items:
         return ""
@@ -335,9 +393,18 @@ def _quote_untrusted_text(text: str) -> str:
     return "\n".join(quoted_lines)
 
 
-def prompt_block(state_dir: Path, topic_id: str) -> tuple[str, list[str]]:
-    """Build the turn-tail prompt block for pending branch notes with untrusted-data boundary and return ``(block, ids)``."""
-    items, omitted = _read_pending_doc(Path(state_dir), _heard_by(state_dir, topic_id))
+def prompt_block(state_dir: Path, topic_id: str, *, chat_id: str = "", job_key: str = "") -> tuple[str, list[str]]:
+    """Build the turn-tail prompt block for pending branch notes with untrusted-data boundary and return ``(block, ids)``.
+    ``job_key``: the turn it is for, which claims the notes it is given (``_claim``); without one, only to look at, every note.
+    ``chat_id``: as ``_heard_by``'s. No note waiting (nearly every turn) takes one read and no lock."""
+    heard = _heard_by(state_dir, topic_id, chat_id)
+    items, omitted = _read_pending_doc(Path(state_dir), heard)
+    if items and job_key:
+        try:
+            items, omitted = _claim(Path(state_dir), heard, job_key)
+        except OSError as exc:  # Left for the next turn: neither lost nor given to two.
+            LOG.warning("pending-branch-context not claimed topic=%s job=%s: %s", heard[:12], job_key, exc)
+            return "", []
     if not items:
         return "", []
     boundary = (

@@ -286,7 +286,7 @@ class PeerWordsTest(test_project_peers.PeerCase):
         key = self.wake_turn(1, user_text=project_loop.WAKE_TEXT, prompt_text=project_loop.WAKE_TEXT, turn_source=started)
         with mock.patch.object(butler_asks, "owner_words", side_effect=AssertionError("a wake-up's own text is the Bridge's")):
             there = find_job_record(self.state, self.peer(key, ask="上限多少", back=True)["data"]["job_key"])["prompt_text"]
-        self.assertIn("那一轮的原话（全文", there)
+        self.assertIn("那一轮的原话（和上面的说明一起核对）：\n", there)
         self.assertIn(LAST, there)
         self.assertNotIn("[Bridge 唤醒]", there)
         self.assertNotIn(project_loop.WAKE_TEXT.split("\n", 1)[0], there)

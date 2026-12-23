@@ -51,7 +51,7 @@ from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTA
                                     redact_inline_attachments, with_kept_words, without_original)
 from covey.core.deliveries import CLOCK_SLACK, read_delivery, unread, written_since
 from covey.core.jobs import find_job_record
-from covey.core import extensions
+from covey.core import butler_tracks, extensions, turn_source
 from covey.core.butler import butler_topic_id
 from covey.core.checkpoint import MEMBER_APPROVAL_RULE, MEMBER_DEPLOY_RULE, MEMBER_GRANTED
 from covey.core.message_ref import feishu_message_id, unwrap_edit_id
@@ -64,6 +64,8 @@ START, NEXT, STEER, FORK = "start", "next", "steer", "fork"
 NOTE = "[Bridge 说明]"
 # What app/steer/steering.py merge_before_start puts before a supplement the butler turn took before it started.
 MERGED = "\n\n用户在任务开始前补充：\n"
+# The 轮次来源 of what the Bridge hands on, whose text it wrote (``handoff_prompt``, a lead's, a topic's ask to the butler).
+HANDED_ON = frozenset({turn_source.RELAY, turn_source.LEAD, turn_source.HANDOVER})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -267,6 +269,13 @@ def _sender(delivery) -> str:
     return str(requeue.get("sender_id") or "") if isinstance(requeue, dict) else ""
 
 
+def _source(delivery):
+    """The 轮次来源 the words of the delivery record ``delivery`` were handed with (its ``requeue``'s ``source``); None when it kept
+    none."""
+    requeue = delivery.get("requeue")
+    return requeue.get("source") if isinstance(requeue, dict) else None
+
+
 def short_words(text) -> str:
     """The short form of a message's model text for cards and history (a supplement's, a member topic's ask): redact inline local paths and fold a raw merged-forward body
     to its summary head so cards never leak local paths and ``materials`` keeps forwarded content under MATERIAL_HEAD."""
@@ -277,6 +286,13 @@ def short_words(text) -> str:
     return f"[合并转发 {count.group(1)} 条]" if count else "[合并转发]"
 
 
+def _whole(text, source, state_dir, topics) -> str:
+    """``text``, a turn's request or a supplement of it, with the words a hand-on kept in a file put back (core/attachments.py
+    ``with_kept_words``) when its 轮次来源 ``source`` says the Bridge handed it on; any other text (his own message, one a
+    release before the field queued) as it is: lines in it that read like the Bridge's are whoever wrote them's."""
+    return with_kept_words(text, state_dir, topics) if turn_source.kind({turn_source.FIELD: source}) in HANDED_ON else str(text or "")
+
+
 def asked(state_dir, job_key) -> Asked:
     """The owner's messages the butler job ``job_key`` answers, from its record and its supplements' delivery
     records; Asked() when its record is gone."""
@@ -285,28 +301,32 @@ def asked(state_dir, job_key) -> Asked:
     if not record:
         return Asked()
     prompt = str(record.get("prompt_text") or record.get("user_text") or "")
-    prompt = with_kept_words(prompt, state_dir)
+    chat, at = str(record.get("chat_id") or ""), _began(record)
+    topic = str(record.get("topic_id") or butler_topic_id(chat))
+    # The butler's own: what a topic hands it is kept in its root's folder, whichever track's turn takes it (butler_asks.py).
+    topics = {topic, butler_topic_id(chat)} if butler_tracks.slot_of(topic, chat) is not None else {topic}
     first, *merged = prompt.split(MERGED)
+    joined = _supplements(state_dir, record, job_key, at, merged=True) if merged else []
+    # The messages it took before it started: their delivery records name them, in the order they joined (a record gone
+    # leaves the ids unknown, never another message's).
+    joined = joined if len(joined) == len(merged) else [{}] * len(merged)
+    first = _whole(first, turn_source.of(record), state_dir, topics)
+    merged = [_whole(text, _source(delivery), state_dir, topics) for text, delivery in zip(merged, joined)]
+    prompt = MERGED.join((first, *merged))
     words = [_display_words(record.get("user_text"), first)] + [short_words(part) for part in merged]
-    at = _began(record)
     said, texts = [("\n".join(word for word in words if word), at)], [prompt]
     full = ["\n\n".join(part for part in map(model_words, (first, *merged)) if part)]
     ids = [str(record.get("message_id") or job_key)]
-    topic = str(record.get("topic_id") or butler_topic_id(str(record.get("chat_id") or "")))
     roots = (Path(state_dir) / "topics" / topic / "incoming_media", Path(state_dir) / "incoming_media")
 
     def listed(text):
         return tuple(item for item in listed_attachments(text) if _saved(item.path, roots))
     parts = [Said(ids[0], words[0], at, model_words(first), listed(first))]
-    joined = _supplements(state_dir, record, job_key, at, merged=True) if merged else []
-    # The messages it took before it started: their delivery records name them, in the order they joined (a record gone
-    # leaves the ids unknown, never another message's).
-    joined = joined if len(joined) == len(merged) else [{}] * len(merged)
     for text, delivery, word in zip(merged, joined, words[1:]):
         parts.append(Said(str(delivery.get("mid") or ""), word, float(delivery.get("saved_at") or 0) or at,
                           model_words(text), listed(text), _sender(delivery)))  # In its request: taken.
     for delivery in _supplements(state_dir, record, job_key, at):
-        text = with_kept_words(delivery.get("text"), state_dir)
+        text = _whole(delivery.get("text"), _source(delivery), state_dir, topics)
         said.append((short_words(text), float(delivery.get("saved_at") or 0)))
         full.append(model_words(text))
         texts.append(text)

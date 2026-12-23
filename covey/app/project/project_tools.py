@@ -63,6 +63,7 @@ import secrets
 
 import dataclasses
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -71,7 +72,7 @@ from covey.app.butler import butler_asks, butler_topics
 from covey.app.project import custody, lead_thread, project_approvals, project_end, project_lead, project_peers, triage as triage_flow
 from covey.app.butler.butler_handoff import choice_error
 from covey.app.butler.butler_env import reply
-from covey.core import (ask_kinds, butler, decision_pack, devices, memory, memory_gate, memstore, project_actions,
+from covey.core import (ask_kinds, butler, butler_tool_specs, decision_pack, devices, memory, memory_gate, memstore, project_actions,
                         project_memory, projects, question_gate, quota_hold, reply_check, triage, ui_samples)
 from covey.core import checkpoint_write, desk_state, topic_first
 from covey.core import turn_source
@@ -399,7 +400,7 @@ def project_topic_start(env, request):
         lead_thread.handed(env, pid, request, topic, "start")
     elif row is not None:
         project_approvals.release(env.state_dir, pid, row["id"], request=req_id)
-    return answer if answer.get("ok") else {**answer, "text": "没有开出话题：" + answer["text"]}
+    return answer if answer.get("ok") or topic else {**answer, "text": "没有开出话题：" + answer["text"]}  # With one: opened, not run.
 
 
 def used_note(record, row) -> str:
@@ -656,6 +657,11 @@ def project_topic_fork(env, request):
     if " ".join(str(request.args.get("approval") or "").split()):
         return reply(False, "没有分叉：project_topic_fork 不支持带授权凭证，请用 project_topic_send 给已授权话题派活，或用 project_topic_start 另开话题。",
                      refused="approval")
+    taken = next(tool for tool in butler_tool_specs.lead_tools(os.environ) if tool["name"] == "project_topic_fork")
+    extra = [name for name in request.args if name not in taken["input_schema"]["properties"] and request.args[name] not in (None, "", [], {})]
+    if extra:  # Said, never dropped: the lead would take the topic for one that runs as it asked.
+        return reply(False, f"没有分叉：project_topic_fork 不收 {'、'.join(extra)}。要指定模型、仓库这些，用 project_topic_start 另开话题，"
+                            "在 prompt 里写清参考哪个话题的什么结论。", refused="arguments")
     place = place_of(record, request.args)
     chat = env.chat()
     source_topic = butler_topics.own_conversation(env, request, request.args.get("thread"))
@@ -666,14 +672,20 @@ def project_topic_fork(env, request):
     args = {"topic": source_topic, "title": request.args.get("title"),
             "prompt": unforged(request.args.get("prompt")), "memory": request.args.get("memory"),
             **({"attachments": request.args["attachments"]} if "attachments" in request.args else {})}
+    # A call made again after its answer was lost gets that answer: what it left undone is done, nothing is said twice.
+    again = bool(read_object(butler_topics.record_path(env.state_dir, request)).get("answer"))
     answer = butler_topics.topic_fork(env, dataclasses.replace(request, args=args))
     topic = answer.get("data", {}).get("topic_id")
     if topic and not answer["data"].get("repeated"):  # One opened already keeps its place in the project.
         projects.add_member(env.state_dir, pid, topic)
-        answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place) + squeezed(env, pid, topic, place)}
-        acted(env, pid, request, "fork")
-        lead_thread.handed(env, pid, request, topic, "fork")
-    return answer if answer.get("ok") else {**answer, "text": "没有分叉：" + answer["text"]}
+        hung = hang(env, pid, topic, request, place)
+        if not again:
+            answer = {**answer, "text": answer["text"] + hung + squeezed(env, pid, topic, place)}
+            acted(env, pid, request, "fork")
+            lead_thread.handed(env, pid, request, topic, "fork")
+    if answer.get("ok") or topic:  # A topic whose first turn was not queued is there all the same: its words say so.
+        return answer
+    return {**answer, "text": "没有分叉：" + answer["text"].removeprefix("没有分叉：")}
 
 
 # T990: the owner stopped a topic himself, and its lead handed it the next turn as if nothing had happened (AgentDock keeps a

@@ -494,6 +494,8 @@ export interface TurnActions {
   branchKey?: string;
   onBringBack?: (turnKey: string) => void;
   bringBackLabel?: string;
+  /** 说明文字里怎么称呼带回去的地方（branchOriginWord） */
+  bringBackWord?: string;
 }
 export const TurnActionsCtx = React.createContext<TurnActions | null>(null);
 
@@ -836,7 +838,7 @@ export const AnswerFoot: React.FC<{
                       <ArrowUpLeft aria-hidden="true" />
                       <span className="tm-item-tx">
                         <span>{actions.bringBackLabel}</span>
-                        <span className="tm-item-sub">把这条结论和附言发回原话题继续</span>
+                        <span className="tm-item-sub">把这条结论和附言发回{actions.bringBackWord}继续</span>
                       </span>
                     </button>
                   ) : null}

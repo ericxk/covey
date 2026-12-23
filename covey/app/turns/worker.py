@@ -327,21 +327,31 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     if turn.status != "waiting_user":  # A track of the butler keeps its session a while, or forgets it (app/butler/butler_tracks.py).
         butler_tracks.release_pointer(ctx, job, harness, runtime, status=turn.status)
     if turn.status == "interrupted":
+        settle_branch_notes(ctx, job, runtime, delivered=False)
         settle_repos(ctx, job, runtime)
         leave_interrupted(ctx, job, harness=harness, runtime=runtime, record_job_state=record_job_state)
         return
     _deliver_turn(job, ctx, turn, snapshot, harness=harness, runtime=runtime, messenger=messenger, cards=cards,
                   artifacts=artifacts, questions=questions, steering=steering, record_job_state=record_job_state,
                   send_text=send_text, capabilities=capabilities)
-    if ended and not bool(getattr(turn, "quiet_skip", False)):
-        pending_ids = getattr(job, "pending_branch_ids", ())
-        if pending_ids:
-            from covey.core import branch_context
-            try:
-                branch_context.consume_pending(ctx.state_dir, getattr(job, "topic_id", "") or ctx.topic_id, pending_ids)
-            except (OSError, ValueError) as exc:
-                runtime.log(f"pending branch context of job #{job.job_id} not settled: {type(exc).__name__}")
+    settle_branch_notes(ctx, job, runtime, delivered=ended and not getattr(turn, "quiet_skip", False))
     runtime.log(f"finished reply job #{job.job_id}")
+
+
+def settle_branch_notes(ctx, job, runtime, *, delivered) -> None:
+    """The 支线并回 notes the turn took (core/branch_context.py ``prompt_block``): out of its conversation once its answer is
+    delivered, else free for the next turn of it."""
+    if not job.pending_branch_ids:
+        return
+    from covey.core import branch_context
+    topic = getattr(job, "topic_id", "") or ctx.topic_id
+    try:
+        if delivered:
+            branch_context.consume_pending(ctx.state_dir, topic, job.pending_branch_ids)
+        else:
+            branch_context.release_pending(ctx.state_dir, topic, topic_repos.job_key_of(job))
+    except (OSError, ValueError) as exc:
+        runtime.log(f"pending branch context of job #{job.job_id} not settled: {type(exc).__name__}")
 
 
 def settle_repos(ctx, job, runtime, *, later=False, stopped=False):

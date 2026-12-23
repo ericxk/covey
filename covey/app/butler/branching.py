@@ -3,8 +3,9 @@ entry: the page's ``launch`` (app/web/web_launch.py, ``from_topic``), the butler
 (app/butler/butler_topics.py) and a lead's project_topic_fork from its own (app/project/project_tools.py).
 
 - ``source`` checks what is branched from: a topic of the chat, the butler's conversation (its parallel tracks count as
-  the one conversation they are to the owner) or a live project lead's. The conversations nobody may go on from (代答, 直答, a
-  retired topic, a discarded branch, the lead of a group or of a project that has none any more) are refused here alone.
+  the one conversation they are to the owner) or the lead's of a project still on. The conversations nobody may go on from (代答,
+  直答, a retired topic, a discarded branch, the lead of a group or of a project that ended or has none any more) are refused
+  here alone; ``ended`` is what the way back asks too (app/web/web_branch.py).
 - ``fields`` is what the opening keeps of it: ``branched_from`` and ``branch`` (to topic.json, app/butler/butler_topics.py
   bind_topic) and ``branch_spec``.
 - ``write`` exports the conversation into the new topic once it is bound (app/launch/switch_handoff.py write_branch_handoff:
@@ -77,6 +78,15 @@ def kind_of(state_dir, chat, topic_id, data) -> str:
     return TOPIC
 
 
+def ended(state_dir, chat, lead) -> str:
+    """Why nothing is opened from the lead's conversation ``lead`` or goes back to it: its project ended, or its record is gone
+    or cannot be read (nobody can tell it is on); '' while the project is on (core/projects.py BINDING)."""
+    record = projects.lead_record(state_dir, lead, chat)
+    if not record:
+        return "原来的专项记录找不到或读不出"
+    return "" if projects.state_of(record) in projects.BINDING else "原来的专项已经结束"
+
+
 def source(state_dir, chat, topic_id, *, from_seq=None, excerpt="") -> Source:
     """The conversation ``topic_id`` of ``chat`` as one a topic may be opened from; ValueError says why not. ``from_seq``: the
     round of it the owner pointed at, ``excerpt``: the words of it the new topic starts from."""
@@ -95,6 +105,8 @@ def source(state_dir, chat, topic_id, *, from_seq=None, excerpt="") -> Source:
     kind = kind_of(state, chat, topic_id, data)
     if not kind:
         raise ValueError("这个负责人对话已经封存，不能再从它另开话题")
+    if kind == LEAD and (why := ended(state, chat, topic_id)):
+        raise ValueError(f"{why}，不能再从负责人对话另开话题")
     if data.get("proxy"):
         raise ValueError("代答话题不支持带上下文另开")
     if data.get("answer_only"):

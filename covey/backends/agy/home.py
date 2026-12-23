@@ -92,6 +92,7 @@ from covey.core import env as cenv
 from covey.core import home as covey_home
 from covey.core import local_paths
 from covey.core.agy_home import ScratchHome
+from covey.core.attachments import MEDIA_DIR
 from covey.core.butler import JOB_ENV, MCP_SERVER
 from covey.core.butler_tool_specs import HANDING, SECONDARY
 from covey.core.file_lock import open_lock, runtime_path
@@ -832,14 +833,37 @@ def device_server(ctx) -> dict:
     return device_tools.server(ctx, DEVICE_TOOLS)
 
 
+def attachments_out_of_reach(ctx) -> Path | None:
+    """The topic's incoming_media (the files sent to it and the words a hand-on kept whole, core/attachments.py) when a turn on
+    this machine cannot read it: agy's file tools stop at the workspace, its commands are refused (READ_ONLY_SETTINGS) or
+    skipped, and the folder is outside the workdir (a lead that works in a repository, a data root of its own). None for any
+    other: a turn that runs commands reads it as it reads any file, a consult or an external topic's has OUTSIDE."""
+    if device_of(ctx) or consulting(ctx) or ctx.options.get(EXTERNAL) or (ctx.skip_permissions and not reading(ctx)):
+        return None
+    topic, workdir = str(getattr(ctx, "topic_id", "") or ""), getattr(ctx, "workdir", None)
+    media = Path(ctx.state_dir).absolute() / "topics" / topic / MEDIA_DIR
+    return media if topic and workdir and not media.resolve().is_relative_to(Path(workdir).resolve()) else None
+
+
+def workspace_server(ctx) -> dict:
+    """A turn's ``bridge_workspace`` server: the device tools (``device_server``) and, when its attachments are out of its reach
+    (``attachments_out_of_reach``), a tool that reads a file in that one folder and nothing else; {} for neither. agy's own
+    reach stays as it was: no ``allowNonWorkspaceAccess``."""
+    server, media = device_server(ctx), attachments_out_of_reach(ctx)
+    if media is None:
+        return server
+    server = server or {"command": sys.executable, "args": ["-B", str(entry_script("covey_workspace_reader.py"))]}
+    return {**server, "args": [*server["args"], "--extra-root", str(media)]}
+
+
 def home_config(ctx) -> dict | None:
     """The --mcp-config of a turn's private home (``Homes``): core ``bridge`` and ``bridge_workspace`` first, then
     any allowed plugin MCP servers; None when there are none (and never plugin MCPs on restricted turns)."""
     effective = plugin_inject.effective_mcp_config(ctx)
     servers = dict((effective or {}).get("mcpServers") or {})
-    devices = device_server(ctx)
-    if devices:
-        servers["bridge_workspace"] = devices
+    workspace = workspace_server(ctx)
+    if workspace:
+        servers["bridge_workspace"] = workspace
     if not servers:
         return None
     meta = ctx.options.get(plugin_inject.MCP_META_OPTION)

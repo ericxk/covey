@@ -245,10 +245,8 @@ def _validate_origin(state_dir: Path, chat: str, origin_key: str, *, source_topi
         raise ValueError("原话题已被舍弃归档，不能并回")
     if not kind:
         raise ValueError("原来的负责人对话已经封存，不能并回")
-    if kind == branching.LEAD:
-        record = projects.lead_record(state_dir, origin_key, chat)
-        if projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED):
-            raise ValueError("原来的专项已经结束，不能并回")
+    if kind == branching.LEAD and (why := branching.ended(state_dir, chat, origin_key)):
+        raise ValueError(f"{why}，不能并回")
     return branching.name_of(kind, topic_number(state_dir, origin_key))
 
 

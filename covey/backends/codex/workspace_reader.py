@@ -1,7 +1,8 @@
 """Small read-only MCP server scoped to one task workspace (and the topic's received
 attachments); never runs commands and never writes. For a turn whose shell cannot reach the devices, given the devices
 (``--state``/``--run-dir``, core/device_tools.py ``mount``), it also has the device channel's reading tools; without
-``--root`` it has those alone (Antigravity's and Claude Code's ``bridge_workspace``, core/device_tools.py ``server``)."""
+``--root`` it has those alone (Antigravity's and Claude Code's ``bridge_workspace``, core/device_tools.py ``server``) and, with
+``--extra-root``, ATTACHMENT, which reads a file there and nowhere else (backends/agy/home.py ``workspace_server``)."""
 from __future__ import annotations
 
 import argparse
@@ -31,6 +32,11 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, "required": ["path"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}},
 ]
+# The one file tool of a server without a workspace: short, as it shares Antigravity's up-front room with a lead's tools.
+ATTACHMENT = {"name": "workspace_read_file", "description": "Read a text attachment of this topic by its absolute path.",
+              "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}},
+                              "required": ["path"]},
+              "annotations": TOOLS[0]["annotations"]}
 
 
 class WorkspaceReader:
@@ -44,17 +50,23 @@ class WorkspaceReader:
         # A turn given the devices: its state and run directory (core/device_tools.py); none, no device tool.
         self.devices = device_tools().Tools(state, run_dir, connect=connect) if state and run_dir else None
 
+    def file_tools(self) -> list:
+        """The reading tools: a workspace's two, ATTACHMENT for the extra roots alone, none without either."""
+        return TOOLS if self.root is not None else [ATTACHMENT] if self.extra_roots else []
+
     def tools(self) -> list:
-        """What ``tools/list`` answers: the two reading tools of a workspace, the device tools of a turn given them."""
-        return (TOOLS if self.root is not None else []) + (device_tools().TOOLS if self.devices else [])
+        """What ``tools/list`` answers: the reading tools, then the device tools of a turn given them."""
+        return self.file_tools() + (device_tools().TOOLS if self.devices else [])
 
     def open(self, value, *, directory=False):
         if not isinstance(value, str) or not value or len(value) > 4096:
             raise ValueError("path must be a nonempty workspace path")
         path, base = Path(value), self.root
+        if base is None and not path.is_absolute():
+            raise ValueError("path must be the attachment's absolute path")
         if path.is_absolute():
             # Match the path as written or as resolved; always open the resolved root.
-            matches = ((variant, candidate.resolve()) for candidate in (self.root, *self.extra_roots)
+            matches = ((variant, candidate.resolve()) for candidate in filter(None, (self.root, *self.extra_roots))
                        for variant in dict.fromkeys((candidate, candidate.resolve())))
             for variant, resolved in matches:
                 try:
@@ -90,7 +102,7 @@ class WorkspaceReader:
             raise ValueError("Tool arguments must be an object")
         if self.devices and name in device_tools().NAMES:
             return self.devices.call(name, args)
-        spec = next((x for x in TOOLS if x["name"] == name), None) if self.root is not None else None
+        spec = next((x for x in self.file_tools() if x["name"] == name), None)
         if spec is None or set(args) - set(spec["inputSchema"]["properties"]):
             raise ValueError("Unknown tool or argument")
         for key, default, low, high in (("start_line", 1, 1, MAX_FILE), ("offset", 0, 0, 10000),
@@ -179,12 +191,12 @@ def serve(root, source=sys.stdin, destination=sys.stdout, extra_roots=(), state=
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog="covey_workspace_reader.py", description=__doc__)
-    parser.add_argument("--root", type=Path, help="the task workspace; without it, only the device tools (--run-dir)")
+    parser.add_argument("--root", type=Path, help="the task workspace; without it, only files under --extra-root and the device tools (--run-dir)")
     parser.add_argument("--extra-root", action="append", default=[], type=Path,
                         help="additional read-only directory, e.g. the topic's received attachments")
     parser.add_argument("--state", default="", help="with --run-dir: the state directory of a turn given the device tools")
     parser.add_argument("--run-dir", default="", help="with --state: that turn's run directory (its device-turn.json)")
     args = parser.parse_args()
-    if args.root is None and not (args.state and args.run_dir):
-        parser.error("--root is required unless --state and --run-dir are given")
+    if args.root is None and not args.extra_root and not (args.state and args.run_dir):
+        parser.error("--root is required unless --extra-root, or --state and --run-dir, are given")
     serve(args.root, extra_roots=args.extra_root, state=args.state, run_dir=args.run_dir)

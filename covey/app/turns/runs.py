@@ -61,6 +61,7 @@ from covey.core.saved_results import consume_paused_question_answer, current_gen
 from covey.core.session_guard import claim_native_session, finish_native_session
 from covey.core.history_storage import recent_history
 from covey.core.topics import proxy_topic, read_topic
+from covey.core.topic_repos import job_key_of
 from covey.core.text import cut_middle
 
 # Of one stderr line of a backend in the task runner's log: above what a backend bounds its own to (backends/agy/errors.py
@@ -1234,7 +1235,8 @@ class Runs:
         lead = self.lead_turn(ctx, job)
         memory_fix = not lead and memory_turn.fix_rule(ctx, job, owner)
         from covey.core import branch_context
-        branch_block, pending_ids = branch_context.prompt_block(ctx.state_dir, topic)
+        branch_block, pending_ids = branch_context.prompt_block(ctx.state_dir, topic, chat_id=str(job.chat_id or ""),
+                                                                job_key=job_key_of(job))
         job.pending_branch_ids = tuple(pending_ids)
         return turn_tail(memory_turn.tail(ctx, job, owner, lead=lead),
                          repos_turn.tail(ctx, job), note_docs_block(ctx.state_dir, topic), self.night_auto_note(ctx, job),

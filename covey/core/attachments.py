@@ -431,41 +431,46 @@ KEPT_NAME = KEPT_HEAD.partition("（")[0]
 KEPT_END = "（原话摘到这里，全文见上面的附件）"
 INLINE_CHARS = 4000  # A quote up to this long stands in the message whole.
 _KEPT_FILE = re.compile(r"original-[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.md")
+_KEPT_TOPIC = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _KEPT_LINE = re.compile(re.escape(KEPT_NAME) + r"（[^）\n]*）：`([^`\n]+)`")
-_ORIGINAL_LINE = re.compile(r"(?:\A|\n+)[ \t>]*(?:(?:" + _ORIGINAL_NAME + "|" + KEPT_NAME
-                            + r")（[^）\n]*）：`[^`\n]*`?|" + re.escape(KEPT_END) + r")[ \t]*(?=\n|\Z)")
+_ORIGINAL_LINE = re.compile(r"[ \t>]*(?:(?:" + _ORIGINAL_NAME + "|" + KEPT_NAME + r")（[^）\n]*）：`[^`\n]*`?|"
+                            + re.escape(KEPT_END) + r")[ \t]*")
 
 
 def without_original(text) -> str:
     """``text`` as people are shown it: without the lines that name the file a merged forward (ORIGINAL_HEAD) or a hand-on's
-    quote (KEPT_HEAD) is kept in. Every place that shows a message's model text goes through here; what a model reads keeps
-    them."""
+    quote (KEPT_HEAD) is kept in and the line that ends such a quote (KEPT_END), every other line as it is, blank ones too.
+    Every place that shows a message's model text goes through here; what a model reads keeps them."""
     text = str(text or "")
-    return _ORIGINAL_LINE.sub("", text) if _ORIGINAL_NAME in text or KEPT_NAME in text else text
+    if not any(mark in text for mark in (_ORIGINAL_NAME, KEPT_NAME, KEPT_END)):
+        return text
+    return "\n".join(line for line in text.split("\n") if not _ORIGINAL_LINE.fullmatch(line))
 
 
 def original_file(path, state_dir) -> Path | None:
-    """``path`` resolved when it is where a hand-on's quote may be kept: ``original-<key>.md`` directly in the incoming_media of
-    a topic of ``state_dir`` (``received_dir``), itself no symbolic link and reached through none that leads elsewhere; None
-    for any other. The file need not be there."""
+    """``path`` resolved when it is where a hand-on's quote may be kept: ``topics/<topic>/incoming_media/original-<key>.md`` of
+    ``state_dir``, with no symbolic link at the file or at any folder on the way down from the state directory (one there
+    could name one topic and lead to another's folder); None for any other. The file need not be there."""
     path = Path(str(path or ""))
+    topic = path.parent.parent.name
+    if not path.is_absolute() or not _KEPT_TOPIC.fullmatch(topic) or not _KEPT_FILE.fullmatch(path.name):
+        return None
     try:
-        if not path.is_absolute() or path.is_symlink() or not _KEPT_FILE.fullmatch(path.name):
-            return None
-        found = path.resolve()
-        topics = Path(state_dir).resolve() / "topics"
+        place = Path(state_dir).resolve() / "topics" / topic / MEDIA_DIR / path.name
+        return place if path.resolve() == place else None
     except (OSError, RuntimeError, ValueError, TypeError):
         return None
-    return found if received_dir(found, state_dir) and found.parent.parent.parent == topics else None
 
 
 def keep_words(state_dir, topic_id, key, text) -> Path | None:
     """``text`` kept whole for the topic ``topic_id`` as a read-only file (``original_file``) named by ``key``, the message it goes
-    with: written once, again only when a second try has other words. None, said in the log, when the place is refused or
-    cannot be written; the caller then sends the words themselves."""
-    asked = Path(state_dir) / "topics" / str(topic_id or "") / MEDIA_DIR / f"original-{key}.md"
-    path = original_file(asked.absolute(), state_dir)
-    if path is None or path.parent.parent.name != str(topic_id):
+    with: written once, again only when a second try has other words. Both are one plain path segment each, checked before
+    they are put in a path: one that is not could name another message's file. None, said in the log, when the place is
+    refused or cannot be written; the caller then sends the words themselves."""
+    topic, name = str(topic_id or ""), f"original-{key}.md"
+    path = (original_file(Path(state_dir).absolute() / "topics" / topic / MEDIA_DIR / name, state_dir)
+            if _KEPT_TOPIC.fullmatch(topic) and _KEPT_FILE.fullmatch(name) else None)
+    if path is None:
         _log.warning("original not kept: refused place topic=%s key=%s", topic_id, key)
         return None
     try:
@@ -491,18 +496,22 @@ def quoted_or_kept(text, excerpt, keep=()) -> str:
     return "\n".join((f"{KEPT_HEAD.format(count=len(text))}`{path}`", excerpt(), KEPT_END))
 
 
-def with_kept_words(text, state_dir) -> str:
-    """``text`` with each quote that was kept in a file (``quoted_or_kept``) put back whole, for the Bridge to read the words out
-    of or hand them on again. One whose file is not where it may be (``original_file``) or is gone stays as it is: the parts
-    of the words the message has."""
+def with_kept_words(text, state_dir, topics) -> str:
+    """``text``, a message the Bridge handed on, with each quote that was kept in a file (``quoted_or_kept``) put back whole, for
+    the Bridge to read the words out of or hand them on again. ``topics``: the ids of the topics that got the message, the
+    only ones whose files it may name. A quote whose file is another topic's, is not where it may be (``original_file``) or
+    is gone stays as it is, the parts of the words the message has; so does one that has no KEPT_END before the next one
+    starts. Never for words of anybody else's (his own message, a forward): whoever writes such lines there would choose
+    the file that is read (app/butler/butler_handoff.py ``asked`` tells them apart)."""
     text = str(text or "")
     if KEPT_NAME not in text or KEPT_END not in text:
         return text
     lines, out, at = text.split("\n"), [], 0
     while at < len(lines):
         named = _KEPT_LINE.fullmatch(lines[at])
-        end = next((n for n in range(at + 1, len(lines)) if lines[n] == KEPT_END), 0) if named else 0
-        path = original_file(named[1], state_dir) if end else None
+        end = next((n for n in range(at + 1, len(lines)) if lines[n] == KEPT_END or _KEPT_LINE.fullmatch(lines[n])), 0) if named else 0
+        path = original_file(named[1], state_dir) if end and lines[end] == KEPT_END else None
+        path = path if path is not None and path.parent.parent.name in topics else None
         try:
             whole = path.read_text(encoding="utf-8") if path is not None else None
         except (OSError, UnicodeDecodeError) as exc:
