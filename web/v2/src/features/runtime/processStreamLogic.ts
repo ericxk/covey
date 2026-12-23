@@ -60,14 +60,42 @@ const WEB_ROUTE_PREFIXES = [
   '/_internal/',
 ];
 
-const FS_ROOT_PREFIX_RE =
-  /^\/(?:mnt|home|Users|opt|var|tmp|etc|usr|root|data|workspace|workspaces|private|srv|Volumes|Library|System|Applications|bin|sbin|lib|lib64|proc|sys|run|media|disk|disks|storage|nfs|dfs|hdfs|cfs|byted|tiger|app|code|repos|src)\//u;
+const FS_ROOT_DIRS =
+  'mnt|home|Users|opt|var|tmp|etc|usr|root|data|workspace|workspaces|private|srv|Volumes|Library|System|Applications|bin|sbin|lib|lib64|proc|sys|run|media|disk|disks|storage|nfs|dfs|hdfs|cfs|app|code|repos|src';
+
+const FS_ROOT_PREFIX_RE = new RegExp(`^\\/(?:${FS_ROOT_DIRS})\\/`, 'u');
+
+const SHELL_PARAM_ABS_RE = new RegExp(
+  `(\\$\\{[A-Za-z_][A-Za-z0-9_]*:?[-+=?])(\\/(?:${FS_ROOT_DIRS})\\/[^\\s"'\`()[\\]{}<>|&;,]+)`,
+  'gu',
+);
+
+const CLI_FLAG_ABS_RE = new RegExp(
+  `(^|[\\s"'\`(])(-[A-Za-z])(\\/(?:${FS_ROOT_DIRS})\\/[^\\s"'\`()[\\]{}<>|&;,]+)`,
+  'gu',
+);
 
 const UNIX_ABS_TOKEN_RE =
   /(?<![A-Za-z0-9._/-])\/[A-Za-z0-9._@~-]+(?:\/[^\s"'`()[\]{}<>|&;,]+)+/gu;
 
 const WIN_ABS_TOKEN_RE =
   /(?<![A-Za-z0-9._\\/-])[A-Za-z]:[\\/][^\s"'`()[\]{}<>|&;,]+/gu;
+
+/**
+ * 还原后端 covey/core/text.py safe_text 写库前的转义（先还原反斜杠转义，再解码 HTML 实体，&amp; 最后解码）。
+ * 必须在分类、路径剥离、去重与截断之前执行，避免 `read\_views.py` 的反斜杠被当成 Windows 路径分隔符截残。
+ */
+export function plainStepText(s: string | null | undefined): string {
+  if (!s) return '';
+  return s
+    .replace(/\\([`*_\[\]\\])/gu, '$1')
+    .replace(/&lt;/gu, '<')
+    .replace(/&gt;/gu, '>')
+    .replace(/&quot;/gu, '"')
+    .replace(/&#x27;|&#39;/gu, "'")
+    .replace(/&amp;/gu, '&')
+    .replace(/&(?:amp|lt|gt|quot|#x[0-9a-f]{1,4}|#[0-9]{1,5})$/iu, '…');
+}
 
 function asNonEmptyStr(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -144,7 +172,16 @@ export function sanitizeEmbeddedPaths(raw: string): string {
     /file:\/\/\/[^\s"'`()[\]{}<>|&;,]+/giu,
     (token) => extractBasenameWithSuffix(token.slice(7)),
   );
-  const withoutWin = withoutFileUri.replace(WIN_ABS_TOKEN_RE, (token) => {
+  const withoutShellParam = withoutFileUri.replace(
+    SHELL_PARAM_ABS_RE,
+    (_full, prefix: string, pathPart: string) => `${prefix}${extractBasenameWithSuffix(pathPart)}`,
+  );
+  const withoutCliFlag = withoutShellParam.replace(
+    CLI_FLAG_ABS_RE,
+    (_full, lead: string, flag: string, pathPart: string) =>
+      `${lead}${flag}${extractBasenameWithSuffix(pathPart)}`,
+  );
+  const withoutWin = withoutCliFlag.replace(WIN_ABS_TOKEN_RE, (token) => {
     if (!token.includes('\\') && !token.includes('/')) return token;
     return extractBasenameWithSuffix(token);
   });
@@ -287,15 +324,16 @@ export function classifyProcessStep(step: TurnStepEntity): ProcessStepPresentati
       ? step.payload
       : {};
 
-  const title = asNonEmptyStr(payload.title);
-  const name = asNonEmptyStr(payload.name);
-  const tool = asNonEmptyStr(payload.tool);
-  const summary = asNonEmptyStr(payload.summary);
-  const text = asNonEmptyStr(payload.text);
-  const rawDetail = asNonEmptyStr(payload.detail) || asNonEmptyStr(payload.output);
-  const rawCommand = asNonEmptyStr(payload.command) || asNonEmptyStr(payload.cmd);
-  const rawPath =
-    asNonEmptyStr(payload.path) || asNonEmptyStr(payload.file_path) || asNonEmptyStr(payload.file);
+  const title = plainStepText(asNonEmptyStr(payload.title));
+  const name = plainStepText(asNonEmptyStr(payload.name));
+  const tool = plainStepText(asNonEmptyStr(payload.tool));
+  const summary = plainStepText(asNonEmptyStr(payload.summary));
+  const text = plainStepText(asNonEmptyStr(payload.text));
+  const rawDetail = plainStepText(asNonEmptyStr(payload.detail) || asNonEmptyStr(payload.output));
+  const rawCommand = plainStepText(asNonEmptyStr(payload.command) || asNonEmptyStr(payload.cmd));
+  const rawPath = plainStepText(
+    asNonEmptyStr(payload.path) || asNonEmptyStr(payload.file_path) || asNonEmptyStr(payload.file),
+  );
 
   const addedRaw = asFiniteInt(payload.added ?? payload.additions ?? payload.lines_added);
   const removedRaw = asFiniteInt(payload.removed ?? payload.deletions ?? payload.lines_removed);

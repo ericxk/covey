@@ -158,6 +158,62 @@ test('无框竖线过程流：对齐 page_copy 真实字段与 protocol 词表�
   assert.deepEqual(bareSum.breakdownParts, ['3 步']);
 });
 
+test('safe_text 转义还原回归：带下划线文件名不被反斜杠截残，命令实体还原且紧贴路径剥离完整', () => {
+  const ABS = '/mnt/demo-disk/someone.home/repo';
+
+  // 样本 1：covey/core/text.py safe_text 转义后的带下划线读取/修改路径
+  const readEscaped = classifyProcessStep(
+    makeRealStep(1, 'tool', 'done', '读取文件', `${ABS}/covey/hub/read\\_views.py`),
+  );
+  assert.equal(readEscaped.visualKind, 'read');
+  assert.equal(readEscaped.primary, 'read_views.py');
+  assert.equal(readEscaped.primary.includes('\\'), false);
+
+  const editEscaped = classifyProcessStep(
+    makeRealStep(2, 'tool', 'done', '修改文件', `${ABS}/tests/test\\_hub\\_page\\_api.py`),
+  );
+  assert.equal(editEscaped.visualKind, 'edit');
+  assert.equal(editEscaped.primary, 'test_hub_page_api.py');
+
+  // 样本 2：safe_text 转义后的命令（&amp;&amp;、&quot;、&#x27;、\[、\]、\`）与紧贴路径（${VAR:-/mnt/...}、-I/mnt/...）
+  const cmdEscaped = classifyProcessStep(
+    makeRealStep(
+      3,
+      'tool',
+      'done',
+      '执行命令',
+      `cd ${ABS} &amp;&amp; echo &quot;ok&quot; &amp;&amp; npm test`,
+    ),
+  );
+  assert.equal(cmdEscaped.visualKind, 'command');
+  assert.equal(cmdEscaped.primary, 'cd repo && echo "ok" && npm test');
+  assert.equal(cmdEscaped.primary.includes('&amp;'), false);
+  assert.equal(cmdEscaped.primary.includes('/mnt/demo-disk'), false);
+
+  const cmdTightPaths = classifyProcessStep(
+    makeRealStep(
+      4,
+      'tool',
+      'done',
+      '执行命令',
+      `REPO=&quot;\${REPO:-${ABS}}&quot; gcc -I${ABS}/include -L/opt/demo/lib main\\_app.c &amp;&amp; ./a.out`,
+    ),
+  );
+  assert.equal(cmdTightPaths.primary, 'REPO="${REPO:-repo}" gcc -Iinclude -Llib main_app.c && ./a.out');
+  assert.equal(cmdTightPaths.primary.includes('/mnt/demo-disk'), false);
+  assert.equal(cmdTightPaths.primary.includes('/opt/demo'), false);
+
+  // 转义与未转义的同一文件去重一致
+  const sum = summarizeProcessStream(
+    { started_at: 1000, finished_at: 1010, tool_step_count: 2, status: 'done' },
+    [
+      makeRealStep(1, 'tool', 'done', '读取文件', `${ABS}/covey/hub/read\\_views.py`),
+      makeRealStep(2, 'tool', 'done', '读取文件', `${ABS}/covey/hub/read_views.py`),
+    ],
+  );
+  assert.deepEqual(sum.breakdownParts, ['读取 1 个文件']);
+});
+
 test('并行子话题委派卡与同批翻页条：按 T 号稳定排序、统计真实进度占比且诚实降级缺失字段', () => {
   const project = {
     id: 'p1',
