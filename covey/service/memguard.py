@@ -1014,19 +1014,26 @@ class Guard:
             return found
         key_map = {
             b'COVEY_TASK_DIR=': 'task_dir',
-            b'LARK_BRIDGE_TASK_DIR=': 'task_dir',
             b'COVEY_OWNER_TOPIC=': 'topic',
             b'COVEY_OWNER_BG=': 'bg',
             b'COVEY_OWNER_JOB=': 'job',
             b'COVEY_TOPIC=': 'topic_id',
         }
+        legacy_prefix = b'LARK_BRIDGE_TASK_DIR='
+        legacy_task_dir = None
         for entry in raw.split(b'\0'):
+            if entry.startswith(legacy_prefix):
+                if legacy_task_dir is None:
+                    legacy_task_dir = entry[len(legacy_prefix):].decode('utf-8', 'replace').strip() or None
+                continue
             for prefix, field in key_map.items():
                 if entry.startswith(prefix) and not found[field]:
                     val = entry[len(prefix):].decode('utf-8', 'replace').strip()
                     if val:
                         found[field] = val
                     break
+        if not found['task_dir'] and legacy_task_dir:
+            found['task_dir'] = legacy_task_dir
         return found
 
     def task_dir(self, pid):
@@ -1085,6 +1092,19 @@ class Guard:
                     info['bg'] = str(meta.get('id') or name)
                     break
 
+    def _wrapper_at(self, st):
+        """If shell ``st`` is a ``covey bg`` wrapper -> (bg_dir, hold); ('', 'unreadable') when cmdline cannot be read;
+        None otherwise."""
+        if st['comm'] not in SHELL_COMMS:
+            return None
+        raw = self.wrapper_reader.read(f'/proc/{st["pid"]}/cmdline')
+        if raw is None:
+            return '', 'unreadable'  # It may be an old wrapper: not stopped on a guess.
+        argv = raw.split(b'\0')
+        if len(argv) > 4 and argv[3] == BG_WRAPPER_NAME:
+            return os.fsdecode(argv[4]), '' if b'set +m' in argv[2] else 'legacy'
+        return None
+
     def bg_wrapper(self, members, depth=12):
         """The ``covey bg`` wrapper ``members`` run under -> (its 长命令's directory, why it must not see them stopped), each
         '' when there is none.
@@ -1094,13 +1114,9 @@ class Guard:
         stopped: it records rc 147 and leaves, and the kernel hangs up the stopped group."""
         st = min(members, key=lambda s: (s['pid'] != s['pgrp'], s['pid']))
         for _ in range(depth):
-            if st['comm'] in SHELL_COMMS:
-                raw = self.wrapper_reader.read(f'/proc/{st["pid"]}/cmdline')
-                if raw is None:
-                    return '', 'unreadable'  # It may be an old wrapper: not stopped on a guess.
-                argv = raw.split(b'\0')
-                if len(argv) > 4 and argv[3] == BG_WRAPPER_NAME:
-                    return os.fsdecode(argv[4]), '' if b'set +m' in argv[2] else 'legacy'
+            hit = self._wrapper_at(st)
+            if hit is not None:
+                return hit
             st = proc_stat(st['ppid']) if st['ppid'] > 1 else None
             if st is None:
                 break
@@ -1110,14 +1126,24 @@ class Guard:
     def attribution(pgrp, bg_dir=''):
         """What the wrapper's command line alone tells of ``pgrp``: ``bg_dir`` is <task directory>/bg/<id>. ``watched``: the
         id of a ``covey bg watch`` looking on, which makes the group no 长命令."""
-        bg = os.path.basename(bg_dir)
-        return {'task_dir': os.path.dirname(os.path.dirname(bg_dir)) or None, 'topic': None, 'bg': bg or None, 'job': None,
-                'topic_id': None, 'watched': None, 'label': bg or f'pgid={pgrp}'}
+        clean = bg_dir.rstrip('/')
+        bg = os.path.basename(clean)
+        return {'task_dir': os.path.dirname(os.path.dirname(clean)) or None, 'topic': None, 'bg': bg or None,
+                'job': None, 'topic_id': None, 'watched': None, 'label': bg or f'pgid={pgrp}'}
+
+    @staticmethod
+    def _owner_conflicts(info, task_dir, bg):
+        """Whether an outer wrapper or ancestor's ``(task_dir, bg)`` belongs to a different task or 长命令 than ``info``."""
+        if info['bg'] and bg and info['bg'] != bg:
+            return True
+        if info['task_dir'] and task_dir and os.path.normpath(info['task_dir']) != os.path.normpath(task_dir):
+            return True
+        return False
 
     def attribute_pgrp(self, pgrp, members, deadline=None, bg_dir='', read_files=True):
-        """Attribute process group ``pgrp`` to ``Txxx / bg-xxx / job-#xxx`` via its wrapper (``bg_dir``), env markers, ancestors
-        and, with ``read_files``, the task's files."""
-        info = self.attribution(pgrp, bg_dir)
+        """Attribute process group ``pgrp`` to ``Txxx / bg-xxx / job-#xxx`` via member env markers first, falling back to
+        its matching wrapper (``bg_dir``), same-owner ancestors and, with ``read_files``, the task's files."""
+        info = self.attribution(pgrp)
         member_pids = {st['pid'] for st in members}
         ordered = sorted(members, key=lambda s: (s['pid'] != pgrp, s['pid']))
         for st in ordered[:4]:
@@ -1129,6 +1155,12 @@ class Guard:
                     info[k] = v
             if info['topic'] and info['bg'] and info['job'] and info['task_dir']:
                 break
+        if bg_dir:
+            w_info = self.attribution(pgrp, bg_dir)
+            if not self._owner_conflicts(info, w_info['task_dir'], w_info['bg']):
+                for k in ('task_dir', 'bg'):
+                    if w_info[k] and not info[k]:
+                        info[k] = w_info[k]
         if read_files and info['task_dir'] and not (info['topic'] and info['bg'] and info['job']):
             if deadline is None or time.monotonic() < deadline:
                 self._lookup_attribution_files(info, pgrp, member_pids)
@@ -1141,13 +1173,15 @@ class Guard:
                 if not pst:
                     break
                 marks = self.env_markers(pid)
+                if not marks['task_dir'] and (not info['task_dir'] or marks['topic'] or marks['job'] or marks['topic_id']):
+                    argv = self.cmdline(pid)
+                    if argv and '--run-dir' in argv[:-1]:
+                        marks['task_dir'] = argv[argv.index('--run-dir') + 1]
+                if self._owner_conflicts(info, marks['task_dir'], marks['bg']):
+                    break
                 for k, v in marks.items():
                     if v and not info[k]:
                         info[k] = v
-                if not info['task_dir']:
-                    argv = self.cmdline(pid)
-                    if argv and '--run-dir' in argv[:-1]:
-                        info['task_dir'] = argv[argv.index('--run-dir') + 1]
                 if info['topic'] and info['job'] and info['task_dir']:
                     break
                 pid = pst['ppid']
@@ -1594,6 +1628,20 @@ class Guard:
                 attr = self.attribute_pgrp(pgrp, members, deadline=attr_deadline, bg_dir=bg_dir, read_files=level != 'red')
             else:
                 attr = self.attribution(pgrp, bg_dir)
+            if bg_hold == 'legacy' and bg_dir:
+                w_info = self.attribution(pgrp, bg_dir)
+                if self._owner_conflicts(attr, w_info['task_dir'], w_info['bg']):
+                    # An outer legacy wrapper only breaks on SIGSTOP if one of ``members`` is its direct child; a
+                    # detached grandchild with its own task/bg markers does not belong to that outer wrapper.
+                    direct_hold = False
+                    for ppid in {st['ppid'] for st in members if st['ppid'] > 1}:
+                        pst = proc_stat(ppid)
+                        hit = self._wrapper_at(pst) if pst else None
+                        if hit is not None and hit[1]:
+                            direct_hold = True
+                            break
+                    if not direct_hold:
+                        bg_hold = ''
             has_bg = bool(attr.get('bg'))
             spared = self.is_pgrp_protected(pgrp, members, has_owner_bg=has_bg)
             protected = spared == 'whitelist'

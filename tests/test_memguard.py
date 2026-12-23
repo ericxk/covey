@@ -1118,6 +1118,286 @@ class SharedDiskWatchdogTests(GuardCase):
             gone = [{**st, 'pid': st['pid'] + (1 << 24), 'pgrp': 1 << 24} for st in swarm]
             self.assertTrue(guard.analyze_disk_culprits(gone, now=102.0)[0]['throttle_eligible'])
 
+    def _spawn_under_outer_wrapper(self, script, outer_bg_id, outer_marks, child_spec):
+        """Run a small helper under a real ``covey-bg`` wrapper ``script`` that launches detached ``mgt-bigpy``
+        children described by ``child_spec`` -> (outer_wrapper_proc, outer_bg_dir, {name: proc_stat_as_D})."""
+        outer_dir = self.run_dir / 'outer-state' / 'runs' / f'om_{outer_bg_id}' / 'bg' / outer_bg_id
+        outer_dir.mkdir(parents=True)
+        ready_file = outer_dir / 'children.json'
+        launcher = (
+            'import json, os, subprocess, sys, time\n'
+            'spec = json.loads(sys.argv[1])\n'
+            'ready_path = sys.argv[2]\n'
+            'procs, info = [], {}\n'
+            'for item in spec:\n'
+            '    base = os.environ.copy() if item.get("inherit", True) else {"PATH": os.environ.get("PATH", "")}\n'
+            '    for k in item.get("unset", []):\n'
+            '        base.pop(k, None)\n'
+            '    base.update(item.get("env", {}))\n'
+            '    p = subprocess.Popen(item["argv"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,\n'
+            '                         start_new_session=item.get("new_session", True), env=base)\n'
+            '    procs.append(p)\n'
+            '    info[item["name"]] = p.pid\n'
+            'with open(ready_path + ".tmp", "w") as f:\n'
+            '    json.dump(info, f)\n'
+            'os.replace(ready_path + ".tmp", ready_path)\n'
+            'time.sleep(60)\n'
+        )
+        base_env = {k: v for k, v in os.environ.items() if k not in (*memguard.TASK_DIR_ENVS, *memguard.OWNER_ENVS)}
+        outer_env = {**base_env, memguard.TASK_DIR_ENV: str(outer_dir.parents[1]), **outer_marks}
+        wrapper = subprocess.Popen(
+            [bg_cli.BASH_PATH, '-c', script, 'covey-bg', str(outer_dir),
+             sys.executable, '-B', '-c', launcher, json.dumps(child_spec), str(ready_file)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=outer_env,
+        )
+        self.children.append(wrapper)
+        deadline = time.monotonic() + 10
+        while not ((outer_dir / 'pgid').exists() and ready_file.exists()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        outer_pgid = int((outer_dir / 'pgid').read_text().strip())
+        self.pids.append(outer_pgid)
+        raw_pids = json.loads(ready_file.read_text())
+        stats = {}
+        for name, pid in raw_pids.items():
+            self.pids.append(pid)
+            while (st := memguard.proc_stat(pid)) is None or st['comm'] != 'mgt-bigpy':
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(st, name)
+            stats[name] = {**st, 'state': 'D', 'age': 5.0}
+        return wrapper, outer_dir, stats
+
+    def test_outer_bg_wrapper_does_not_hijack_child_explicit_env_markers_or_pollute_inner_wrappers(self):
+        probe_file = self.run_dir / 'probe-outer-new.dat'
+        probe_file.write_bytes(b'ok\n')
+        state = self.run_dir / 'inner-state'
+        tdir_exp = state / 'runs' / 'om_explicit'
+        tdir_exp.mkdir(parents=True)
+        tdir_only = state / 'runs' / 'om_task_only'
+        (tdir_only / 'bg' / 'bg-sub01').mkdir(parents=True)
+        (state / 'topics' / 'tid-42').mkdir(parents=True)
+        (tdir_only / 'handoff.json').write_text(json.dumps({'job': {'fields': {'job_id': 9002, 'topic_id': 'tid-42'}}}))
+        (state / 'topics' / 'tid-42' / 'topic.json').write_text(json.dumps({'topic_id': 'tid-42', 'topic_number': 4002}))
+
+        prog = [self.prog('mgt-bigpy'), '-c', SLEEP]
+        outer_marks = {
+            memguard.OWNER_BG_ENV: 'bg-outer999',
+            memguard.OWNER_TOPIC_ENV: 'T9999',
+            memguard.OWNER_JOB_ENV: '#99999',
+        }
+        spec = [
+            {
+                'name': 'explicit_both',
+                'argv': prog,
+                'env': {
+                    memguard.TASK_DIR_ENV: str(tdir_exp),
+                    memguard.OWNER_BG_ENV: 'bg-e9eae8',
+                    memguard.OWNER_TOPIC_ENV: 'T3237',
+                    memguard.OWNER_JOB_ENV: '#23237',
+                },
+            },
+            {
+                'name': 'explicit_bg_only',
+                'argv': prog,
+                'inherit': False,
+                'env': {memguard.OWNER_BG_ENV: 'bg-override'},
+            },
+            {
+                'name': 'task_dir_only',
+                'argv': prog,
+                'inherit': False,
+                'env': {memguard.TASK_DIR_ENV: str(tdir_only)},
+            },
+            {
+                'name': 'scrubbed',
+                'argv': prog,
+                'inherit': False,
+                'env': {},
+            },
+        ]
+        _, outer_dir, stats = self._spawn_under_outer_wrapper(bg_cli.WRAPPER_SCRIPT, 'bg-outer999', outer_marks, spec)
+        (tdir_only / 'bg' / 'bg-sub01' / 'bg.json').write_text(json.dumps({
+            'id': 'bg-sub01', 'pgid': stats['task_dir_only']['pgrp'], 'pid': stats['task_dir_only']['pid'],
+        }))
+
+        guard, _ = self._make_guard(probe_file, only_comms=['mgt-bigpy'])
+        procs = list(stats.values())
+
+        red = {c['pgrp']: c for c in guard.analyze_disk_culprits(procs, now=100.0, level='red')}
+        # 1. Explicit COVEY_OWNER_BG + COVEY_TASK_DIR must override the outer wrapper.
+        exp_red = red[stats['explicit_both']['pgrp']]
+        self.assertEqual(exp_red['attribution']['task_dir'], str(tdir_exp))
+        self.assertEqual(exp_red['attribution']['bg'], 'bg-e9eae8')
+        self.assertEqual(exp_red['attribution']['label'], 'T3237 / bg-e9eae8 / job-#23237')
+        self.assertEqual((exp_red['bg_hold'], exp_red['throttle_eligible']), ('', True))
+
+        # 2. Explicit COVEY_OWNER_BG alone must not inherit the outer wrapper's task_dir or topic/job.
+        bg_only_red = red[stats['explicit_bg_only']['pgrp']]
+        self.assertIsNone(bg_only_red['attribution']['task_dir'])
+        self.assertEqual(bg_only_red['attribution']['bg'], 'bg-override')
+        self.assertEqual(bg_only_red['attribution']['label'], 'bg-override')
+        self.assertEqual((bg_only_red['bg_hold'], bg_only_red['throttle_eligible']), ('', True))
+
+        # 3. Explicit COVEY_TASK_DIR alone (no COVEY_OWNER_BG) must not be claimed by the outer wrapper on red light.
+        td_red = red[stats['task_dir_only']['pgrp']]
+        self.assertEqual(td_red['attribution']['task_dir'], str(tdir_only))
+        self.assertIsNone(td_red['attribution']['bg'])
+        self.assertEqual(td_red['attribution']['label'], f"pgid={stats['task_dir_only']['pgrp']}")
+        self.assertEqual((td_red['bg_hold'], td_red['throttle_eligible']), ('', False))
+
+        # 4. A child with no markers at all still falls back cleanly to its enclosing outer wrapper.
+        scrub_red = red[stats['scrubbed']['pgrp']]
+        self.assertEqual(scrub_red['attribution']['task_dir'], str(outer_dir.parents[1]))
+        self.assertEqual(scrub_red['attribution']['bg'], 'bg-outer999')
+        self.assertEqual(scrub_red['attribution']['label'], 'T9999 / bg-outer999 / job-#99999')
+        self.assertEqual((scrub_red['bg_hold'], scrub_red['throttle_eligible']), ('', True))
+
+        # 5. On yellow light, task_dir_only resolves its own task files instead of outer bg-outer999.
+        yellow = {c['pgrp']: c for c in guard.analyze_disk_culprits(procs, now=101.0, level='yellow')}
+        td_yel = yellow[stats['task_dir_only']['pgrp']]
+        self.assertEqual(td_yel['attribution']['task_dir'], str(tdir_only))
+        self.assertEqual(td_yel['attribution']['label'], 'T4002 / bg-sub01 / job-#9002')
+        exp_yel = yellow[stats['explicit_both']['pgrp']]
+        self.assertEqual(exp_yel['attribution']['task_dir'], str(tdir_exp))
+        self.assertEqual(exp_yel['attribution']['label'], 'T3237 / bg-e9eae8 / job-#23237')
+
+        # Canonical COVEY_TASK_DIR always beats legacy LARK_BRIDGE_TASK_DIR regardless of environ ordering.
+        fake_raw = b'LARK_BRIDGE_TASK_DIR=/outer/legacy\0COVEY_TASK_DIR=/inner/canonical\0'
+        with mock.patch.object(guard.reader, 'read', return_value=fake_raw):
+            self.assertEqual(guard.env_markers(12345)['task_dir'], '/inner/canonical')
+        with mock.patch.object(guard.reader, 'read', return_value=b'LARK_BRIDGE_TASK_DIR=/legacy/only\0'):
+            self.assertEqual(guard.env_markers(12345)['task_dir'], '/legacy/only')
+
+        # 6. Inner new/old wrappers spawned under an outer wrapper keep clean labels without outer T9999/#99999 bleed.
+        outer_dir2 = self.run_dir / 'outer-state2' / 'runs' / 'om_outer2' / 'bg' / 'bg-outer888'
+        outer_dir2.mkdir(parents=True)
+        inner_new_dir = state / 'runs' / 'om_nested' / 'bg' / 'bg-in-new'
+        inner_old_dir = state / 'runs' / 'om_nested' / 'bg' / 'bg-in-old'
+        inner_new_dir.mkdir(parents=True)
+        inner_old_dir.mkdir(parents=True)
+        wrappers_ready = outer_dir2 / 'wrappers.json'
+        nested_code = (
+            'import json, os, subprocess, sys, time\n'
+            'bash, new_sc, old_sc, new_dir, old_dir, prog, sleep_code, ready = sys.argv[1:9]\n'
+            'base = {"PATH": os.environ.get("PATH", ""), "COVEY_TASK_DIR": os.path.dirname(os.path.dirname(new_dir))}\n'
+            'p1 = subprocess.Popen([bash, "-c", new_sc, "covey-bg", new_dir, prog, "-c", sleep_code],\n'
+            '                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,\n'
+            '                      env={**base, "COVEY_OWNER_BG": "bg-in-new"})\n'
+            'p2 = subprocess.Popen([bash, "-c", old_sc, "covey-bg", old_dir, prog, "-c", sleep_code],\n'
+            '                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,\n'
+            '                      env=base)\n'
+            'with open(ready + ".tmp", "w") as fh:\n'
+            '    json.dump([p1.pid, p2.pid], fh)\n'
+            'os.replace(ready + ".tmp", ready)\n'
+            'time.sleep(60)\n'
+        )
+        outer2 = subprocess.Popen(
+            [bg_cli.BASH_PATH, '-c', bg_cli.WRAPPER_SCRIPT, 'covey-bg', str(outer_dir2),
+             sys.executable, '-B', '-c', nested_code, bg_cli.BASH_PATH, bg_cli.WRAPPER_SCRIPT, OLD_BG_WRAPPER,
+             str(inner_new_dir), str(inner_old_dir), self.prog('mgt-bigpy'), SLEEP, str(wrappers_ready)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            env={**os.environ, memguard.TASK_DIR_ENV: str(outer_dir2.parents[1]), **outer_marks},
+        )
+        self.children.append(outer2)
+        dl = time.monotonic() + 10
+        while not ((outer_dir2 / 'pgid').exists() and wrappers_ready.exists()
+                   and (inner_new_dir / 'pgid').exists() and (inner_old_dir / 'pgid').exists()) and time.monotonic() < dl:
+            time.sleep(0.02)
+        outer2_pgid = int((outer_dir2 / 'pgid').read_text().strip())
+        in_new_pgid = int((inner_new_dir / 'pgid').read_text().strip())
+        in_old_pgid = int((inner_old_dir / 'pgid').read_text().strip())
+        self.pids.extend([outer2_pgid, *json.loads(wrappers_ready.read_text()), in_new_pgid, in_old_pgid])
+        while ((st_new := memguard.proc_stat(in_new_pgid)) is None or st_new['comm'] != 'mgt-bigpy'
+               or (st_old := memguard.proc_stat(in_old_pgid)) is None or st_old['comm'] != 'mgt-bigpy'):
+            if time.monotonic() >= dl:
+                break
+            time.sleep(0.02)
+        st_new_d = {**st_new, 'state': 'D', 'age': 5.0}
+        st_old_d = {**st_old, 'state': 'D', 'age': 5.0}
+        nested_red = {c['pgrp']: c for c in guard.analyze_disk_culprits([st_new_d, *self._swarm(st_old_d)], now=102.0, level='red')}
+        self.assertEqual(nested_red[in_new_pgid]['attribution']['label'], 'bg-in-new')
+        self.assertEqual((nested_red[in_new_pgid]['bg_hold'], nested_red[in_new_pgid]['throttle_eligible']), ('', True))
+        self.assertEqual(nested_red[in_old_pgid]['attribution']['label'], 'bg-in-old')
+        self.assertEqual((nested_red[in_old_pgid]['bg_hold'], nested_red[in_old_pgid]['throttle_eligible']), ('legacy', False))
+
+    def test_outer_legacy_wrapper_keeps_protection_for_own_and_direct_children_only(self):
+        probe_file = self.run_dir / 'probe-outer-old.dat'
+        probe_file.write_bytes(b'ok\n')
+        tdir_inner = self.run_dir / 'inner-state-old' / 'runs' / 'om_detached'
+        tdir_inner.mkdir(parents=True)
+        prog = [self.prog('mgt-bigpy'), '-c', SLEEP]
+        spec = [
+            {
+                'name': 'detached_explicit',
+                'argv': prog,
+                'env': {
+                    memguard.TASK_DIR_ENV: str(tdir_inner),
+                    memguard.OWNER_BG_ENV: 'bg-detached1',
+                    memguard.OWNER_TOPIC_ENV: 'T3237',
+                    memguard.OWNER_JOB_ENV: '#23237',
+                },
+            },
+            {
+                'name': 'owned_scrubbed',
+                'argv': prog,
+                'inherit': False,
+                'env': {},
+            },
+        ]
+        outer_old, outer_dir, stats = self._spawn_under_outer_wrapper(OLD_BG_WRAPPER, 'bg-oldouter', {}, spec)
+
+        # Direct child of a legacy wrapper that explicitly overrides COVEY_OWNER_BG/COVEY_TASK_DIR must STILL be held
+        # because stopping it wakes the legacy wrapper's ``wait "$child"`` with rc 147.
+        direct_dir = self.run_dir / 'direct-legacy' / 'runs' / 'om_dirleg' / 'bg' / 'bg-dirleg'
+        direct_dir.mkdir(parents=True)
+        other_tdir = self.run_dir / 'direct-legacy' / 'runs' / 'om_other'
+        other_tdir.mkdir(parents=True)
+        direct_wrap = subprocess.Popen(
+            [bg_cli.BASH_PATH, '-c', OLD_BG_WRAPPER, 'covey-bg', str(direct_dir), self.prog('mgt-bigpy'), '-c', SLEEP],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            env={'PATH': os.environ.get('PATH', ''), memguard.TASK_DIR_ENV: str(other_tdir),
+                 memguard.OWNER_BG_ENV: 'bg-overridden'},
+        )
+        self.children.append(direct_wrap)
+        dl = time.monotonic() + 10
+        while not (direct_dir / 'pgid').exists() and time.monotonic() < dl:
+            time.sleep(0.02)
+        direct_pgid = int((direct_dir / 'pgid').read_text().strip())
+        self.pids.append(direct_pgid)
+        while (st_direct := memguard.proc_stat(direct_pgid)) is None or st_direct['comm'] != 'mgt-bigpy':
+            if time.monotonic() >= dl:
+                break
+            time.sleep(0.02)
+        st_direct_d = {**st_direct, 'state': 'D', 'age': 5.0}
+
+        guard, _ = self._make_guard(probe_file, only_comms=['mgt-bigpy'])
+        culprits = {
+            c['pgrp']: c for c in guard.analyze_disk_culprits(
+                [stats['detached_explicit'], *self._swarm(stats['owned_scrubbed']), *self._swarm(st_direct_d)],
+                now=100.0, level='red',
+            )
+        }
+        # Detached grandchild with its own explicit markers is NOT falsely held by the outer legacy wrapper.
+        det = culprits[stats['detached_explicit']['pgrp']]
+        self.assertEqual(det['attribution']['label'], 'T3237 / bg-detached1 / job-#23237')
+        self.assertEqual(det['attribution']['task_dir'], str(tdir_inner))
+        self.assertEqual((det['bg_hold'], det['throttle_eligible']), ('', True))
+
+        # Descendant without overriding markers keeps outer legacy wrapper's attribution and protection.
+        own = culprits[stats['owned_scrubbed']['pgrp']]
+        self.assertEqual(own['attribution']['bg'], 'bg-oldouter')
+        self.assertEqual((own['bg_hold'], own['throttle_eligible']), ('legacy', False))
+
+        # Direct child of a legacy wrapper keeps legacy hold even with overridden env markers.
+        direct = culprits[direct_pgid]
+        self.assertEqual(direct['attribution']['bg'], 'bg-overridden')
+        self.assertEqual((direct['bg_hold'], direct['throttle_eligible']), ('legacy', False))
+        self.assertIsNone(outer_old.poll())
+        self.assertFalse((outer_dir / 'exit.json').exists())
+        self.assertIsNone(direct_wrap.poll())
+        self.assertFalse((direct_dir / 'exit.json').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
