@@ -71,12 +71,13 @@
 - 地址只认 https，或者本机回环的 http（隧道的本地一端）；不跟随跳转，回答最多读 64 KB。
 - `claude=True` 表示这是 Claude Code 自己登录背后的号池：Claude 一轮因额度或限流失败时，失败卡按它说清几点恢复（见下文[失败说明](#失败说明)）。
 - 一个扩展的钩子出错只影响它自己的来源，`bridge.log` 里写包名。
-- 来源这一次没给出来（钩子出错、它读的配置文件一时读不了），已有的快照照留，页面照画；一小时没读过才删（`quota_sources.forget_gone`）。
+- 来源这一次没给出来（扩展钩子出错、`quota-sources.json` 或 `registry.json` 一时读不了），已有的快照照留，页面照画；一小时没读过才删（`quota_sources.forget_gone`）。
 - 一个来源开始读不到时 `bridge.log` 记一行 `quota source <来源>: read failed: <原因>`，再读到时记 `read again`，各一次（`app/panels/quota_watch.py`）。
 
 标准插件用 `contributes.quota_source` 声明一条命令来源（插件目录里的命令，输出 [插件探针格式](#快照格式第-1-版) 或第 1 版快照）：
 
-- `claude_pool: true` 等于上面的 `claude=True`。
+- `claude_pool: true` 等于上面的 `claude=True`；写盘快照时顺带记下归属的 `plugin_id`。
+- 停用或卸载插件（网页热操作、命令行或重启后）会立即删除该插件对应的 `<状态目录>/quota/<来源>.json`（按 `quota_source.id` 与快照里的 `plugin_id` 双重匹配，兼容已有无 `plugin_id` 的旧快照），随即推送网页更新并唤醒额度线程清理 `notices.json`，不再等 1 小时。
 - 命令输出 `{"status": "absent"}` 表示现在没有可显示的（比如密钥还没配、已退登或未订阅）：清掉此前留存的旧快照，页面不画这一行，6 小时后再问；插件装上、启用或改了设置时立刻再读一次（`app/panels/quota_watch.py` 的 `wake`），不用等也不用重启。
 - 额度线程一直在跑，没有来源时每一分钟看一眼就过，Bridge 运行中装上带额度来源的插件也能马上读到。
 

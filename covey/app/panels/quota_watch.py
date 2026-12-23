@@ -84,7 +84,8 @@ class QuotaWatch:
             self.problem = problem
             if problem:
                 self.runtime.log(f"quota: {quota_sources.CONFIG_FILE} not used: {problem}")
-        quota_sources.forget_gone(ctx.state_dir, found)
+        plugin_paths = getattr(getattr(self.runtime, "plugins", None), "paths", None)
+        quota_sources.forget_gone(ctx.state_dir, found, paths=plugin_paths)
         done = quota_sources.refresh(ctx.state_dir, found)
         known = {source.id for source in found}
         if forced & known:

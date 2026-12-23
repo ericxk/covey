@@ -36,11 +36,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from covey.core import plugin_cache, plugin_manifest, plugin_store, quota
+from covey.core import file_cache, plugin_cache, plugin_manifest, plugin_store, quota
 from covey.core.file_lock import file_lock
 from covey.core.process import kill_group
 from covey.core.paths import data_home
-from covey.core.state import ensure_private_dir
+from covey.core.state import ensure_private_dir, read_json
 
 LOG = logging.getLogger(__name__)
 
@@ -86,6 +86,7 @@ class Source:
     plugin_protocol: bool = False  # True for v1 plugin contributes.quota_source commands.
     pooled: bool = True  # Default pooled setting for plugin probe payloads that omit it.
     plugin_dirs: tuple = ()  # Directories pre-created right before spawning a v1 plugin quota command.
+    plugin_id: str = ""  # Owning v1 plugin id ("" for extensions, quota-sources.json and built-in sources).
 
 
 def config_path() -> Path:
@@ -241,6 +242,7 @@ def _v1_plugin_sources(environ=None, paths=None) -> tuple[list, list]:
                     pooled=spec.pooled,
                     claude=spec.claude_pool,
                     plugin_dirs=(str(data_dir), str(cache_dir), str(config_dir), str(tmp_dir), str(log_dir)),
+                    plugin_id=plugin_id,
                 )
             )
         return tuple(found), tuple(problems)
@@ -453,11 +455,12 @@ def take(store, source, now=None) -> dict:
     """Read ``source`` once and keep what it gave in ``store``; the entry as written. A gateway's 404 is ``absent`` (no
     such address) only while the source never gave a snapshot; after one it is a failed read (see the module docstring).
     Transient failures preserve the previous valid snapshot/pools and mark ``stale=True``."""
+    extra = {"plugin_id": source.plugin_id} if source.plugin_id else {}
     try:
         snapshot = read(source, now=now)
     except SourceError as exc:
         if exc.absent and exc.explicit:
-            return store.absent(source.id, source.kind, title=source.title, now=now)
+            return store.absent(source.id, source.kind, title=source.title, now=now, **extra)
         # A gateway's 404 is "absent" only before it ever gave a snapshot; after one it stays a failed read.
         absent = exc.absent and not store.read(source.id).get("ok_at")
         return store.failed(
@@ -468,10 +471,18 @@ def take(store, source, now=None) -> dict:
             absent=absent,
             now=now,
             warning=exc.warning,
+            **extra,
         )
     except Exception as exc:  # noqa: BLE001 - Never a source's failure beyond its own entry.
         LOG.warning("quota source %s raised %s: %s", source.id, type(exc).__name__, exc)
-        return store.failed(source.id, source.kind, f"读取出错：{type(exc).__name__}", title=source.title, now=now)
+        return store.failed(
+            source.id,
+            source.kind,
+            f"读取出错：{type(exc).__name__}",
+            title=source.title,
+            now=now,
+            **extra,
+        )
     if snapshot.get("status") == "degraded":
         # With no reading in it, the snapshot still carries the source's link and warning: Store.degraded keeps them
         # when there is no earlier reading to keep instead (a source that degrades on its first read).
@@ -482,8 +493,9 @@ def take(store, source, now=None) -> dict:
             title=source.title,
             snapshot=snapshot,
             now=now,
+            **extra,
         )
-    return store.saved(source.id, source.kind, snapshot, title=source.title, now=now)
+    return store.saved(source.id, source.kind, snapshot, title=source.title, now=now, **extra)
 
 
 def read_swr(
@@ -543,14 +555,95 @@ def read_swr(
     return stale_view
 
 
-def forget_gone(state_dir, found, now=None) -> None:
-    """Drop the entries of command, url and gateway sources no longer there and not read for FORGET_SECONDS (agy's are
-    its own). A source a hook or quota-sources.json failed to give for a look or two (a file on a slow disk, a hook that
-    raised) keeps its snapshot meanwhile, so the page does not lose it."""
+def _plugin_registry_state(environ=None, paths=None) -> tuple[set[str], set[str]] | None:
+    """Return ``(enabled_plugin_ids, disabled_quota_source_ids)`` from ``registry.json``, or ``None`` when the file
+    exists but cannot be read or parsed cleanly (so callers fall back to the ``FORGET_SECONDS`` guard)."""
+    resolved_paths = paths if paths is not None else plugin_store.resolve_paths(environ=environ)
+    try:
+        with file_cache.bypass():
+            data = read_json(resolved_paths.registry_file)
+    except FileNotFoundError:
+        return set(), set()
+    except (OSError, ValueError) as exc:
+        LOG.warning("quota forget_gone skipped plugin registry check: %s", exc)
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("plugins"), dict):
+        LOG.warning("quota forget_gone skipped plugin registry check: invalid registry.json structure")
+        return None
+    enabled_ids: set[str] = set()
+    disabled_source_ids: set[str] = set()
+    for plugin_id, record in data["plugins"].items():
+        if not isinstance(plugin_id, str) or not isinstance(record, dict):
+            continue
+        if record.get("enabled"):
+            enabled_ids.add(plugin_id)
+            continue
+        version = str(record.get("current_version", "")).strip()
+        if not version:
+            continue
+        try:
+            version_dir = resolved_paths.plugin_version_dir(plugin_id, version).resolve()
+            manifest = plugin_store.installed_manifest(version_dir)
+        except (ValueError, plugin_manifest.ManifestError, OSError) as exc:
+            LOG.warning("quota forget_gone skipped disabled plugin %s manifest: %s", plugin_id, exc)
+            continue
+        if manifest is not None and manifest.quota_source is not None:
+            disabled_source_ids.add(manifest.quota_source.id)
+    return enabled_ids, disabled_source_ids
+
+
+def forget_plugin(state_dir, plugin_id: str, source_ids=()) -> list[str]:
+    """Immediately drop quota snapshot entries belonging to ``plugin_id`` (matching either explicit ``source_ids`` or
+    the entry's recorded ``plugin_id`` field); returns the removed source ids."""
+    wanted_plugin = str(plugin_id or "").strip()
+    wanted_ids = {str(sid).strip() for sid in (source_ids or ()) if str(sid or "").strip()}
+    if not wanted_plugin and not wanted_ids:
+        return []
+    store = quota.Store(state_dir)
+    removed: list[str] = []
+    for entry in store.entries():
+        if entry.get("kind") not in ("command", "url", "gateway"):
+            continue
+        source_id = str(entry.get("source") or "")
+        if not source_id:
+            continue
+        entry_plugin = str(entry.get("plugin_id") or "").strip()
+        if entry_plugin:
+            matched = bool(wanted_plugin and entry_plugin == wanted_plugin)
+        else:
+            matched = source_id in wanted_ids
+        if matched:
+            store.forget(source_id)
+            removed.append(source_id)
+    return removed
+
+
+def forget_gone(state_dir, found, now=None, *, environ=None, paths=None) -> list[str]:
+    """Drop the entries of command, url and gateway sources no longer there (agy's are its own). V1 plugin entries
+    whose plugin is disabled or uninstalled (including legacy entries without ``plugin_id`` matching a disabled
+    plugin's ``quota_source.id``) are removed immediately; legacy extensions, ``quota-sources.json``, and entries seen
+    when ``registry.json`` cannot be read keep the ``FORGET_SECONDS`` guard."""
     ids = {s.id for s in found}
     now = time.time() if now is None else now
     store = quota.Store(state_dir)
-    for entry in store.entries():
-        if (entry.get("kind") in ("command", "url", "gateway") and entry.get("source") not in ids
-                and now - float(entry.get("read_at") or 0) >= FORGET_SECONDS):
+    stale_entries = [
+        entry for entry in store.entries()
+        if entry.get("kind") in ("command", "url", "gateway") and entry.get("source") not in ids
+    ]
+    if not stale_entries:
+        return []
+    plugin_state = _plugin_registry_state(environ=environ, paths=paths)
+    removed: list[str] = []
+    for entry in stale_entries:
+        immediate = False
+        if plugin_state is not None:
+            enabled_ids, disabled_source_ids = plugin_state
+            owner_plugin = str(entry.get("plugin_id") or "").strip()
+            if owner_plugin:
+                immediate = owner_plugin not in enabled_ids
+            elif entry.get("source") in disabled_source_ids:
+                immediate = True
+        if immediate or now - float(entry.get("read_at") or 0) >= FORGET_SECONDS:
             store.forget(entry["source"])
+            removed.append(entry["source"])
+    return removed

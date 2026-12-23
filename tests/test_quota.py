@@ -347,6 +347,99 @@ class Sources(unittest.TestCase):
         quota_sources.forget_gone(ctx.state_dir, [], now=time.time() + quota_sources.FORGET_SECONDS)
         self.assertEqual(quota.Store(ctx.state_dir).entries(), [])
 
+    def test_forget_gone_drops_disabled_and_uninstalled_plugins_immediately_while_guarding_legacy_and_unreadable_registry(self):
+        from covey.core import plugin_manifest, plugin_store
+
+        paths = plugin_store.resolve_paths(data_home=self.root, state_dir=self.root / "state")
+        plugin_store.ensure_layout(paths)
+
+        def install_quota_plugin(pid: str, source_id: str, *, enabled: bool) -> None:
+            vdir = paths.plugin_version_dir(pid, "1.0.0")
+            vdir.mkdir(parents=True, exist_ok=True)
+            mf = {
+                "manifest_version": 1,
+                "id": pid,
+                "name": pid,
+                "version": "1.0.0",
+                "description": "test quota plugin",
+                "publisher": "test",
+                "homepage": f"https://example.com/{pid}",
+                "license": "MIT",
+                "official_protocol": True,
+                "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+                "contributes": {"quota_source": {"id": source_id, "command": "probe.py"}},
+                "permissions": {
+                    "network_hosts": [],
+                    "local_data": False,
+                    "connections": [],
+                    "write_confirmation": "confirm_always",
+                    "risk_level": "low",
+                    "summary": ["quota"],
+                },
+            }
+            (vdir / plugin_manifest.MANIFEST_FILENAME).write_text(json.dumps(mf), encoding="utf-8")
+            (vdir / "probe.py").write_text("print('{}')\n", encoding="utf-8")
+            plugin_store.upsert_installed(paths, pid, {
+                "id": pid,
+                "name": pid,
+                "current_version": "1.0.0",
+                "enabled": enabled,
+                "runtime_kind": "declarative",
+                "activation": "declarative",
+                "official_protocol": True,
+            })
+
+        install_quota_plugin("plug-disabled", "pool-disabled", enabled=False)
+        install_quota_plugin("plug-legacy-disabled", "pool-legacy-disabled", enabled=False)
+        install_quota_plugin("plug-still-on", "pool-still-on", enabled=True)
+
+        state = self.root / "state"
+        store = quota.Store(state)
+        # 1) take() records plugin_id on saved / degraded / failed / absent entries.
+        src = quota_sources.Source("pool-disabled", "command", argv=("/bin/true",), title="Disabled", plugin_id="plug-disabled")
+        with mock.patch.object(quota_sources, "read", return_value=quota.parse(snapshot(account()))):
+            self.assertEqual(quota_sources.take(store, src, now=NOW).get("plugin_id"), "plug-disabled")
+        with mock.patch.object(quota_sources, "read", return_value={**quota.parse(snapshot(account())), "status": "degraded", "warning": "w"}):
+            self.assertEqual(quota_sources.take(store, src, now=NOW).get("plugin_id"), "plug-disabled")
+        with mock.patch.object(quota_sources, "read", side_effect=quota_sources.SourceError("boom")):
+            self.assertEqual(quota_sources.take(store, src, now=NOW).get("plugin_id"), "plug-disabled")
+        with mock.patch.object(quota_sources, "read", side_effect=quota_sources.SourceError("gone", absent=True, explicit=True)):
+            self.assertEqual(quota_sources.take(store, src, now=NOW).get("plugin_id"), "plug-disabled")
+
+        # Populate snapshots for every category at NOW.
+        store.saved("pool-disabled", "command", quota.parse(snapshot(account())), now=NOW, plugin_id="plug-disabled")
+        store.saved("pool-uninstalled", "command", quota.parse(snapshot(account())), now=NOW, plugin_id="plug-uninstalled")
+        store.saved("pool-legacy-disabled", "command", quota.parse(snapshot(account())), now=NOW)  # Legacy snapshot without plugin_id.
+        store.saved("pool-still-on", "command", quota.parse(snapshot(account())), now=NOW, plugin_id="plug-still-on")
+        store.saved("gateway-ext", "gateway", quota.parse(snapshot(account())), now=NOW)
+        store.saved("vps-cfg", "command", quota.parse(snapshot(account())), now=NOW)
+
+        # Corrupt registry.json -> falls back to 1-hour protection and deletes nothing at NOW + 10.
+        raw_registry = paths.registry_file.read_text(encoding="utf-8")
+        paths.registry_file.write_text("{corrupt", encoding="utf-8")
+        with self.assertLogs(quota_sources.LOG, "WARNING"):
+            removed_corrupt = quota_sources.forget_gone(state, [], now=NOW + 10, paths=paths)
+        self.assertEqual(removed_corrupt, [])
+        self.assertEqual(len(store.entries()), 6)
+
+        # Restore valid registry.json -> disabled/uninstalled plugin snapshots (incl. legacy without plugin_id) go at once,
+        # while enabled-but-missed plugin, legacy extension gateway, and quota-sources.json entry keep 1-hour guard.
+        paths.registry_file.write_text(raw_registry, encoding="utf-8")
+        removed_now = quota_sources.forget_gone(state, [], now=NOW + 10, paths=paths)
+        self.assertEqual(set(removed_now), {"pool-disabled", "pool-uninstalled", "pool-legacy-disabled"})
+        self.assertEqual({e["source"] for e in store.entries()}, {"pool-still-on", "gateway-ext", "vps-cfg"})
+
+        # Missing registry.json (e.g. last plugin uninstalled) drops tagged plugin entries immediately, keeps legacy/cfg guarded.
+        paths.registry_file.unlink()
+        removed_missing_reg = quota_sources.forget_gone(state, [], now=NOW + 20, paths=paths)
+        self.assertEqual(removed_missing_reg, ["pool-still-on"])
+        self.assertEqual({e["source"] for e in store.entries()}, {"gateway-ext", "vps-cfg"})
+
+        # Legacy extension and quota-sources.json entries still expire after FORGET_SECONDS.
+        removed_expired = quota_sources.forget_gone(state, [], now=NOW + quota_sources.FORGET_SECONDS, paths=paths)
+        self.assertEqual(set(removed_expired), {"gateway-ext", "vps-cfg"})
+        self.assertEqual(store.entries(), [])
+
     def test_wake_reads_a_source_again_at_once_whatever_its_time(self):
         self.write([{"id": "vps", "kind": "command", "argv": self.script(
             f"print(json.dumps({json.dumps(snapshot(account('V1')))}))")}])

@@ -22,7 +22,7 @@ import threading
 import time
 from typing import Any
 
-from covey.core import env as cenv, inbound_ledger, owner_identity, paths, plugin_store, sidebar_store, state_adapter, state_router
+from covey.core import env as cenv, inbound_ledger, owner_identity, paths, plugin_store, quota_sources, sidebar_store, state_adapter, state_router
 from covey.state import client as state_client
 from covey.app import old_paths
 from covey.app.app import BridgeApp
@@ -211,6 +211,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self._gateways_reread: dict[str, float] = {}
         self._gateways_waiting: set = set()
         self._gateways_dirty_lock = threading.Lock()
+        self._plugin_quota_sources: dict[str, tuple[str, ...]] = {}
+        self._plugin_quota_lock = threading.Lock()
         self._acp_lock = threading.RLock()
         self._channel_plugins: dict[str, Any] = {}
         # Each plugin's last ``channel.status`` and when (time.monotonic) it came, for an adapter attached after it: at
@@ -783,7 +785,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         web_sync = getattr(self, 'web_sync', None)
         if web_sync is not None:
             web_sync.ops.web_plugins.bind_live()
+        self.plugin_manager.add_before_stop_listener(self._on_plugin_before_stop)
         self.plugin_manager.add_lifecycle_listener(self._on_plugin_lifecycle)
+        self._remember_installed_plugin_quotas()
         from covey.app.plugins.panel_events import PanelEventsService
         from covey.app.plugins.plugin_alerts import ALERT_RPCS, PluginAlerts
         from covey.app.plugins.plugin_topic_steer import TOPIC_STEER_RPCS, PluginTopicSteer
@@ -887,9 +891,37 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self._sync_acp_harness(ctx)
         # What was kept of its gateways went before the listeners heard (app/plugins/manager.py _emit_lifecycle).
         self._sync_plugin_gateways(plugin_id)
-        quota = self.__dict__.get('quota_watch')
-        if quota is not None:
-            quota.wake(self._plugin_quota_ids(plugin_id))
+        quota_watch = self.__dict__.get('quota_watch')
+        if event in ('disabled', 'uninstalled'):
+            live_ids = self._plugin_quota_ids(plugin_id)
+            with self._plugin_quota_lock:
+                if event == 'uninstalled':
+                    cached_ids = self._plugin_quota_sources.pop(plugin_id, ())
+                else:
+                    if live_ids:
+                        self._plugin_quota_sources[plugin_id] = live_ids
+                    cached_ids = self._plugin_quota_sources.get(plugin_id, ())
+            known_ids = tuple(dict.fromkeys((*live_ids, *cached_ids)))
+            removed: list[str] = []
+            try:
+                removed = quota_sources.forget_plugin(ctx.state_dir, plugin_id, known_ids)
+            except Exception as exc:  # noqa: BLE001 - keep lifecycle transitions resilient
+                self.runtime.log(f"plugin {plugin_id} quota snapshot cleanup failed: {type(exc).__name__}: {exc}")
+            if removed or known_ids:
+                web_sync = getattr(self, 'web_sync', None)
+                if web_sync is not None:
+                    web_sync.quota_changed()
+            if quota_watch is not None:
+                quota_watch.wake()
+        else:
+            live_ids = self._plugin_quota_ids(plugin_id)
+            with self._plugin_quota_lock:
+                if live_ids:
+                    self._plugin_quota_sources[plugin_id] = live_ids
+                else:
+                    self._plugin_quota_sources.pop(plugin_id, None)
+            if quota_watch is not None:
+                quota_watch.wake(live_ids)
 
     def _on_gateways_dirty(self, plugin_id: str) -> None:
         """``plugin_id`` says its gateways answer differently now (say, its background probe of the models ended): what
@@ -937,15 +969,35 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             if app is not None:
                 ensure_catalog_refresh(self.topics, name, app, trigger_now=True)
 
+    def _remember_installed_plugin_quotas(self) -> None:
+        """Cache each installed plugin's declared quota source id so out-of-process uninstalls can still clean legacy
+        snapshots that lack a ``plugin_id`` field."""
+        if self.plugin_manager is None:
+            return
+        for plugin_id in plugin_store.read_registry(self.plugin_manager.paths):
+            ids = self._plugin_quota_ids(plugin_id)
+            if ids:
+                with self._plugin_quota_lock:
+                    self._plugin_quota_sources[plugin_id] = ids
+
+    def _on_plugin_before_stop(self, plugin_id: str) -> None:
+        """Remember ``plugin_id``'s declared quota source id before stop or uninstall removes its manifest."""
+        ids = self._plugin_quota_ids(plugin_id)
+        if ids:
+            with self._plugin_quota_lock:
+                self._plugin_quota_sources[plugin_id] = ids
+
     def _plugin_quota_ids(self, plugin_id: str) -> tuple:
-        """The id of ``plugin_id``'s quota source, () when it has none (or is gone: its entry goes at the next look)."""
+        """The id of ``plugin_id``'s quota source, () when it has none or its manifest is no longer installed."""
         from covey.core import plugin_manifest
         record = plugin_store.get_installed(self.plugin_manager.paths, plugin_id) if self.plugin_manager else None
         if not record:
             return ()
+        version = str(record.get('current_version', '')).strip()
+        if not version:
+            return ()
         try:
-            manifest = plugin_manifest.load_manifest(
-                self.plugin_manager.paths.plugin_version_dir(plugin_id, str(record.get('current_version', ''))))
+            manifest = plugin_manifest.load_manifest(self.plugin_manager.paths.plugin_version_dir(plugin_id, version))
         except (plugin_manifest.ManifestError, OSError) as exc:
             self.runtime.log(f"plugin {plugin_id} manifest unreadable for its quota source: {type(exc).__name__}")
             return ()

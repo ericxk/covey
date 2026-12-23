@@ -2389,6 +2389,12 @@ class WebSync:
         finally:
             self.sidebar_lock.release()
 
+    def quota_changed(self) -> int:
+        """A quota snapshot changed outside the watch thread (e.g. plugin disabled or uninstalled): push ``quota`` now."""
+        if not web_sync.enabled():
+            return 0
+        return self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)
+
     def push_quota(self, full=False, wait=0.0) -> int:
         """The ``settings`` item ``quota`` (账号与额度, app/web/web_quota.py view, data contract v42), posted on its own as ``push_upgrade``
         is: when a quota snapshot or the refresh record changed (a few stats, from the pass thread each step), on a full pass, and

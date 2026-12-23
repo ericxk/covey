@@ -848,6 +848,130 @@ print(json.dumps({{
         self.assertEqual(final["snapshot"]["accounts"][0]["alias"], "Pool-2")
         self.assertEqual(int(calls_file.read_text()), 2)
 
+    def test_hot_disable_hot_uninstall_and_cli_disable_immediately_clear_quota_snapshot_web_and_notices(self):
+        from covey.app.panels import quota_notice, quota_watch
+        from covey.app.unified import UnifiedBridgeApp
+        from covey.app.web import web_sync as web_sync_app
+        from covey.core import web_sync as web_sync_core
+        from covey.service import plugins as service_plugins
+
+        repo_root = Path(__file__).resolve().parents[1]
+        work_dir = self.root / "work"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        dry_probe = (
+            "import json\n"
+            f"print(json.dumps({{'status': 'ok', 'title': 'Demo Gateway', 'pools': ["
+            f"{{'id': 'a1', 'alias': 'A1', 'state': 'cooling', 'available_at': {NOW + 1800}, "
+            f"'windows': [{{'kind': '5h', 'used': 1.0, 'resets_at': {NOW + 1800}}}]}}]}}))\n"
+        )
+        mf_hot = make_base_manifest(
+            plugin_id="demo-gw",
+            contributes={"quota_source": {"id": "demo-pool", "title": "Demo Gateway", "command": "bin/probe.py"}},
+        )
+        mf_cli = make_base_manifest(
+            plugin_id="cli-gw",
+            contributes={"quota_source": {"id": "cli-pool", "title": "CLI Gateway", "command": "bin/probe.py"}},
+        )
+        install_enabled_plugin(self.paths, mf_hot, {"bin/probe.py": dry_probe})
+        install_enabled_plugin(self.paths, mf_cli, {"bin/probe.py": dry_probe})
+
+        app = UnifiedBridgeApp(script_path=repo_root / "bin/covey_bridge.py")
+        args = app.build_parser().parse_args(["--workdir", str(work_dir), "--state-dir", str(self.state_dir)])
+        ctx = app.build_context(args)
+        app.quota_watch = quota_watch.QuotaWatch(app.runtime, app.messenger, app.voice, app.apps)
+        app.quota_watch.notice = quota_notice.Notice(self.state_dir, lambda text: True, clock=lambda: NOW + 5)
+        app._start_plugins(ctx)
+        self.addCleanup(app.stop_children)
+
+        # Verify WebSync.quota_changed() respects web_sync.enabled() and delegates to push_quota(full=True, wait=...).
+        with mock.patch.object(web_sync_core, "enabled", return_value=False), \
+                mock.patch.object(app.web_sync, "push_quota", return_value=1) as push_mock:
+            self.assertEqual(app.web_sync.quota_changed(), 0)
+            push_mock.assert_not_called()
+        with mock.patch.object(web_sync_core, "enabled", return_value=True), \
+                mock.patch.object(app.web_sync, "push_quota", return_value=1) as push_mock:
+            self.assertEqual(app.web_sync.quota_changed(), 1)
+            push_mock.assert_called_once_with(full=True, wait=web_sync_app.SETTINGS_LOCK_WAIT)
+
+        # 1) Cold-read plugin quota snapshots (tagged with plugin_id) and seed notices.json with dry alert.
+        found, problem = quota_sources.sources()
+        self.assertEqual(problem, "")
+        by_id = {s.id: s for s in found}
+        self.assertEqual(by_id["demo-pool"].plugin_id, "demo-gw")
+        self.assertEqual(by_id["cli-pool"].plugin_id, "cli-gw")
+        store = quota.Store(self.state_dir)
+        e_hot = quota_sources.take(store, by_id["demo-pool"], now=NOW)
+        self.assertEqual(e_hot.get("plugin_id"), "demo-gw")
+        app.quota_watch.tell(ctx)
+        notices_path = self.state_dir / quota.FOLDER / quota_notice.FILE
+        self.assertIn("demo-pool", json.loads(notices_path.read_text(encoding="utf-8"))["dry"])
+        self.assertTrue(any(s["id"] == "demo-pool" and s["dry"] for s in web_quota.view(self.state_dir, now=NOW + 5)["sources"]))
+
+        # 2) Hot disable via PluginManager -> deletes snapshot, pushes web quota immediately, wakes watch & clears notices.json.
+        app.quota_watch.woken.clear()
+        with mock.patch.object(app.web_sync, "quota_changed", return_value=1) as pushed:
+            app.plugin_manager.disable_plugin("demo-gw")
+        pushed.assert_called_once()
+        self.assertTrue(app.quota_watch.woken.is_set())
+        self.assertEqual(store.read("demo-pool"), {})
+        self.assertFalse(any(s["id"] == "demo-pool" for s in web_quota.view(self.state_dir, now=NOW + 10)["sources"]))
+        with mock.patch("covey.app.panels.quota_watch.account_pools.sources", return_value=([], "")), \
+                mock.patch("covey.app.panels.quota_watch.account_pools.pools", return_value=()):
+            app.quota_watch.tick(ctx)
+        self.assertNotIn("demo-pool", json.loads(notices_path.read_text(encoding="utf-8"))["dry"])
+
+        # 3) Hot uninstall with a LEGACY snapshot lacking plugin_id -> before_stop preserves quota_source.id so uninstall clears it immediately.
+        app.plugin_manager.enable_plugin("demo-gw")
+        legacy_snap = quota.parse({
+            "schema": 1,
+            "title": "Demo Gateway",
+            "collected_at": NOW,
+            "ttl": 600,
+            "accounts": [{"alias": "A1", "state": "cooling", "available_at": NOW + 1800,
+                          "windows": [{"kind": "5h", "used": 1.0, "resets_at": NOW + 1800}]}],
+        })
+        store.saved("demo-pool", "command", legacy_snap, title="Demo Gateway", now=NOW)
+        self.assertNotIn("plugin_id", store.read("demo-pool"))
+        app.quota_watch.woken.clear()
+        with mock.patch.object(app.web_sync, "quota_changed", return_value=1) as pushed:
+            app.plugin_manager.uninstall_plugin("demo-gw")
+        pushed.assert_called_once()
+        self.assertTrue(app.quota_watch.woken.is_set())
+        self.assertEqual(store.read("demo-pool"), {})
+
+        # 4) CLI disable (service.plugins.turn): supervisor reconcile clears immediately; restart/tick also clears legacy snapshot.
+        store.saved("cli-pool", "command", legacy_snap, title="CLI Gateway", now=NOW)
+        app.quota_watch.woken.clear()
+        res = service_plugins.turn("cli-gw", False)
+        self.assertTrue(res["ok"])
+        with mock.patch.object(app.web_sync, "quota_changed", return_value=1) as pushed:
+            app.plugin_manager.supervisor._reconcile_registry_changes()
+        pushed.assert_called_once()
+        self.assertTrue(app.quota_watch.woken.is_set())
+        self.assertEqual(store.read("cli-pool"), {})
+
+        # Simulate restart where lifecycle event was missed: legacy snapshot without plugin_id is still dropped on first tick.
+        store.saved("cli-pool", "command", legacy_snap, title="CLI Gateway", now=NOW)
+        app.quota_watch.notice = quota_notice.Notice(self.state_dir, lambda text: True, clock=lambda: NOW + 15)
+        app.quota_watch.tell(ctx)
+        with mock.patch("covey.app.panels.quota_watch.account_pools.sources", return_value=([], "")), \
+                mock.patch("covey.app.panels.quota_watch.account_pools.pools", return_value=()):
+            app.quota_watch.tick(ctx)
+        self.assertEqual(store.read("cli-pool"), {})
+        self.assertNotIn("cli-pool", json.loads(notices_path.read_text(encoding="utf-8"))["dry"])
+
+        # 5) CLI uninstall while Bridge runs, even with a legacy snapshot lacking plugin_id: cached mapping from startup clears it.
+        service_plugins.turn("cli-gw", True)
+        app.plugin_manager.supervisor._reconcile_registry_changes()
+        store.saved("cli-pool", "command", legacy_snap, title="CLI Gateway", now=NOW)
+        plugin_market.uninstall_plugin(self.paths, "cli-gw", keep_data=True)
+        app.quota_watch.woken.clear()
+        with mock.patch.object(app.web_sync, "quota_changed", return_value=1) as pushed:
+            app.plugin_manager.supervisor._reconcile_registry_changes()
+        pushed.assert_called_once()
+        self.assertTrue(app.quota_watch.woken.is_set())
+        self.assertEqual(store.read("cli-pool"), {})
+
 
 class UpgradeCommandDiffReviewTests(unittest.TestCase):
     def setUp(self):
