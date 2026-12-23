@@ -850,7 +850,8 @@ class CardRouting:
             handled = app.handle_card_action_event(event, target, item=item)
             outcome = 'handled'
             stop_ok = (clears and handled is not False
-                       and not topic_stop.still_unstopped(self.runtime, target.topic_id, event['chat_id'], raw.get('job_id')))
+                       and not topic_stop.still_unstopped(self.runtime, target.state_dir, target.topic_id, event['chat_id'],
+                                                          raw.get('job_id')))
         if clears and stop_ok:  # The rest of the topic's stop, as the page's (app/project/topic_stop.py): here, whichever process has the task.
             after_ack(lambda: topic_stop.clear(self.butler_env, app, target, event['chat_id'], by='card',
                                                **topic_stop.words(self.butler_env, event['chat_id'])))

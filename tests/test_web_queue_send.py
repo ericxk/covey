@@ -48,6 +48,7 @@ def make_live_job(job_id: int, message_id: str, *, topic_id: str = TOPIC, starte
         answer_finalized=False,
         backend_control=object() if started else None,
         steer_target_job_id=steer_target,
+        detached_run_dir=None,
     )
 
 
@@ -1012,6 +1013,7 @@ class TaskControlsQueuedOnlyTest(unittest.TestCase):
         closed = []
         left = []
         runtime = SimpleNamespace(
+            in_runner=False,
             jobs=SimpleNamespace(find=lambda jid, mid="": job if jid == job.job_id else None),
             log=lambda msg: None,
         )

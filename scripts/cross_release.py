@@ -57,6 +57,7 @@ old finished job (jobs/archive/<month>/, traces/archive/<month>/; job number 3, 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -126,11 +127,13 @@ def lock_env(scenario: str, root: Path) -> dict:
 
 
 def lock_root(stamp: str, scenario: str, variant: str) -> Path:
-    """The run's own lock root (made by the first lock, 0700), under a private folder of /dev/shm made here."""
-    folder = LOCK_ROOTS / stamp
+    """The run's own lock root (made by the first lock, 0700), under a private folder of /dev/shm made here. Named by digests of
+    ``stamp`` and of the run: the sockets in it take 100 bytes of path at most (covey/state/place.py SOCKET_MAX), and with the
+    names written out the page's copy never started in either release."""
+    folder = LOCK_ROOTS / hashlib.sha256(stamp.encode()).hexdigest()[:8]
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(LOCK_ROOTS, 0o700)
-    return folder / f"{scenario}-{variant}"
+    return folder / hashlib.sha256(f"{scenario}-{variant}".encode()).hexdigest()[:8]
 
 
 def devices_file(scenario: str, scratch: Path) -> None:
@@ -994,7 +997,9 @@ PATTERNS = [(re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)?"), "<T>"),
             (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b(?<!" + SID + ")"), "<UUID>"),
             # The task log's directory is named after the run's own state directory (core/local_paths.py).
             (re.compile(r"/covey/logs/[0-9a-f]{24}/"), "/covey/logs/<STATE>/"),
-            (re.compile(re.escape(str(LOCK_ROOTS)) + r"/\S+"), "<LOCK ROOT>")]  # Named after the run (lock_root).
+            # Its lock root by the run (lock_root), and the files in it that one state directory's own key names.
+            (re.compile(re.escape(str(LOCK_ROOTS)) + r"/[0-9a-f]{8}/[0-9a-f]{8}(?![0-9a-f])"), "<LOCK ROOT>"),
+            (re.compile(r"(?<=<LOCK ROOT>/)([a-z]+)-[0-9a-f]{24}(?![0-9a-f])"), r"\1-<STATE>")]
 TIMING_LINE = re.compile(r"(?:\[[^\]]*\] )?(?:timing|slow) ")  # "slow": the disk took over 2 s once (core/storage_watch.py).
 # Fields whose values are per run but whose presence matters: compared as present. last_activity is the task monitor's
 # words for the last thing the turn did: after a restart the new Bridge's bridge_restarted makes the runner write its

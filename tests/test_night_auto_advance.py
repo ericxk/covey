@@ -1208,6 +1208,26 @@ class WebControlsTest(QuestionFixture, unittest.TestCase):
                 self.assertEqual(topic, self.ctx_topic.topic_id)  # The runner routes the click there.
             write_json(self.state / "questions" / f"{self.done}.json", self.fresh)
 
+    def test_a_task_runner_that_cannot_be_told_leaves_the_stop_to_the_bridge(self):
+        """The card is marked stopped, or its new card out, before the turn is told: an inbox that cannot be written then failed the
+        click and left the turn as it was."""
+        write_job(self.state, f"answer-{self.done}", job_id=8, topic_id=self.ctx_topic.topic_id, chat_id="oc_chat", status="running")
+        for op, given in (("op-full-1", {"stop_auto": True}), ("op-full-2", {"override_auto": True})):
+            with self.subTest(op=op), mock.patch("covey.app.runner_ipc.runner_for", return_value=Path("/runs/8")), \
+                    mock.patch("covey.app.runner_ipc.send_click", side_effect=OSError(28, "No space left on device")), \
+                    mock.patch.object(self.app.controls, "cancel_reply_job_from_card", return_value=True) as here:
+                self.answer(op, **given)
+                here.assert_called_once()
+                self.assertEqual((here.call_args.args[1]["job_id"], here.call_args.args[1]["by"]), ("8", "web"))
+            write_json(self.state / "questions" / f"{self.done}.json", self.fresh)
+
+    def test_a_stop_without_an_event_is_named_by_its_card_wherever_it_is_done(self):
+        """The name keeps the words said of it to one sending: '' for the Bridge's own, it was none."""
+        with mock.patch("covey.app.runner_ipc.runner_for", return_value=None), \
+                mock.patch.object(self.app.controls, "cancel_reply_job_from_card", return_value=True) as here:
+            self.app.controls.stop_auto_continuation(self.ctx_topic, "oc_chat", self.fresh, "", "ou_user")
+        self.assertEqual(here.call_args.args[3], f"stop-auto-{self.done}")
+
     def test_a_card_that_did_not_go_on_by_itself_has_nothing_to_stop(self):
         for flag in ("stop_auto", "override_auto"):
             with self.subTest(flag=flag), self.assertRaises(ValueError):

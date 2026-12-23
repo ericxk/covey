@@ -113,6 +113,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote
 
 from covey.app.turns import auto_retry, detached, live, policy_retry, reply_docs, silent_switch, worker_failover
@@ -122,7 +123,7 @@ from covey.app.answers import (ATTACHMENTS, SPOKEN, WEB, AnswerBy, AnswerIncompl
                                submitted_answer)
 from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
-from covey.app.runtime import job_stage, supplement_target_of
+from covey.app.runtime import ended_in_runner, job_stage, supplement_target_of
 from covey.app.panels import bg_commands, pins, quota_watch, schedules, self_upgrade
 from covey.app import artifact_policy
 from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_assist, web_memory, web_panel_slot,
@@ -175,13 +176,6 @@ def stop_note(state_dir, chat, private) -> str:
     if private:
         return WEB_STOP_NOTE
     return f"{GROUP_STOP_NOTE}：{by_line.text(by_line.person(state_dir, chat), time.time())}"
-
-
-def _put_away(cleared) -> list:
-    """What a stop's receipt says went with it: ``cleared``, topic_stop.Cleared."""
-    return [said for count, said in ((cleared.questions, "等你的题已收起"), (cleared.launches, "没开工的启动卡已收掉"),
-                                     (cleared.wakeups, "排着的自动重试和到点回来看已撤掉"),
-                                     (cleared.asks, "已停止该话题的协助交回")) if count]
 
 
 def _bound_turn(jobs, stage, job_id) -> tuple:
@@ -1999,48 +1993,19 @@ class Ops(GroupOps):
         topic = str(row.get("topic_key") or "")
         app, ctx = self.topic(state, chat, topic, allow_butler=True)
         filed = [(member, each) for member in page_family(topic, chat) for each in self.runtime.jobs.topic_jobs(member, chat)]
-        topic_jobs = [each for _, each in filed]
+        stages = {each.job_id: "ended" if ended_in_runner(self.runtime, state, each) else job_stage(each) for _, each in filed}
+
+        def stage(each) -> str:
+            return stages[each.job_id]
+
         if target_job_id is not None:
-            target = next((each for each in topic_jobs if int(each.job_id) == target_job_id), None)
-            if target is None or getattr(target, "cancelled_before_start", False) or job_stage(target) == "ended":
-                member, record = next(
-                    ((member, each) for member in page_family(topic, chat)
-                     for each in topic_job_records(state, member, chat_id=chat, job_id=target_job_id)),
-                    (topic, None),
-                )
-                shown = as_shown(record) if record is not None else {}
-                # Stopped by him: this stop, which covey-hub took to the task runner before this Bridge did or a Bridge cut off as it
-                # was replaced had begun, or one before it.
-                stopped = shown.get("status") == "cancelled" and failure.is_owner_cancel(shown)
-                if not stopped:
-                    other = supplement_target_of(topic_jobs, job_stage)
-                    if other is not None:
-                        raise ValueError(f"那一轮（#{target_job_id}）已经结束，未停止当前任务 #{other.job_id}")
-                    # Even when the targeted turn already ended on its own, still withdraw pending auto-retries,
-                    # revisits and open questions unless a newer turn has already moved the topic on.
-                    newer_turn = any(
-                        int(each.get("job_id") or 0) > target_job_id
-                        and str(each.get("merged_into_job_id") or "") != str(target_job_id)
-                        and not each.get("never_started")
-                        for each in topic_job_records(state, member, chat_id=chat)
-                    )
-                    if record is None or newer_turn:
-                        raise ValueError(f"那一轮（#{target_job_id}）已经结束")
-                if member != topic:
-                    app, ctx = self.butler_line(state, chat, member)
-                private = chat == self.runtime.access.owner_space()
-                cleared = topic_stop.clear(self.env, app, ctx, chat, by="web",
-                                           reason="web_stop" if private else "web_stop_group",
-                                           note=stop_note(state, chat, private))
-                if not stopped and cleared == topic_stop.Cleared():
-                    raise ValueError(f"那一轮（#{target_job_id}）已经结束")
-                self._engage_member(state, chat, member, str(row.get("op_id") or ""), "owner_spoke")
-                return "；".join([f"#{target_job_id} {'已经停下' if stopped else '已结束'}", *_put_away(cleared)])
-            job = target
+            job = next((each for _, each in filed if int(each.job_id) == target_job_id), None)
+            if job is None or getattr(job, "cancelled_before_start", False) or stage(job) == "ended":
+                return self.stop_ended(app, ctx, chat, row, target_job_id, filed, stage)
         else:
             # The task at work, as a supplement takes it: not the newest of all, which with a message queued behind it
             # took the queued one out and let the task the owner looked at go on.
-            job = supplement_target_of(topic_jobs, job_stage)
+            job = supplement_target_of([each for _, each in filed], stage)
 
         def waits(member) -> bool:
             return self.asking(state, chat, member) or any(
@@ -2063,22 +2028,65 @@ class Ops(GroupOps):
         if not stopped and cleared == topic_stop.Cleared():
             raise ValueError("这个话题现在没有在做、排队或等你的任务")
         self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
-        said = []
+        return self.stop_receipt(state, chat, topic, [f"已请 #{job.job_id} 停下"] if stopped else [], cleared, job)
+
+    def stop_ended(self, app, ctx, chat, row, job_id: int, filed, stage) -> str:
+        """停止 of turn #``job_id``, which is over. The owner had stopped it when covey-hub took this stop to its task runner before
+        this Bridge did, when a Bridge cut off as it was replaced had begun it, or with an earlier stop: what is left of that stop
+        is done, and what waits in the topic put away. What waits is a later turn's once one ran (a message queued behind it, which
+        a new Bridge starts before it takes this stop), and never was this one's when it did not run: nothing more is done
+        then. A turn that ended by itself takes what waits with it as well, unless there is a later one or nothing waits: those
+        are Failed. ``app`` and ``ctx``: the page's topic; ``filed``: its registered tasks (each track's of the butler), ``stage`` where
+        each is."""
+        from covey.app.project import topic_stop
+
+        state, page = ctx.state_dir, str(row.get("topic_key") or "")
+        topic, record = next(((member, each) for member in page_family(page, chat)
+                              for each in topic_job_records(state, member, chat_id=chat, job_id=job_id)), (page, None))
+        shown = as_shown(record) if record is not None else {}
+        stopped = shown.get("status") == "cancelled" and failure.is_owner_cancel(shown)
+        later = [each for each in topic_job_records(state, topic, readonly=True, chat_id=chat)
+                 if int(each.get("job_id") or 0) > job_id and str(each.get("merged_into_job_id") or "") != str(job_id)
+                 and not each.get("never_started")]
+        others = [(member, each) for member, each in filed if int(each.job_id) != job_id]
         if stopped:
-            said.append(f"已请 #{job.job_id} 停下")
-            # What runs next all the same: the page waits for #N to stop, not for the topic to be idle (Neon review #6, T1130).
-            later = sum(1 for each in self.runtime.jobs.topic_jobs(topic, chat) if each is not job and job_stage(each) == "queued"
-                        and not getattr(each, "cancelled_before_start", False))
-            if later:
-                said.append(f"后面还有 {later} 条排着的消息会接着做")
-        said.extend(_put_away(cleared))
-        from covey.app.panels import bg_commands
+            if (any(shown.get(name) for name in ("never_started", "merged_into_job_id"))
+                    or any(each.get("status") != "queued" for each in later)
+                    or any(member == topic and stage(each) not in ("queued", "ended") for member, each in others)):
+                return f"#{job_id} 已经停下"
+        else:
+            other = supplement_target_of([each for _, each in others], stage)
+            if other is not None:
+                raise ValueError(f"那一轮（#{job_id}）已经结束，未停止当前任务 #{other.job_id}")
+            if record is None or later:
+                raise ValueError(f"那一轮（#{job_id}）已经结束")
+        if topic != page:
+            app, ctx = self.butler_line(state, chat, topic)
+        private = chat == self.runtime.access.owner_space()
+        kept = not stopped and pool_rules.stay(state, record["key"])
+        cleared = topic_stop.clear(self.env, app, ctx, chat, by="web", reason="web_stop" if private else "web_stop_group",
+                                   note=stop_note(state, chat, private))
+        if not stopped and not kept and cleared == topic_stop.Cleared():
+            raise ValueError(f"那一轮（#{job_id}）已经结束")
+        self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
+        said = [f"#{job_id} {'已经停下' if stopped else '已结束'}", *(["不再换备用模型接着做"] if kept else [])]
+        ended = SimpleNamespace(job_id=job_id, message_id=str(record.get("message_id") or ""))
+        return self.stop_receipt(state, chat, topic, said, cleared, ended)
+
+    def stop_receipt(self, state, chat, topic, said, cleared, job) -> str:
+        """What 停止 says it did: ``said`` of the task ``job`` (None when there was none), what goes on in ``topic`` all the same, and
+        ``cleared``, what was put away with it."""
         from covey.core import topic_repos
-        bg_note = bg_commands.remaining_stop_note(
-            state, topic, topic_repos.task_dir_of(state, job) if job is not None else None)
-        if bg_note:
-            said.append(bg_note.rstrip("。"))
-        return "；".join(said)
+
+        # The page waits for the task to stop, not for the topic to be idle (Neon review #6, T1130).
+        behind = 0 if job is None else sum(
+            1 for each in self.runtime.jobs.topic_jobs(topic, chat)
+            if each.job_id != job.job_id and job_stage(each) == "queued" and not getattr(each, "cancelled_before_start", False))
+        note = bg_commands.remaining_stop_note(state, topic, topic_repos.task_dir_of(state, job) if job is not None else None)
+        return "；".join([*said, *(words for count, words in (
+            (behind, f"后面还有 {behind} 条排着的消息会接着做"), (cleared.questions, "等你的题已收起"),
+            (cleared.launches, "没开工的启动卡已收掉"), (cleared.wakeups, "排着的自动重试和到点回来看已撤掉"),
+            (cleared.asks, "已停止该话题的协助交回"), (note, note.rstrip("。"))) if count)])
 
     def cancel_queued_job(self, state, chat, row, raw_job: str) -> str:
         """Withdraw one unstarted queued task ``raw_job`` of the topic (data contract v71), leaving any running task alone. On the

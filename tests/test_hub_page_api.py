@@ -24,7 +24,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from covey.core import browser_client, desk_state
+from covey.core import browser_client, butler_tracks, desk_state
 from covey.hub import (
     config as hub_config,
     http_proto,
@@ -2297,14 +2297,15 @@ class StopFromHubTest(unittest.IsolatedAsyncioTestCase):
         patch = mock.patch.object(page_inbox.task_stop, "stop_runner", self.sent)
         patch.start()
         self.addCleanup(patch.stop)
-        self.router, self.state, self.turns = page_inbox.PageInboxRouter(), "accepted", [{"job_key": "web-op_run_00003", "job_id": 103}]
+        self.router, self.state, self.turns = page_inbox.PageInboxRouter(), "accepted", [
+            {"job_key": "web-op_run_00003", "job_id": 103, "topic_id": "topic_main_1", "legacy_chat_id": "oc_1"}]
         self.seen: dict[str, dict] = {}
 
     async def _query(self, op: str, args: dict | None = None, timeout: float | None = None) -> dict:
         assert args is not None
         if op == "table.list":
-            self.assertEqual((args["table"], args["where"]), ("turns", {"job_id": 103}))
-            return {"rows": self.turns}
+            self.assertEqual((args["table"], set(args["where"]), args["columns"]), ("turns", {"job_id"}, "summary"))
+            return {"rows": [row for row in self.turns if row["job_id"] == args["where"]["job_id"]]}
         self.assertEqual(op, "page_op.put")
         duplicate = args["op_id"] in self.seen
         row = self.seen.setdefault(args["op_id"], {
@@ -2313,9 +2314,9 @@ class StopFromHubTest(unittest.IsolatedAsyncioTestCase):
             "created_at": 1.0, "updated_at": 1.0})
         return {"row": row, "duplicate": duplicate, "seq": 0 if duplicate else 5}
 
-    async def _ask(self, payload: dict, kind: str = "stop", op_id: str = "op_stop_0001") -> int:
+    async def _ask(self, payload: dict, kind: str = "stop", op_id: str = "op_stop_0001", topic: str = "topic_main_1") -> int:
         """The status one operation is answered with."""
-        body = json.dumps({"kind": kind, "target": {"topic_id": "topic_main_1"}, "payload": payload}).encode("utf-8")
+        body = json.dumps({"kind": kind, "target": {"topic_id": topic}, "payload": payload}).encode("utf-8")
         request = http_proto.HttpRequest(
             method="POST", target=protocol.OPS_PATH, path=protocol.OPS_PATH, query=(), version="HTTP/1.1", body=body,
             headers=(("host", "localhost:18650"), ("content-type", "application/json"), (protocol.OP_ID_HEADER.lower(), op_id)))
@@ -2327,7 +2328,7 @@ class StopFromHubTest(unittest.IsolatedAsyncioTestCase):
 
     async def _settled(self) -> None:
         while self.router.stops:
-            await asyncio.wait(self.router.stops, timeout=3.0)
+            await asyncio.wait(list(self.router.stops.values()), timeout=3.0)
 
     async def test_the_page_is_answered_before_the_runner_is_told(self):
         disk = threading.Event()  # The state directory's disk hangs until it is set.
@@ -2345,8 +2346,58 @@ class StopFromHubTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_same_stop_sent_again_is_handed_over_again(self):
         self.assertEqual(await self._ask({"target_job_id": "103"}), 202)
+        await self._settled()
         self.assertEqual(await self._ask({"target_job_id": "103"}), 200)  # Its first answer was lost, maybe with its hub.
         await self._settled()
+        self.assertEqual(self.sent.call_count, 2)
+
+    async def test_a_slow_disk_holds_one_stop_a_task_and_a_few_in_all(self):
+        """Each holds a thread of the ones the whole hub shares: pressed again and again on a slow disk, they took them all."""
+        disk, at_once, most = threading.Event(), [], []
+        lock = threading.Lock()
+
+        def slow(_state, _key, job_id, _topic, event_id):
+            with lock:
+                at_once.append(job_id)
+                most.append(len(at_once))
+            disk.wait(3.0)
+            with lock:
+                at_once.remove(job_id)
+            return ""
+
+        self.sent.side_effect = slow
+        others = range(104, 112)
+        self.turns += [{**self.turns[0], "job_id": number} for number in others]
+        try:
+            for again in range(5):
+                await self._ask({"target_job_id": "103"}, op_id=f"op_again_{again}")
+            self.assertEqual(len(self.router.stops), 1)
+            for number in others:
+                await self._ask({"target_job_id": str(number)}, op_id=f"op_other_{number}")
+            await asyncio.sleep(0.2)  # As far as they get.
+            self.assertEqual(len(self.router.stops), 9)
+        finally:
+            disk.set()
+        await self._settled()
+        self.assertEqual((max(most), self.sent.call_count), (page_inbox.DIRECT_STOPS, 9))
+
+    async def test_a_number_given_twice_is_the_one_of_the_pages_topic(self):
+        page = self.turns[0]
+        elsewhere = {**page, "job_key": "old", "topic_id": "topic_other"}
+        self.turns = [elsewhere, page]
+        await self._ask({"target_job_id": "103"})
+        await self._settled()
+        self.assertEqual(self.sent.call_args.args[1], "web-op_run_00003")
+        self.turns = [elsewhere]
+        with self.assertLogs(page_inbox._LOG, "INFO") as logged:
+            await self._ask({"target_job_id": "103"}, op_id="op_stop_0002")
+            await self._settled()
+        self.assertIn("the page has no such task", logged.output[0])
+        # On the butler's page the task may be on one of its tracks.
+        self.turns = [{**page, "topic_id": butler_tracks.track_topic_id("oc_1", 1)}]
+        with mock.patch.dict(os.environ, {butler_tracks.ENV: "1"}):
+            await self._ask({"target_job_id": "103"}, op_id="op_stop_0003", topic=butler_tracks.track_topic_id("oc_1", 0))
+            await self._settled()
         self.assertEqual(self.sent.call_count, 2)
 
     async def test_what_is_not_a_stop_of_a_running_task_is_the_bridges_alone(self):
@@ -2354,7 +2405,7 @@ class StopFromHubTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self._ask({"text": "停一下"}, kind="say", op_id="op_said_0001"), 202)
         self.state = "done"  # Sent again after a Bridge did it.
         self.assertEqual(await self._ask({"target_job_id": "103"}, op_id="op_done_0001"), 202)
-        self.assertEqual(self.router.stops, set())
+        self.assertEqual(self.router.stops, {})
         self.sent.assert_not_called()
 
     async def test_a_stop_it_cannot_hand_over_is_still_taken_for_the_bridge(self):
@@ -2382,7 +2433,7 @@ class StopFromHubTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.2)
                 told.append(True)
 
-            hub._page_inbox.stops.add(asyncio.create_task(on_its_way()))
+            hub._page_inbox.stops["b1", 103] = asyncio.create_task(on_its_way())
             await hub.stop(drain_timeout=3.0)
             self.assertEqual(told, [True])
 

@@ -667,6 +667,7 @@ class BranchCoCreateTests(LaunchCase):
         # 2. task_controls cancel_reply_job_from_card(by="word") stays silent
         tc = object.__new__(task_controls.TaskControls)
         tc.runtime = SimpleNamespace(
+            in_runner=False,
             access=self.app.runtime.access,
             jobs=SimpleNamespace(cancel=lambda j, **kw: ("queued", qjob), find=lambda jid, mid="": qjob),
             log=lambda _: None,

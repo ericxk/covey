@@ -18,6 +18,7 @@ import time
 from collections.abc import Mapping
 
 from covey.core import task_stop
+from covey.core.butler import page_family
 from covey.hub import http_proto, protocol, read_views, state_bridge
 from covey.state import wire
 
@@ -28,6 +29,7 @@ SAY_TEXT_MAX_CHARS = 20_000
 SEEN_STATUS_MAX_CHARS = 64
 NOTE_MAX_CHARS = 20_000
 RECOVERY_PROBE_TIMEOUT = 2.0
+DIRECT_STOPS = 4  # On their way to a task runner at once: on a slow disk each holds one of the threads the rest of the hub shares.
 
 OP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 POS_INT_STR_RE = re.compile(r"^[1-9][0-9]{0,17}\Z")
@@ -296,8 +298,10 @@ async def _stop_directly(bridge: state_bridge.BotStateBridge, op: ParsedPageOp) 
     or ended) stays the Bridge's, as before: nothing here answers the page or changes the row, so it only logs."""
     job_id = int(str(op.payload["target_job_id"]))
     try:
-        res = await bridge.query("table.list", {"table": "turns", "where": {"job_id": job_id}, "limit": 1})
-        turn = next(iter(res.get("rows") or ()), None)
+        res = await bridge.query("table.list", {"table": "turns", "where": {"job_id": job_id}, "limit": 10, "columns": "summary"})
+        # Of the page's topic, or on one of the butler's tracks: a number may have been given twice, long ago.
+        turn = next((row for row in res.get("rows") or ()
+                     if str(row["topic_id"]) in page_family(op.topic_id, str(row["legacy_chat_id"] or ""))), None)
         if turn is None:
             left = "the page has no such task"
         else:
@@ -314,7 +318,9 @@ class PageInboxRouter:
     """Async API router handling ``POST /api/v1/ops`` against the page database."""
 
     def __init__(self) -> None:
-        self.stops: set[asyncio.Task] = set()  # On their way to a task runner; a hub handing over waits for them (server.py).
+        # On their way to a task runner, by bot and task; a hub handing over waits for them (server.py).
+        self.stops: dict[tuple[str, int], asyncio.Task] = {}
+        self._stop_seats = asyncio.Semaphore(DIRECT_STOPS)
 
     async def handle(self, request: http_proto.HttpRequest, ctx) -> http_proto.HttpResponse | None:
         if request.path != protocol.OPS_PATH:
@@ -349,11 +355,17 @@ class PageInboxRouter:
         if (parsed.kind == "stop" and "target_job_id" in parsed.payload and bridge.state_dir is not None
                 and row.get("state") in ("accepted", "running")):
             # Beside the answer: the page hears that its stop is saved as soon as it is, whatever the state directory's disk takes.
-            task = asyncio.create_task(_stop_directly(bridge, parsed))
-            self.stops.add(task)
-            task.add_done_callback(self.stops.discard)
+            # One at a time for a task: pressed again meanwhile, the stop on its way is the same.
+            key = (bridge.bot_id, int(str(parsed.payload["target_job_id"])))
+            if key not in self.stops:
+                self.stops[key] = task = asyncio.create_task(self._stop_in_turn(bridge, parsed))
+                task.add_done_callback(lambda _done: self.stops.pop(key, None))
         return _receipt_response(parsed.op_id, row, bridge.generation, duplicate=bool(res.get("duplicate")),
                                  seq=int(res.get("seq") or 0))
+
+    async def _stop_in_turn(self, bridge: state_bridge.BotStateBridge, op: ParsedPageOp) -> None:
+        async with self._stop_seats:
+            await _stop_directly(bridge, op)
 
     async def _recover_uncertain(self, bridge: state_bridge.BotStateBridge, parsed: ParsedPageOp) -> Mapping[str, object]:
         """What ``page_op.put`` would answer for an op whose write went unanswered, read back by ``op_id``; HttpError 503, for a

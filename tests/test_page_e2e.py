@@ -524,29 +524,47 @@ class V2SandboxTest(unittest.TestCase):
         finally:
             self.env.start_bridge()  # The other cases need one.
 
-    def _waiting_in_the_topic(self, last: int) -> tuple[Path, str]:
-        """What a stop of the topic puts away, in turns numbered after #``last``: a question that waits for the owner, a failed
-        turn whose retry is due and a 到点回来看 to come. The question's file and the failed turn's key."""
+    def _done(self) -> tuple[str, int]:
+        """A turn that is over: its job key and number."""
+        job_key = "web-" + self._op("say", {"text": "[E2E:finish:20:earlier] 先做的"})
+        return job_key, int(self._wait_turn(job_key, "done")["job_id"])
+
+    def _waiting_in_the_topic(self, asked: tuple[str, int], failed: tuple[str, int]) -> tuple[Path, str]:
+        """What a stop of the topic puts away, in turns with the numbers of ``asked`` and ``failed`` (``_done``), in their place: a
+        question that waits for the owner, a failed turn whose retry is due and a 到点回来看 to come. The question's file and the failed
+        turn's key."""
         state, topic, chat, token = self.env.state_dir, self.env.topic_id, self.env.chat_id, "e2estop" + uuid.uuid4().hex[:9]
         with self.env.as_own_environ():
-            write_job(state, f"asked-{token}", job_id=last + 1, topic_id=topic, chat_id=chat, status="waiting_user",
-                      backend="claude", message_id=f"asked-{token}")
+            for job_key, _ in (asked, failed):
+                job_path(state, job_key).unlink()  # An end is not written over (core/jobs.py merge_job_record).
+            write_job(state, f"asked-{token}", job_id=asked[1], topic_id=topic, chat_id=chat, status="waiting_user", backend="claude",
+                      message_id=f"asked-{token}")
             question = state / "questions" / f"{token}.json"
             write_json(question, {
                 "token": token, "chat_id": chat, "topic_id": topic, "status": "pending", "created_at": time.time(),
-                "job_id": last + 1, "job_key": f"asked-{token}",
+                "job_id": asked[1], "job_key": f"asked-{token}",
                 "questions": [{"id": "q1", "header": "库", "question": "用哪个库？", "options": [{"label": "A", "description": ""}]}]})
-            write_job(state, f"failed-{token}", job_id=last + 2, topic_id=topic, chat_id=chat, status="failed", backend="claude",
+            write_job(state, f"failed-{token}", job_id=failed[1], topic_id=topic, chat_id=chat, status="failed", backend="claude",
                       message_id=f"failed-{token}", user_text="[E2E:finish:20:again] 重试", auto_retry_state="pending",
                       auto_retry_at=time.time(), auto_retry_attempt=1, auto_retry_kind="rate_limited")
-            revisits.change(state, topic, lambda record: revisits.armed(
-                topic, chat, {"minutes": 60, "look": "看看"}, by="k", round_=1, now=time.time()))
+        self._arm_revisit()
         return question, f"failed-{token}"
 
+    def _arm_revisit(self) -> None:
+        topic, chat = self.env.topic_id, self.env.chat_id
+        with self.env.as_own_environ():
+            revisits.change(self.env.state_dir, topic, lambda record: revisits.armed(
+                topic, chat, {"minutes": 60, "look": "看看"}, by="k", round_=1, now=time.time()))
+
+    def _revisit_waits(self) -> bool:
+        with self.env.as_own_environ():
+            return revisits.read(self.env.state_dir, self.env.topic_id).get("state") == revisits.PENDING
+
     def test_stop_given_while_no_bridge_runs_ends_the_task_and_the_next_bridge_does_the_rest(self):
+        asked, failed = self._done(), self._done()
         job_key, number, cli_pid = self._hold()
         with self._no_bridge():
-            question, failed_key = self._waiting_in_the_topic(int(number))
+            question, failed_key = self._waiting_in_the_topic(asked, failed)
             op_id = self._op("stop", {"target_job_id": number})
             self._assert_stopped(job_key, cli_pid)  # The task and the page of it, with no Bridge at all.
             self.assertEqual(self.env.op_record(op_id)["state"], "accepted")
@@ -555,15 +573,39 @@ class V2SandboxTest(unittest.TestCase):
             again = self._op("stop", {"target_job_id": number})  # Of a task that has ended: nothing more to tell its runner.
         for each in (op_id, again):
             self.env.wait_op_done(each, timeout_s=20.0)
-        said = self.env.op_message(op_id)
-        self.assertEqual(said, f"#{number} 已经停下；等你的题已收起；排着的自动重试和到点回来看已撤掉")
+        # The retry and the 到点回来看 the new Bridge may have put away by itself first, as the topic has a later turn, stopped.
+        self.assertTrue(self.env.op_message(op_id).startswith(f"#{number} 已经停下；等你的题已收起"), self.env.op_message(op_id))
         put_away = json.loads(question.read_text(encoding="utf-8"))
         self.assertEqual((put_away["status"], put_away["cancel_reason"]), ("cancelled", "web_stop"))
         with self.env.as_own_environ():
             self.assertEqual(read_job_record(job_path(self.env.state_dir, failed_key))["auto_retry_state"], "cancelled")
-            self.assertNotEqual(revisits.read(self.env.state_dir, self.env.topic_id).get("state"), revisits.PENDING)
+        self.assertFalse(self._revisit_waits())
         self.assertEqual(self._turn(job_key)["status"], "cancelled")
         self.assertEqual(set(os.listdir(self.env.state_dir / "jobs")), jobs)  # Nothing went on by itself.
+
+    def test_a_stop_taken_after_the_next_turn_began_leaves_that_turn_alone(self):
+        """The Bridge that comes back starts what was queued behind the stopped task, and may take the stop only then."""
+        job_key, number, cli_pid = self._hold()
+        mark = len(self.env.read_events())
+        behind = "web-" + self._op("say", {"text": "[E2E:hold:120] 排在后面的", "delivery": "queue"})
+        self._wait_turn(behind, "queued")
+        with self._no_bridge():
+            first = self._op("stop", {"target_job_id": number})
+            self._assert_stopped(job_key, cli_pid)
+        later = page_e2e._wait_cli_event(self.env, mark, "cli_running")
+        after = str(self._wait_turn(behind, "running")["job_id"])
+        self.env.wait_op_done(first, timeout_s=20.0)
+        self.assertTrue(self.env.op_message(first).startswith(f"#{number} 已经停下"), self.env.op_message(first))
+        self._arm_revisit()  # The later turn's.
+        late = self._op("stop", {"target_job_id": number})
+        self.env.wait_op_done(late, timeout_s=20.0)
+        self.assertEqual(self.env.op_message(late), f"#{number} 已经停下")
+        self.assertTrue(self._revisit_waits())
+        self.assertTrue(page_e2e._pid_alive(int(later["pid"])))
+        self.assertEqual(self._turn(behind)["status"], "running")
+        self._op("stop", {"target_job_id": after})
+        self._assert_stopped(behind, int(later["pid"]))
+        page_e2e._wait_condition(lambda: not self._revisit_waits(), timeout_s=15.0, label="the later turn's own stop puts it away")
 
     def test_a_hub_handing_over_with_no_bridge_running_first_sees_its_stop_to_the_task(self):
         job_key, number, cli_pid = self._hold()

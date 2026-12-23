@@ -2081,6 +2081,55 @@ class RunnerTests(UnifiedCase):
         self.assertEqual(task_stop.stop_runner(ctx.state_dir, "task", 7, ctx.topic_id, event_id="late"), "no live task runner")
         self.assertEqual(list((directory / rd.INBOX).glob("*.json")), [])
 
+    def test_a_stop_after_the_switch_to_a_backup_ends_a_backend_that_holds_the_turn(self):
+        """切备用重试, then 停止 while the runner still waits for the old backend: the turn's thread is held by it, so the stop of its
+        own has to end it, and the end is his: nothing goes on on the backup."""
+        from covey.app.clicks import task_controls
+        from covey.app.turns.runs import Runs
+        from covey.core import first_output, worker_failover as pool_rules
+        from covey.feishu.messenger import Messenger
+        directory, ctx = self.handoff()
+        started, jobs, armed = threading.Event(), [], []
+        arm = task_controls.hard_stop_later
+
+        def generate(self, ctx, job, session_id, progress):
+            process = job.backend_process = subprocess.Popen(["sleep", "120"], start_new_session=True)
+            jobs.append(job)
+            started.set()
+            process.wait(60)  # It looks at no stop: only the end of its process gets it out.
+            raise RuntimeError(f"backend exited with {process.returncode}")
+
+        def arming(job, log):
+            armed.append(job.cancel_requested_by)
+            return arm(job, log, after=0.2) if job.cancel_requested_by else None  # The switch's own is not up yet.
+
+        def click(action, event_id):
+            message = task_stop.STOP_ALIAS + ctx.topic_id
+            remember_topic_message(ctx.state_dir, ctx.topic_id, "chat", message)
+            rd.send_click(directory, {"chat_id": "chat", "message_id": message, "event_id": event_id, "operator_id": self.app.runtime.owner_open_id,
+                                      "action_value": {"kind": "bridge_job_stop", "job_id": "7", "message_id": "task", "by": "web", **action}})
+        with mock.patch.object(Runs, "generate_reply_for_worker", generate), \
+                mock.patch.object(Runtime, "log", lambda self, message: None), \
+                mock.patch.object(Messenger, "send_message", lambda self, *a, **k: True), \
+                mock.patch.object(task_controls, "hard_stop_later", arming), mock.patch("signal.signal"):
+            runner = threading.Thread(target=task_runner.runner_main, args=(["--run-dir", str(directory)],))
+            runner.start()
+            self.assertTrue(started.wait(20))
+            self.addCleanup(lambda: jobs[0].backend_process.poll() is None and jobs[0].backend_process.kill())
+            upsert_job_record(ctx.state_dir, "task", **{first_output.SWITCH: {"at": 1, "by": "owner"}})
+            click({"silence": "1"}, "silent-switch-op")
+            wait_for(self, lambda: getattr(jobs[0], "hung_stop", None), 20)
+            self.assertIsNone(jobs[0].backend_process.poll())
+            self.assertEqual(task_stop.stop_runner(ctx.state_dir, "task", 7, ctx.topic_id, event_id="web-stop-op-7"), "")
+            runner.join(30)
+        self.assertFalse(runner.is_alive())
+        self.assertEqual((armed, jobs[0].backend_process.returncode), (["", "web"], -signal.SIGTERM))
+        record = find_job_record(ctx.state_dir, "task")
+        self.assertEqual((record["status"], record["cancel_requested_by"], record.get("failure_code") or "", record[first_output.SWITCH]),
+                         ("cancelled", "web", "", None))
+        self.assertEqual(record[pool_rules.STATE], pool_rules.SKIPPED)
+        self.assertTrue(record["cancel_requested_at"])
+
     def test_a_sigterm_interrupts_the_job_and_leaves_it_to_the_bridge(self):
         # T331 #2407: a container's shutdown SIGTERMs every process. Read as the stop button, the task ended
         # "已停止" and its card offered only 重新发送.

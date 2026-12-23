@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 from covey.app import binding, binding_switch
 from covey.app.project import project_clicks
-from covey.app.runtime import job_stage
+from covey.app.runtime import ended_in_runner, job_stage
 from covey.core.jobs import topic_job_records
 from covey.core.store import directory_store
 
@@ -89,9 +89,10 @@ def stops_topic(runtime, topic, chat, job_id) -> bool:
                for job in runtime.jobs.open_in_topic(topic, chat))
 
 
-def still_unstopped(runtime, topic, chat, job_id) -> bool:
-    """Whether task ``job_id`` is still open in ``topic`` with no stop requested on it yet."""
+def still_unstopped(runtime, state_dir, topic, chat, job_id) -> bool:
+    """Whether task ``job_id`` is still open in ``topic``, at work and with no stop requested on it yet."""
     for job in runtime.jobs.open_in_topic(topic, chat):
         if str(job.job_id) == str(job_id or ""):
-            return not job.cancel_event.is_set() and not getattr(job, "cancelled_before_start", False)
+            return not (job.cancel_event.is_set() or getattr(job, "cancelled_before_start", False)
+                        or ended_in_runner(runtime, state_dir, job))
     return False

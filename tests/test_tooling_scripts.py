@@ -28,6 +28,7 @@ from support.checkout import local_checkout
 from support.deploy import APP, DEPLOY, EXT_FILES, DeployFixture, make_repo
 
 from covey.service.manager import runtime_environment
+from covey.state import place as state_place
 
 _spec = importlib.util.spec_from_file_location("cardkit_check_script", REPO / "scripts" / "cardkit_check.py")
 cardkit_check = importlib.util.module_from_spec(_spec)
@@ -1304,6 +1305,20 @@ class CrossReleaseTests(unittest.TestCase):
                 (Path(root) / tree / module).write_text("")
                 self.assertEqual(cross_release.tree_root(Path(root) / tree / module), str(Path(root) / tree))
         self.assertEqual(cross_release.tree_root(REPO / "covey" / "app" / "turns" / "detached.py"), str(REPO))
+
+    def test_a_runs_lock_root_takes_a_socket_and_only_its_own_names_compare_equal(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(cross_release, "LOCK_ROOTS", Path(root)):
+            folder = cross_release.lock_root("1798020254931344239-2748985", "lr-deploy-old-to-new", "downkilled")
+            named = {folder, cross_release.lock_root("s", "lr-base-new", "stop"), cross_release.lock_root("s", "lr-base-new", "plain")}
+        self.assertEqual(len(named), 3)
+        socket_name = f"{folder.relative_to(root)}/state-{'0' * 24}.heal.json"  # The longest name beside it in there.
+        self.assertLessEqual(len(f"{cross_release.LOCK_ROOTS}/{socket_name}"), state_place.SOCKET_MAX)
+
+        def shown(text):
+            return cross_release.normal(text.replace("<ROOT>", f"{cross_release.LOCK_ROOTS}/0a1b2c3d/4e5f6a7b"), "/scratch", ())
+        self.assertEqual(shown(f"no socket <ROOT>/state-{'a' * 24}.sock; next"), "no socket <LOCK ROOT>/state-<STATE>.sock; next")
+        self.assertEqual(shown(f"<ROOT>/live-{'b' * 24}.sokc"), "<LOCK ROOT>/live-<STATE>.sokc")  # Misspelt: seen.
+        self.assertEqual(shown("<ROOT>/live-short.sock"), "<LOCK ROOT>/live-short.sock")
 
     def test_compare_is_equal_only_when_every_cross_run_equals_its_same_release_runs(self):
         trees = {"new": "/absolute/new-tree", "old": "/absolute/old-tree"}

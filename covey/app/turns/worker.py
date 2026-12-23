@@ -517,6 +517,17 @@ def _turn_from_exception(exc, job, settling) -> dict:
             "final_text": f"任务 #{job.job_id} 处理出错（{name}），未满足结果发布条件。"}
 
 
+def _decided_end(exc, job, settling) -> dict:
+    """``_turn_from_exception``, under the lock a 停止 of a turn the Bridge itself ended (``hung_stop``) makes that stop the owner's
+    in (app/clicks/task_controls.py take_hung_stop): his comes before the end is decided and is seen here, or finds it decided
+    (``ended``) and leaves it."""
+    with job.execution_lock:
+        ended = _turn_from_exception(exc, job, settling)
+        if getattr(job, "hung_stop", None):
+            job.hung_stop = {**job.hung_stop, "ended": True}
+        return ended
+
+
 def _run_turn(job, ctx, *, harness, runtime, cards, sessions, runs, record_job_state, send_text, capabilities,
               revision, session_id):
     """The turn on the backend, settled (``settle_turn``) or ended by an exception (``_turn_from_exception``), its
@@ -574,7 +585,7 @@ def _run_turn(job, ctx, *, harness, runtime, cards, sessions, runs, record_job_s
             turn.final_text += _stop_note(job)  # A stop the device has not confirmed yet (its reap is pending).
     except Exception as exc:  # noqa: BLE001 - isolate backend and delivery failures per job.
         turn.allow_resume = False
-        for name, value in _turn_from_exception(exc, job, settling).items():
+        for name, value in _decided_end(exc, job, settling).items():
             setattr(turn, name, value)
         if (turn.status == "cancelled" and turn.final_text and owner_stopped(job)
                 and not getattr(job, "hung_stop", None) and not getattr(job, "loop_stop", None)):

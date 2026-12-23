@@ -924,6 +924,14 @@ for conn_idx in range(3):
                             assert b1 is not None
                             self.assertTrue(str(b1.socket_path).startswith(str(Path(lock_override).resolve())))
                             self.assertEqual(b1.state_dir, bot1_dir)  # Where its task runners take a stop (page_inbox.py).
+                            # Named another way, the page socket the same: its new task runners go by the new name.
+                            (data_home / "moved").symlink_to(bot1_dir)
+                            (svc_dir / "bot1.json").write_text(json.dumps({**m1, "state_dir": str(data_home / "moved")}), encoding="utf-8")
+                            await reg.sync_manifests()
+                            renamed = reg.get("bot1")
+                            self.assertEqual((renamed.state_dir, renamed.socket_path), (data_home / "moved", b1.socket_path))
+                            await reg.sync_manifests()
+                            self.assertIs(reg.get("bot1"), renamed)  # Nothing changed: left as it is.
                             hub.set_cursor("gen-b1", head_seq=3, min_seq=1, bot_id="bot1")
                             self.assertIn("bot1", hub.cursors_snapshot())
                             # Stop bot1 -> sync_manifests unmounts it and clears WsHub cursor automatically.

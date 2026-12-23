@@ -1692,7 +1692,7 @@ class InboxTest(WebCase):
     def test_stop_goes_to_the_task_runner_or_is_stopped_here(self):
         self.topic()
         job = SimpleNamespace(job_id=4, message_id="om_job", cancel_event=threading.Event(), answer_finalized=False,
-                              backend_control=object(), execution_started=True)
+                              backend_control=object(), execution_started=True, detached_run_dir=None)
         self.jobs[TOPIC] = [job]
         self.web.op("stop", 1, "op-8", TOPIC)
         self.web.op("stop", 2, "op-9", TOPIC)
@@ -1708,9 +1708,9 @@ class InboxTest(WebCase):
         looked at went on; it is the task at work, as a supplement's target, and the queued one only when none has started."""
         self.topic()
         running = SimpleNamespace(job_id=4, message_id="om_run", cancel_event=threading.Event(), answer_finalized=False,
-                                  backend_control=object(), execution_started=True)
+                                  backend_control=object(), execution_started=True, detached_run_dir=None)
         queued = SimpleNamespace(job_id=5, message_id="om_queued", cancel_event=threading.Event(), answer_finalized=False,
-                                 backend_control=None, execution_started=False)
+                                 backend_control=None, execution_started=False, detached_run_dir=None)
         self.jobs[TOPIC] = [running, queued]
         self.web.op("stop", 1, "op-8", TOPIC)
         with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=True) as forward:

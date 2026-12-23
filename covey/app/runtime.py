@@ -13,9 +13,10 @@ from pathlib import Path
 from covey.app.turns import detached
 from covey.app.access import Access
 from covey.core import butler_tracks, state_adapter, timing
-from covey.core.jobs import job_key
+from covey.core.jobs import as_shown, find_job_record, job_key
 from covey.core.scheduler import is_answer_continuation, topic_key
 from covey.core.source_book import SourceBook
+from covey.core.statuses import RUNNING
 
 NO_NEW_JOBS = "任务进程不新建任务"  # Runtime.refuse_new_job's error, in a task runner.
 
@@ -43,6 +44,18 @@ def job_stage(job) -> str:
         waiting = getattr(control, "pause_for_question", "") or getattr(control, "awaiting_answer", False) is True
         return "paused" if waiting else "running"
     return "starting" if job.execution_started else "queued"
+
+
+def ended_in_runner(runtime, state_dir, job) -> bool:
+    """Whether the task process of ``job`` has written its end while this Bridge still has the job registered: it looks twice a
+    second (app/turns/detached.py watch_until_exit). A stop meets one there often, as covey-hub hands the page's stop to that
+    process itself. Every way to stop a task asks this before ``job_stage``, which knows this process's copy only: asked to stop
+    again, the task would read 正在停止 over its end. An end is any status with nothing left to run, waiting_user too, as the
+    page shows the record (core/jobs.py as_shown). Reads that one record."""
+    if runtime.in_runner or not job.detached_run_dir:
+        return False
+    record = find_job_record(state_dir, job.message_id)
+    return record is not None and as_shown(record).get("status") not in RUNNING
 
 
 def supplement_target_of(jobs, stage):

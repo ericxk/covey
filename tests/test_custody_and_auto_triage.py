@@ -761,8 +761,9 @@ class CustodyAndAutoTriageTest(WebCase):
         from covey.core.jobs import JOB_STOP_ACTION_KIND
 
         tc = object.__new__(task_controls.TaskControls)
-        live_job = SimpleNamespace(chat_id=CHAT, topic_id=T_DEL)
+        live_job = SimpleNamespace(chat_id=CHAT, topic_id=T_DEL, detached_run_dir=None)
         tc.runtime = SimpleNamespace(
+            in_runner=False,
             access=SimpleNamespace(is_owner=lambda u: u == "ou_owner"),
             jobs=SimpleNamespace(find=lambda jid, mid="": live_job if int(jid) == 1 else None),
             log=lambda _: None,

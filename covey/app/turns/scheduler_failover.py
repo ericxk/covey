@@ -376,6 +376,8 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
         return False
     code = failure.failure_code(record)
     refusal = code in core_failover.REFUSALS
+    if record.get(pool_rules.STATE) == pool_rules.SKIPPED:
+        return False  # Stopped once it had failed (core/worker_failover.py stay).
     if owner_stopped(record) or (not refusal and (record.get("status") != "failed" or record.get("retried_by"))):
         return False
     settings = butler_settings.load(state_dir)

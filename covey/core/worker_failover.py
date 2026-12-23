@@ -24,9 +24,9 @@ import subprocess
 import time
 from pathlib import Path
 
-from covey.core import butler, butler_settings, devices, failure, model_config_scope, scheduler_failover, turn_source
+from covey.core import butler, butler_settings, devices, failure, first_output, model_config_scope, scheduler_failover, turn_source
 from covey.core.butler_settings import WorkerFailover, WorkerRoute, WorkerRule
-from covey.core.jobs import find_job_record
+from covey.core.jobs import find_job_record, update_job_record_if
 from covey.core.locks import resource_lock
 from covey.core.model_names import model_name
 from covey.core.process import kill_group
@@ -165,6 +165,22 @@ def chain(state_dir, record) -> list:
 def switched_in_round(state_dir, record) -> bool:
     """Whether a turn of ``record``'s round (``chain``) already moved its topic to a backup model."""
     return any(item.get(STATE) == SWITCHED for item in chain(state_dir, record))
+
+
+def stay(state_dir, key) -> bool:
+    """The turn of job ``key`` was stopped after its model hung or its route failed: it goes on on no backup by itself, neither
+    its topic's (app/turns/worker_failover.py) nor the butler's (app/turns/scheduler_failover.py), and a 切备用重试 asked of it
+    is taken back; whether one was. Written on the record, not kept in memory: the end is acted on once its task process is
+    gone, by a new Bridge too. A move made already stays."""
+    asked = []
+
+    def open_to_a_move(record) -> bool:
+        asked.append(bool(record.get(first_output.SWITCH)))
+        return not record.get(STATE) and (asked[-1] or record.get("status") in ("running", "failed"))
+
+    stayed = update_job_record_if(Path(state_dir), key, open_to_a_move,
+                                  **{first_output.SWITCH: None, STATE: SKIPPED, NOTE: "stopped"})
+    return stayed is not None and asked[-1]
 
 
 def decide(state_dir, record, target: WorkerRoute, *, claude_snapshot=None, now=None) -> tuple[bool, str]:

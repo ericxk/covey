@@ -551,7 +551,7 @@ class PageInbox:
         target_jid = led.get("job_id")
         if owner_chat and target_topic:
             need_stop = (
-                topic_stop.still_unstopped(self.runtime, target_topic, owner_chat, target_jid)
+                topic_stop.still_unstopped(self.runtime, state_dir, target_topic, owner_chat, target_jid)
                 if target_jid
                 else bool(self.runtime.jobs.open_in_topic(target_topic, owner_chat))
             )
@@ -641,7 +641,7 @@ class PageInbox:
         token = str(record.get("token") or "")
         topic_id = str(record.get("topic_id") or "")
         chat_id = str(record.get("chat_id") or "")
-        if topic_stop.still_unstopped(self.runtime, topic_id, chat_id, cont_id):
+        if topic_stop.still_unstopped(self.runtime, state_dir, topic_id, chat_id, cont_id):
             return True
         cont_rec = find_job_record(state_dir, f"answer-{token}")
         if cont_rec is None and topic_id:

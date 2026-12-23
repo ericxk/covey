@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -18,9 +19,11 @@ from support.processes import leftover_check
 
 from covey.app import availability, runner_ipc
 from covey.app.butler import unstick
+from covey.app.clicks import task_controls
 from covey.app.turns import silent_switch
 from covey.app.turns import worker as turn_worker
-from covey.core import butler_settings, first_output, longtask
+from covey.app.web import web_ops
+from covey.core import butler_settings, failure, first_output, longtask
 from covey.core import worker_failover as pool_rules
 from covey.core.jobs import find_job_record, parse_job_stop_action_value, upsert_job_record
 from covey.core.harness import JobCancelled
@@ -198,6 +201,71 @@ class StopTest(pools.WorkerFailoverCase):
         ended = turn_worker._turn_from_exception(JobCancelled("stopped"), job, False)
         self.assertEqual((ended["status"], job.cancel_requested_by), ("cancelled", "web"))
 
+    def test_his_own_stop_after_the_bridges_is_a_whole_one(self):
+        """The Bridge ended the turn for 切备用重试, or for its hung request (app/butler/unstick.py), and the backend holds the turn's
+        thread: 停止 pressed then only named him, and nothing stopped the backend."""
+        for name, ending in (("切备用重试", lambda job: self.click(silence="1")),
+                             ("hung", lambda job: (setattr(job, "hung_stop", {"quiet": 700, "waiting": 1}), job.cancel_event.set()))):
+            with self.subTest(name), mock.patch.object(task_controls, "hard_stop_later") as armed, \
+                    mock.patch.object(self.codex.controls.cards, "show_stopping", return_value=True) as drawn, \
+                    mock.patch.object(self.codex.controls.steering, "close_task_controls"):
+                job = self.running_job()
+                job.progress = SimpleNamespace(stop_shown=False, message_id="card-7")
+                ending(job)
+                armed.reset_mock()
+                self.assertTrue(self.click(by="web", why="不做了"))
+                armed.assert_called_once()
+                drawn.assert_called_once()
+                record = find_job_record(self.ctx.state_dir, "om_m7")
+                self.assertEqual((record["status"], record["cancel_requested_by"], record["cancel_why"], bool(record["cancel_requested_at"])),
+                                 ("cancel_requested", "web", "不做了", True))
+                self.assertIsNone(self.asked())
+                self.assertIsNone(job.hung_stop)
+                self.assertTrue(self.click(by="web"))  # Again: it is his already.
+                armed.assert_called_once()
+                (self.ctx.state_dir / "jobs" / "om_m7.json").unlink()
+
+    def test_the_stop_of_a_silent_turn_does_not_wait_for_its_thread(self):
+        with mock.patch.object(task_controls, "hard_stop_later") as armed:
+            job = self.running_job()
+            self.click(silence="1")
+        armed.assert_called_once_with(job, mock.ANY)
+
+    def test_a_stop_of_his_own_once_the_end_is_decided_leaves_it_and_calls_off_the_switch(self):
+        """Its record said failed, hung and stopped by him at once: the page showed neither 已停止 nor a way to go on."""
+        for name, ended in (("decided", lambda job: job.hung_stop.update(ended=True)),
+                            ("being delivered", lambda job: setattr(job, "answer_finalized", True))):
+            with self.subTest(name):
+                job = self.running_job()
+                self.click(silence="1")
+                ended(job)
+                self.assertTrue(self.click(by="web"))
+                self.assertEqual((job.cancel_requested_by, bool(job.hung_stop)), ("", True))
+                record = upsert_job_record(self.ctx.state_dir, "om_m7", status="failed", failure_code="request_hung")
+                self.assertEqual((failure.failure_code(record), record.get(first_output.SWITCH), record[pool_rules.STATE]),
+                                 ("request_hung", None, pool_rules.SKIPPED))
+                (self.ctx.state_dir / "jobs" / "om_m7.json").unlink()
+
+    def test_the_end_and_a_stop_of_his_own_never_come_out_as_both(self):
+        """The turn's thread decides its end while he presses 停止: whichever comes first holds."""
+        for _ in range(20):
+            job = self.running_job()
+            self.click(silence="1")
+            ended, ready = {}, threading.Barrier(2)
+
+            def end(job=job, ended=ended, ready=ready):
+                ready.wait(5)
+                ended.update(turn_worker._decided_end(JobCancelled("stopped"), job, False))
+
+            thread = threading.Thread(target=end)
+            thread.start()
+            ready.wait(5)
+            self.click(by="web")
+            thread.join(5)
+            self.assertIn((ended["status"], job.cancel_requested_by), (("cancelled", "web"), ("failed", "")))
+            self.assertIsNone(self.asked())
+            (self.ctx.state_dir / "jobs" / "om_m7.json").unlink()
+
 
 class TopicSwitchTest(pools.WorkerFailoverCase):
     """An ordinary topic: the 备用池's own rules for what may take over, moved only because it was asked."""
@@ -269,6 +337,31 @@ class TopicSwitchTest(pools.WorkerFailoverCase):
         mark = self.topic()[pools.rules.FIELD]
         self.assertEqual((mark["reason"], mark["auto"]), ("request_hung", False))
         self.assertTrue(pools.rules.resting(self.ctx.state_dir, "codex", "codex-model", time.time()))
+
+    def test_stopped_before_the_bridge_took_its_end_it_does_not_go_on_on_the_backup(self):
+        """Its runner has written the hung end and gone; 停止 pressed before this Bridge looked, and it switched all the same."""
+        self.pool(pools.TO_CLAUDE)
+        stop = {"kind": "bridge_job_stop", "message_id": "om_m2", "job_id": "2"}
+        for way in ("page", "card"):
+            with self.subTest(way):
+                shown, record = self.running()
+                job = make_job(job_id=2, chat_id="chat", message_id=shown.message_id, topic_id=shown.topic_id, execution_started=True,
+                               detached_run_dir=Path("/runs/2"))
+                self.app.runtime.jobs.by_id[2] = job
+                upsert_job_record(self.ctx.state_dir, record["key"], status="failed", failure_code="request_hung",
+                                  **{first_output.SWITCH: {"at": 1, "by": "owner"}})
+                if way == "page":
+                    ops = web_ops.Ops(self.app.butler_env, self.app.web_message)
+                    with mock.patch.object(self.app.runtime.access, "owner_space", return_value="chat"), \
+                            mock.patch.object(self.app.runtime.access, "owner_chat", return_value="chat"):
+                        said = ops.run({"kind": "stop", "op_id": "op-1", "topic_key": shown.topic_id, "payload": {"target_job_id": "2"}})
+                    self.assertEqual(said, ("done", "#2 已结束；不再换备用模型接着做"))
+                else:
+                    self.assertTrue(self.codex.controls.cancel_reply_job_from_card(self.source, stop, "chat", "om_click", operator="owner"))
+                self.assertFalse(self.after(shown))
+                self.assertEqual((self.topic()["harness_id"], self.queued()), ("codex", []))
+                (self.ctx.state_dir / "jobs" / f"{record['key']}.json").unlink()
+        self.app.runtime.jobs.by_id.clear()
 
     def ask_unsent(self, record, **how):
         """The click while no task runner takes it (``how``: ``forward_card_action``'s); what was said in Feishu meanwhile."""
@@ -405,6 +498,14 @@ class SchedulerSwitchTest(chains.SchedulerCase):
         self.assertTrue(self.turn_failed(7, "request_hung", now=time.time()))
         self.assertEqual(self.queued[-1][:2], ("codex", "gpt-5.4"))
         self.assertEqual(self.running()[0], "codex")
+
+    def test_one_stopped_once_it_had_hung_does_not_go_on(self):
+        """The butler's and the leads' hung turns go on by themselves, asked or not: what a stop calls off is on the record."""
+        self.chain(chains.MASO, chains.CODEX)
+        self.record(status="failed", failure_code="request_hung")
+        pool_rules.stay(self.state, "om_7")
+        self.assertFalse(self.turn_failed(7, "request_hung", now=time.time()))
+        self.assertEqual((self.queued, self.running()[0]), ([], "claude"))
 
     def test_a_turn_of_a_model_that_is_no_longer_the_setting_is_offered_none(self):
         self.chain(chains.CODEX)

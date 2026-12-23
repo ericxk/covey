@@ -2885,6 +2885,48 @@ class TopicStopTest(unittest.TestCase):
                              f"停止一个话题走 app/project/topic_stop.py 的 stop 或 clear，别在入口里单独调 {name}")
 
 
+class EndedInRunnerTest(unittest.TestCase):
+    """Whether a task's own process has ended it before this Bridge looked is asked in one place, app/runtime.py ``ended_in_runner``, and by
+    every way to stop a task: one entry that looked for itself left the three others saying 正在停 of a task that was over."""
+
+    HOME = "app/runtime.py ended_in_runner"
+    ASKS = {"app/web/web_ops.py stop", "app/clicks/task_controls.py _live_stop_target",
+            "app/clicks/task_controls.py cancel_reply_job_from_card", "app/project/topic_stop.py still_unstopped"}
+    # Those that hold a job and read its record for something else: whose run directory it is, not whether it ended.
+    OTHERWISE = {"app/turns/detached.py adopt_runners", "app/turns/job_dispatch.py _process_reply_job", "app/turns/silent_switch.py ask"}
+    RECORD = {"find_job_record", "read_job_record", "topic_job_records"}
+
+    @classmethod
+    def _looks(cls, source: str) -> tuple[set, set]:
+        """(the functions of ``source`` that ask ``ended_in_runner``, those that read the record of a job they ask the run
+        directory of)."""
+        asks, own = set(), set()
+        for node in walk(parse(source)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names = {getattr(part, "attr", "") or getattr(part, "id", "") for part in ast.walk(node)}
+                if "ended_in_runner" in names:
+                    asks.add(node.name)
+                if "detached_run_dir" in names and names & cls.RECORD:
+                    own.add(node.name)
+        return asks, own
+
+    def test_every_way_to_stop_a_task_asks_the_one_that_looks(self):
+        asks, own = set(), set()
+        for path in sorted((PACKAGE / "app").rglob("*.py")):
+            source = read(path)
+            if "ended_in_runner" in source or "detached_run_dir" in source:
+                name = path.relative_to(PACKAGE).as_posix()
+                for found, into in zip(self._looks(source), (asks, own)):
+                    into.update(f"{name} {each}" for each in found)
+        self.assertEqual(own, self.OTHERWISE | {self.HOME}, f"任务进程是否已经写完结局只在 {self.HOME} 里判断，别在入口里另看一遍任务记录")
+        self.assertLessEqual(self.ASKS, asks, f"停止入口要先问 {self.HOME}：主进程半秒后才收走已经结束的任务")
+
+    def test_the_scan_finds_one_that_looks_for_itself(self):
+        source = ("def stop(job):\n    if job.detached_run_dir and find_job_record(state, job.message_id)['status'] in ENDED:\n        return\n"
+                  "def ask(job):\n    return ended_in_runner(runtime, state, job)\n")
+        self.assertEqual(self._looks(source), ({"ask"}, {"stop"}))
+
+
 class JobEndTest(unittest.TestCase):
     """一轮结束只有一个出口：app/runtime.py ``unregister_reply_job`` 先记“答案已定”再注销。绕过它直接注销，手里还拿着这一轮的线程（网页
     发来的图正在取）会以为它还在跑，把话送进一轮已经结束的任务里。"""

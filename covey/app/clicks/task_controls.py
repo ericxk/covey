@@ -13,6 +13,7 @@ from pathlib import Path
 
 from covey.app.project import custody
 from covey.core import agent_command, by_line, desk_state, first_output, placement, recovery, timing, topic_repos, turn_source, waiting
+from covey.core import worker_failover as pool_rules
 from covey.core.butler import traits, worded
 from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
@@ -38,11 +39,12 @@ from covey.cards.review import recent_user_questions
 from covey.core.saved_results import has_saved_reply, load_authorized_reply
 from covey.core.locks import LOCK, topic_lock
 from covey.core.scheduler import is_answer_continuation
-from covey.core.statuses import ENDED, OPEN_QUESTIONS, retry_pending
+from covey.core.statuses import OPEN_QUESTIONS, retry_pending
 from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.core.store import directory_store
 from covey.app import binding_switch, butler_reactions
 from covey.app.panels import bg_commands
+from covey.app.runtime import ended_in_runner
 from covey.app.turns import auto_retry, policy_retry, saved_send, subagent_recovery
 from covey.app.project import project_loop
 from covey.app.butler import relay_stops
@@ -561,7 +563,8 @@ class TaskControls(Redelivery):
         if job_id <= 0:
             return False
         job = self.runtime.jobs.find(job_id, message_id or "")
-        return job is not None and job.chat_id == chat_id and (not ctx.topic_id or job.topic_id == ctx.topic_id)
+        return (job is not None and job.chat_id == chat_id and (not ctx.topic_id or job.topic_id == ctx.topic_id)
+                and not ended_in_runner(self.runtime, ctx.state_dir, job))
 
     def stop_action(self, ctx, event):
         """停止 on a running task's card; False when its value names no job (a retired card's click)."""
@@ -693,9 +696,12 @@ class TaskControls(Redelivery):
         token = str(record.get("token") or "")
         click = stop_click(ctx.state_dir, ctx.topic_id, chat, job_id, f"answer-{token}", event_id=mid or f"stop-auto-{token}",
                            operator=operator, by=by)
-        if runner_ipc.forward_card_action(self.runtime, ctx, click, click["action_value"]):
-            return True
-        return bool(self.cancel_reply_job_from_card(ctx, click["action_value"], chat, mid, operator=operator))
+        try:
+            if runner_ipc.forward_card_action(self.runtime, ctx, click, click["action_value"]):
+                return True
+        except OSError as exc:  # Its card is marked stopped, or its new card out, already: stopped here rather than not at all.
+            self.runtime.log(f"night auto-advance stop forward failed job=#{job_id}: {type(exc).__name__}: {exc}")
+        return bool(self.cancel_reply_job_from_card(ctx, click["action_value"], chat, click["event_id"], operator=operator))
 
     def stop_auto(self, ctx, chat, token, mid, operator, by=""):
         """停下来 of a card that went on by itself, on its card or the page: marked stopped (app/questions/questions.py
@@ -746,10 +752,24 @@ class TaskControls(Redelivery):
                 job.hung_stop = {"quiet": int(time.time() - since), "waiting": 0, "switch": True}
                 job.cancel_event.set()
                 self.runtime.log(f"silent turn stopped for its backup model job=#{job.job_id} quiet_s={job.hung_stop['quiet']}")
+                hard_stop_later(job, self.runtime.log)
                 return True
         upsert_job_record(ctx.state_dir, job.message_id, **{first_output.SWITCH: None})
         self.runtime.log(f"silent switch of job=#{job.job_id} dropped: its model answered, or it runs nothing yet")
         return True
+
+    def take_hung_stop(self, ctx, job, action, operator) -> bool:
+        """停止 of a turn the Bridge itself is ending (``hung_stop``: 切备用重试, or a request that hung, app/butler/unstick.py): it
+        ends as this stop from now on. False when its end is decided (app/turns/worker.py ``_decided_end``, under the same lock): that
+        stays as it is, so the record never says both. Either way nothing goes on on a backup model."""
+        with job.execution_lock:
+            decided = bool(job.hung_stop.get("ended")) or job.answer_finalized
+            if not decided:
+                job.hung_stop = None
+                job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
+                job.cancel_why = action.get("why", "")
+        pool_rules.stay(ctx.state_dir, job_key(job.message_id, job.job_id))
+        return not decided
 
     def cancel_reply_job_from_card(
         self,
@@ -782,9 +802,11 @@ class TaskControls(Redelivery):
         if job_id <= 0:
             return False
         job = self.runtime.jobs.find(job_id, action.get("message_id") or "")
-        if (job is not None and job.detached_run_dir and not self.runtime.in_runner
-                and (find_job_record(ctx.state_dir, job.message_id) or {}).get("status") in ENDED):
-            job = None  # Its runner has ended it, the card too, and this Bridge has yet to notice: 正在停止 would go over 已停止.
+        if job is not None and ended_in_runner(self.runtime, ctx.state_dir, job):
+            # Its card has its end: 正在停止 would go over it. What this Bridge would go on with once it sees the end does not.
+            if action.get("silence") != "1":
+                pool_rules.stay(ctx.state_dir, job_key(job.message_id, job.job_id))
+            job = None
         if job is None and action.get("silence") == "1":
             # 切备用重试 of a turn that is not run here (any more): taken back, or its page would say it is switching for good.
             update_job_record_if(ctx.state_dir, job_key(action.get("message_id") or "", job_id),
@@ -812,19 +834,18 @@ class TaskControls(Redelivery):
         ctx = context_for_job(ctx, job)
         if action.get("silence") == "1":
             return self.stop_silent(ctx, job)
-        if (getattr(job, "hung_stop", None) or {}).get("switch"):
-            # 停止 after 切备用重试, before the turn is out: it ends as his stop, and nothing goes on on the backup.
-            job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
-            job.hung_stop = None
+        stopping = job.cancel_event.is_set()
+        if stopping and not queued_only and getattr(job, "hung_stop", None):
+            stopping = not self.take_hung_stop(ctx, job, action, operator)
         from covey.app.access import topic_feishu_deliverable
         feishu_ok = topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat_id, job.topic_id)
-        if job.cancel_event.is_set() and quiet:
+        if stopping and quiet:
             return bool(getattr(job, "cancelled_before_start", False)) if queued_only else True
-        if job.cancel_event.is_set() and getattr(job.progress, "stop_shown", False):
+        if stopping and getattr(job.progress, "stop_shown", False):
             # Its card says 正在停止 (Cards.show_stopping): no words beside it.
             self.runtime.log(f"job stop again job=#{job.job_id}: its card says it is stopping")
             return True
-        if job.cancel_event.is_set():
+        if stopping:
             if feishu_ok:
                 self.messenger.reply(
                     ctx,

@@ -756,7 +756,7 @@ class StateBridgeRegistry:
         mounted: list[str] = []
         for bot_id, (sock, state_dir) in desired.items():
             existing = self._bots.get(bot_id)
-            if existing is not None and existing.socket_path != sock:
+            if existing is not None and (existing.socket_path, existing.state_dir) != (sock, state_dir):
                 await self.unmount(bot_id)
             try:
                 self.mount(bot_id, sock, auto_start=True, state_dir=state_dir)
