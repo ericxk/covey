@@ -3,9 +3,10 @@
 - ``view``: what the web page is told of a running turn that is (nearly) three minutes without its first output: the stage it is
   held at, the route's last error, and the backup model it may go on with, or why there is none. Read from the job's record and
   what the Bridge has in memory; no model is asked.
-- ``ask``: the owner's click. The turn is looked at again (it may have answered since), the ask is written on its record
-  (``SWITCH``) and its task runner is told to end it as a hung request (app/clicks/task_controls.py ``stop_silent``, which looks
-  once more under the turn's own lock: a model that began to answer or to think is never stopped for this). Its end then
+- ``ask``: the owner's click. The turn is looked at again (it may have answered since) and so is the backup, checked this time as
+  before any turn moves; the ask is written on its record (``SWITCH``) and its task runner is told to end it as a hung request
+  (app/clicks/task_controls.py ``stop_silent``, which looks once more under the turn's own lock: a model that began to answer or
+  to think is never stopped for this). One whose runner cannot be reached is told so, the ask taken back. Its end then
   goes on on the backup: a butler's or a lead's as any hung turn of theirs does (app/turns/scheduler_failover.py), an ordinary
   topic's in app/turns/worker_failover.py because it was asked. Nothing here stops a turn by itself.
 
@@ -16,7 +17,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from covey.app import butler_harness, runner_ipc
+from covey.app import availability, butler_harness, runner_ipc
 from covey.app.turns import scheduler_failover, worker_failover
 from covey.core import butler, butler_settings, first_output, model_config_scope
 from covey.core import worker_failover as pool_rules
@@ -28,30 +29,41 @@ QUEUED_BEHIND = "后面还排着 {count} 条消息，等它们做完或先撤下
 POOL_OFF = "自动备用没开，没有备用模型可以切"
 NO_ROUTE = "没有设置能接手这个话题的备用模型"
 NOT_ACTIVE = "这一轮跑的不是当前的主模型，等它结束后按现在的设置重新发一句"
+NO_BACKUP = "没有给管家和负责人设置备用模型"
+NO_OTHER = "没有别的备用模型可以切"
+UNREACHED = "这一轮的任务进程已经结束或暂时连不上，没有切备用"
 ANSWERED = "模型已经开始回应了，没有停下它"
 KEPT_SECONDS = 20  # How long the page is told the same backup: judging it reads the settings, which every sync pass would.
 _kept: dict = {}  # (state directory, job key) -> (until, what ``backup_for`` said), for ``view`` alone: ``ask`` judges anew.
 ASKED = "正在停下这一轮，随后重试时用备用模型 {name}"
 
 
-def backup_for(topics, state_dir, record, now) -> tuple:
+def backup_for(topics, state_dir, record, now, mode: availability.Mode = "preflight") -> tuple:
     """(the backup {harness, model, effort} the running turn of job ``record`` would go on with, '') or (None, why there is
     none), by its topic's row (core/butler.py Traits ``failover_scope``): the butler's and a following lead's as
-    app/turns/scheduler_failover.py would pick it, any other topic's as the 备用池 would (app/turns/worker_failover.py)."""
+    app/turns/scheduler_failover.py would pick it when the turn ends (past the models its round ran on already), any other
+    topic's as the 备用池 would (app/turns/worker_failover.py). ``mode``: as scheduler_failover.py ``backup_usable`` takes it."""
     state, topic_id, chat = Path(state_dir), str(record.get("topic_id") or ""), str(record.get("chat_id") or "")
     apps, topic = topics.apps, read_object(topic_file(state, topic_id))
     scope = butler.traits_at(state, topic_id, chat).failover_scope
     harness, model = str(record.get("backend") or ""), str(record.get("model") or "")
     if scope == "scheduler" or (scope == "scheduler_or_topic" and not model_config_scope.explicit(topic)):
-        primary = butler_harness.configured(state, apps)
-        moved = butler_harness.active_failover(state, apps, primary)
+        settings = butler_settings.load(state)
+        primary = butler_harness.configured(state, apps, settings)
+        moved = butler_harness.active_failover(state, apps, primary, settings)
         running = moved["backup"] if moved is not None else primary
         if not primary or (running["harness"], running["model"]) != (harness, model):
             return None, NOT_ACTIVE
-        found, _ = scheduler_failover.next_backup(state, apps, primary, running, moved is not None, runtime=topics.runtime, now=now)
+        ran = {(str(turn.get("backend") or ""), str(turn.get("model") or "")) for turn in pool_rules.chain(state, record)}
+        found, tried = scheduler_failover.next_backup(state, apps, primary, running, moved is not None, runtime=topics.runtime,
+                                                      ran=ran, now=now, settings=settings, mode=mode)
         if found is not None:
             return found, ""
-        return None, butler_harness.backup_report(state, apps)["words"] or "没有给管家和负责人设置备用模型"
+        report = butler_harness.backup_report(state, apps, settings)
+        if report["issue"]:
+            return None, report["words"]
+        looked = "；".join(f"{pool_rules.route_words(*route)} {scheduler_failover.why_words(why)}" for route, why in tried.items())
+        return None, looked or (NO_OTHER if report["ready"] else NO_BACKUP)
     pool = butler_settings.load(state).worker_failover
     if not pool.enabled:
         return None, POOL_OFF
@@ -63,18 +75,19 @@ def backup_for(topics, state_dir, record, now) -> tuple:
     candidates = pool_rules.candidates_for(pool, harness, model, state_dir=state)
     if not candidates:
         return None, NO_ROUTE
-    target, why = worker_failover.pick_candidate(topics, state, record, candidates, now)
+    target, why = worker_failover.pick_candidate(topics, state, record, candidates, now, mode)
     return (pool_rules.triple(target), "") if target is not None else (None, worker_failover.trouble_words(why))
 
 
 def _backup_shown(topics, state_dir, record, now) -> tuple:
-    """``backup_for`` as the page shows it, judged at most once in KEPT_SECONDS a turn."""
+    """``backup_for`` as the page shows it, judged at most once in KEPT_SECONDS a turn, by what the Bridge knows already: a sync
+    pass waits on no check of a sign-in or a program."""
     key = (str(state_dir), record["key"])
     known = _kept.get(key)
     if known is None or now >= known[0]:
         for old in [each for each, (until, _) in list(_kept.items()) if now >= until]:
             _kept.pop(old, None)  # The turns that ended since.
-        known = _kept[key] = (now + KEPT_SECONDS, backup_for(topics, state_dir, record, now))
+        known = _kept[key] = (now + KEPT_SECONDS, backup_for(topics, state_dir, record, now, mode="fast"))
     return known[1]
 
 
@@ -119,10 +132,20 @@ def ask(env, state_dir, record, activity, op_id: str) -> str:
     message = f"silent-switch-{op_id or record['job_id']}"
     remember_topic_message(Path(state_dir), record["topic_id"], chat, message)
     ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
+    # ``by`` the page: whatever becomes of it is said there, never by a message in the topic's Feishu chat.
     action = {"kind": JOB_STOP_ACTION_KIND, "job_id": str(record["job_id"]), "message_id": str(record.get("message_id") or ""),
-              "silence": "1"}
+              "silence": "1", "by": "web"}
     click = {"chat_id": chat, "message_id": message, "event_id": message, "operator_id": asked["by"], "action_value": action}
-    if not runner_ipc.forward_card_action(topics.runtime, ctx, click, action):
+    try:
+        sent = runner_ipc.forward_card_action(topics.runtime, ctx, click, action)
+    except OSError as exc:  # Its runner's inbox could not be written.
+        topics.runtime.log(f"silent switch not sent job=#{record['job_id']}: {type(exc).__name__}: {exc}")
+        sent = False
+    if not sent:
+        job = topics.runtime.jobs.find(int(record["job_id"]), action["message_id"])
+        if job is None or job.detached_run_dir is not None:  # Its own process has the turn, or none does: nothing here ends it.
+            update_job_record_if(state_dir, record["key"], lambda r: bool(r.get(first_output.SWITCH)), **{first_output.SWITCH: None})
+            raise ValueError(UNREACHED)
         app.controls.cancel_reply_job_from_card(ctx, action, chat, message, operator=asked["by"])
         if not (find_job_record(state_dir, record["key"]) or {}).get(first_output.SWITCH):
             raise ValueError(ANSWERED)

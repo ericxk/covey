@@ -236,9 +236,11 @@ def _forward_to_live(runtime, target, event, job_id) -> bool:
 
 
 def forward_card_action(runtime, target, event: dict, raw: dict) -> bool:
-    """Send a click on a job whose task runner is alive to that runner; True when sent. A stop sent is kept (``Runtime.stops_sent``)."""
+    """Send a click on a job whose task runner is alive to that runner; True when sent. A stop sent is kept (``Runtime.stops_sent``),
+    but not 切备用重试's (``silence``): the runner drops that one when its model has begun to answer, and the turn goes on."""
     sent = _forward_click(runtime, target, event, raw)
-    if sent and raw.get("kind") in (JOB_STOP_ACTION_KIND, DISPATCH_STOP_KIND) and raw.get("job_id"):
+    if (sent and raw.get("kind") in (JOB_STOP_ACTION_KIND, DISPATCH_STOP_KIND) and raw.get("job_id")
+            and raw.get("silence") != "1"):
         runtime.stops_sent.add(str(raw["job_id"]))
     return sent
 

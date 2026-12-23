@@ -19,7 +19,7 @@ import dataclasses
 from pathlib import Path
 
 from covey.core import butler as contract
-from covey.core import butler_settings, butler_tracks, devices, gates, scheduler_failover, worker_failover
+from covey.core import butler_settings, butler_tracks, devices, gates, model_route, scheduler_failover, worker_failover
 from covey.core.harness import backend_capabilities, backend_capability_contexts, context_for_model
 from covey.core.jobs import topic_job_records
 from covey.core.locks import LOCK, shared_file_lock
@@ -127,9 +127,10 @@ def model_of(settings, name, app=None, state_dir=None) -> tuple:
     return resolve_model(app, model, effort, state_dir=state_dir)
 
 
-def configured(state_dir, apps) -> dict:
-    """Primary {harness, model, effort} configured in main-thread.json (ignoring any active failover)."""
-    settings = butler_settings.load(state_dir)
+def configured(state_dir, apps, settings=None) -> dict:
+    """Primary {harness, model, effort} configured in main-thread.json (ignoring any active failover). ``settings``: that file
+    as the caller has read it already, here and in the functions below: one look at the backups reads it once."""
+    settings = settings or butler_settings.load(state_dir)
     name = name_of(settings, apps, state_dir=state_dir)
     app = apps.get(name)
     if app is None:
@@ -166,15 +167,17 @@ def backup_configured(state_dir, apps) -> dict:
 
 
 # Why a saved backup route is no backup of the butler's and the leads' (``judged`` ``why``), in the owner's words.
-OFF, NO_TOOLS, SAME_POOL = "harness_off", "no_bridge_tools", "same_pool"
-ROUTE_WHY = {OFF: "所在的 Harness 没启用", NO_TOOLS: "接不了 Bridge 工具，只能给普通话题用", SAME_POOL: "和主模型用同一份额度，会一起停"}
+OFF, GONE, NO_TOOLS, SAME_POOL = "harness_off", "model_gone", "no_bridge_tools", "same_pool"
+ROUTE_WHY = {OFF: "所在的 Harness 没启用", GONE: "模型已失效（网关没装好或供应商已下线）",
+             NO_TOOLS: "接不了 Bridge 工具，只能给普通话题用", SAME_POOL: "和主模型用同一份额度，会一起停"}
 
 
 def judged(state_dir, apps, routes, primary=None) -> list[dict]:
     """``routes`` (core/butler_settings.py WorkerRoute) as backups of the butler and the leads: {harness, model, effort, why},
-    ``why`` '' when it can take their turns, else OFF (its Harness is not enabled here), NO_TOOLS (it cannot take the
-    Bridge's tools, ``takes_tools``: an ordinary topic may still move to it) or SAME_POOL (with ``primary`` given: one
-    limit with the primary's route, so it is out when that one is). The one place a saved backup is judged for these roles."""
+    ``why`` '' when it can take their turns, else OFF (its Harness is not enabled here), GONE (no route takes its model any
+    more: its gateway is not installed, or its provider was retired), NO_TOOLS (it cannot take the Bridge's tools,
+    ``takes_tools``: an ordinary topic may still move to it) or SAME_POOL (with ``primary`` given: one limit with the
+    primary's route, so it is out when that one is). The one place a saved backup is judged for these roles."""
     main_pool = scheduler_failover.pool_identity(state_dir, primary["harness"], primary["model"])["key"] if primary else ""
     found = []
     for route in routes:
@@ -182,6 +185,8 @@ def judged(state_dir, apps, routes, primary=None) -> list[dict]:
         model, effort = resolve_model(app, route.model, route.effort, state_dir=state_dir)
         if app is None:
             why = OFF
+        elif model_route.resolve_route(route.harness, model, state_dir=state_dir, kept=True).unavailable:
+            why = GONE
         elif not takes_tools(app, model=model, state_dir=state_dir):
             why = NO_TOOLS
         elif main_pool and scheduler_failover.pool_identity(state_dir, route.harness, model)["key"] == main_pool:
@@ -192,44 +197,45 @@ def judged(state_dir, apps, routes, primary=None) -> list[dict]:
     return found
 
 
-def backup_routes(state_dir, apps, primary=None) -> list[dict]:
+def backup_routes(state_dir, apps, primary=None, settings=None) -> list[dict]:
     """The backup routes set for the butler and the project leads, in priority order, each ``judged``: the 备用池's ``chain``
     while it is on, else the single ``fallback`` of a configuration from before it."""
-    settings = butler_settings.load(state_dir)
+    settings = settings or butler_settings.load(state_dir)
     pool, single = settings.worker_failover, settings.fallback
     routes = pool.chain if pool.enabled and pool.chain else (single,) if single.harness else ()
     return judged(state_dir, apps, routes, primary)
 
 
-def backup_candidates(state_dir, apps) -> list[dict]:
+def backup_candidates(state_dir, apps, settings=None) -> list[dict]:
     """The backup {harness, model, effort} choices a butler's or a lead's turn may move to, in priority order: the saved
-    routes (``backup_routes``) whose Harness is enabled and takes the Bridge's tools. One on the primary's own pool stays:
+    routes (``backup_routes``) that can take it. One on the primary's own pool stays:
     a chain that lists the primary goes back to it so (app/turns/scheduler_failover.py)."""
     return [{key: route[key] for key in ("harness", "model", "effort")}
-            for route in backup_routes(state_dir, apps) if not route["why"]]
+            for route in backup_routes(state_dir, apps, settings=settings) if not route["why"]]
 
 
-def backup_report(state_dir, apps) -> dict:
+def backup_report(state_dir, apps, settings=None) -> dict:
     """What the butler and the leads can fall back on now: ``ready`` (how many routes can take over), ``issue`` and ``words``.
     ``issue``: '' (one can take over, or no backup was asked for), "empty" (自动备用 is on with no route) or "none_ready" (none
     of the routes can: the primary's limit would stop them all)."""
-    routes = backup_routes(state_dir, apps, configured(state_dir, apps))
+    settings = settings or butler_settings.load(state_dir)
+    routes = backup_routes(state_dir, apps, configured(state_dir, apps, settings), settings)
     ready = sum(not route["why"] for route in routes)
     if ready:
         return {"ready": ready, "issue": "", "words": f"管家和负责人有 {ready} 个可用备用"}
     if routes:
         return {"ready": 0, "issue": "none_ready", "words": "主模型受限时，管家和负责人没有备用能接手：" + "；".join(
             f"{worker_failover.route_words(route['harness'], route['model'])} {ROUTE_WHY[route['why']]}" for route in routes)}
-    if butler_settings.load(state_dir).worker_failover.enabled:
+    if settings.worker_failover.enabled:
         return {"ready": 0, "issue": "empty", "words": "自动备用开着，但管家和负责人一个备用模型都没有，主模型受限时会停下"}
     return {"ready": 0, "issue": "", "words": ""}
 
 
-def active_failover(state_dir, apps, primary) -> dict | None:
+def active_failover(state_dir, apps, primary, settings=None) -> dict | None:
     """The scheduler's move to a backup that is on now (core/scheduler_failover.py ``active``), None when none is. The
     backups are judged only while one is on record: every settings page, topic list and turn start asks this."""
     moved = scheduler_failover.active(state_dir, primary) if primary else None
-    return moved if moved is not None and moved["backup"] in backup_candidates(state_dir, apps) else None
+    return moved if moved is not None and moved["backup"] in backup_candidates(state_dir, apps, settings) else None
 
 
 def effective(state_dir, apps) -> dict:
@@ -238,10 +244,11 @@ def effective(state_dir, apps) -> dict:
     Returns the active backup choice when scheduler failover is active and its Harness takes Bridge tools; otherwise
     returns the configured primary choice.
     """
-    primary = configured(state_dir, apps)
+    settings = butler_settings.load(state_dir)
+    primary = configured(state_dir, apps, settings)
     if not primary:
         return {}
-    failover = active_failover(state_dir, apps, primary)
+    failover = active_failover(state_dir, apps, primary, settings)
     if failover is not None:
         # One of ``backup_candidates``, resolved and able to take the tools.
         return {**{key: failover["backup"][key] for key in ("harness", "model", "effort")}, "backup": True}

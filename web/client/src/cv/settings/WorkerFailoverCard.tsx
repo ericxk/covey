@@ -544,7 +544,7 @@ export const WorkerFailoverCard: React.FC<{
                           {issue}
                         </div>
                       ) : null}
-                      {item.scheduler_why ? (
+                      {item.scheduler_why && !item.notice ? (
                         <div className="wf-rule-note" data-testid={`wf-rule-scheduler-${idx}`}>
                           管家和负责人用不上：{item.scheduler_why}
                         </div>

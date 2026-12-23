@@ -1280,6 +1280,20 @@ class StandardLibraryTest(unittest.TestCase):
             self.assertEqual(load_time_imports(path), [("json", 1), ("PIL", 2), ("lark_oapi", 3)])
 
 
+class TestCaseMethodsTest(unittest.TestCase):
+    def test_no_test_class_has_a_method_named_as_one_of_unittests_own_checks(self):
+        """assertIn, assertLessEqual and the comparison of tuples, lists and sets end in ``self.fail``: a helper of that name in a
+        test's base class took the call, and none of them could fail (tests/test_scheduler_backup_chain.py)."""
+        own = {name for name in dir(unittest.TestCase) if name == "fail" or name.startswith("assert")}
+        taken = []
+        for path in sorted((REPO / "tests").glob("test_*.py")):
+            if not re.search(r"^    (async )?def (fail|assert\w+)\(self", read(path), re.M):
+                continue
+            taken += [f"{path.name}: {node.name}.{item.name}" for node in walk(parse(read(path))) if isinstance(node, ast.ClassDef)
+                      for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name in own]
+        self.assertEqual(taken, [])
+
+
 class OldestPythonTest(unittest.TestCase):
     """pyproject.toml asks for Python 3.10; the tests run on a newer one, which parses more."""
 

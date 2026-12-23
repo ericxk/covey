@@ -107,5 +107,6 @@ test('过程卡、活动行和运行胶囊都从同一份诊断画按钮', () =>
   }
   const card = readCv('settings/WorkerFailoverCard.tsx');
   assert.match(card, /data-testid="wf-scheduler-fix-btn"/u);
-  assert.match(card, /item\.scheduler_why/u);
+  assert.match(card, /item\.scheduler_why && !item\.notice \?/u); // 已失效的一条已经写了 notice，不再说一遍
+  assert.match(readCv('SilenceBits.tsx'), /<PopoverContent side="bottom"/u); // 朝下开，不盖住过程卡的状态行
 });

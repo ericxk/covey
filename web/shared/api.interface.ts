@@ -3385,7 +3385,7 @@ export interface WorkerFailoverChainItem {
   label?: string;
   /** 这条备用模型已经跑不了时的说明（label 也已标“（已失效：原因）”，provider 为空）；能用时不推 */
   notice?: string;
-  /** 管家和专项负责人用不上这一条的原因（接不了 Bridge 工具、Harness 没启用、和主模型同一份额度）；用得上时不推 */
+  /** 管家和专项负责人用不上这一条的原因（接不了 Bridge 工具、Harness 没启用、模型已失效、和主模型同一份额度）；用得上时不推 */
   scheduler_why?: string;
 }
 

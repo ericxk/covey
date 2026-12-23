@@ -16,12 +16,12 @@ import test_worker_failover as pools
 from support import make_job
 from support.processes import leftover_check
 
-from covey.app import butler_harness, runner_ipc
+from covey.app import availability, runner_ipc
 from covey.app.butler import unstick
 from covey.app.turns import silent_switch
 from covey.app.turns import worker as turn_worker
-from covey.app.turns import worker_failover as moves
-from covey.core import first_output, longtask
+from covey.core import butler_settings, first_output, longtask
+from covey.core import worker_failover as pool_rules
 from covey.core.jobs import find_job_record, parse_job_stop_action_value, upsert_job_record
 from covey.core.harness import JobCancelled
 from covey.core.trace import ToolTrace
@@ -174,6 +174,23 @@ class StopTest(pools.WorkerFailoverCase):
                 self.assertFalse(job.cancel_event.is_set())
                 self.assertIsNone(self.asked())  # Taken back: the page no longer says it is switching.
 
+    def test_one_that_is_not_run_here_any_more_is_taken_back_and_says_nothing_in_feishu(self):
+        self.running_job()
+        self.app.runtime.jobs.by_id.clear()
+        with mock.patch.object(self.codex.controls.messenger, "reply") as said:
+            self.assertTrue(self.click(silence="1"))
+        said.assert_not_called()
+        self.assertIsNone(self.asked())
+
+    def test_the_bridge_keeps_no_stop_of_it_as_of_the_owners_own(self):
+        """A stop kept in ``stops_sent`` has the topic read as stopping: this one the runner may drop, and the turn go on."""
+        self.app.runtime.stops_sent.clear()
+        with mock.patch.object(runner_ipc, "_forward_click", return_value=True):
+            for silence, kept in (("1", set()), ("", {"7"})):
+                raw = {"kind": "bridge_job_stop", "job_id": "7", "message_id": "om_m7", "silence": silence}
+                self.assertTrue(runner_ipc.forward_card_action(self.app.runtime, self.source, {}, raw))
+                self.assertEqual(self.app.runtime.stops_sent, kept)
+
     def test_a_stop_of_his_own_after_it_ends_the_turn_as_his(self):
         job = self.running_job()
         self.click(silence="1")
@@ -253,6 +270,58 @@ class TopicSwitchTest(pools.WorkerFailoverCase):
         self.assertEqual((mark["reason"], mark["auto"]), ("request_hung", False))
         self.assertTrue(pools.rules.resting(self.ctx.state_dir, "codex", "codex-model", time.time()))
 
+    def ask_unsent(self, record, **how):
+        """The click while no task runner takes it (``how``: ``forward_card_action``'s); what was said in Feishu meanwhile."""
+        with mock.patch.object(runner_ipc, "forward_card_action", **(how or {"return_value": False})), \
+                mock.patch.object(self.codex.controls.messenger, "reply") as said:
+            try:
+                return silent_switch.ask(self.env, self.ctx.state_dir, record, {}, "op1"), said.call_count
+            except ValueError as exc:
+                return exc, said.call_count
+
+    def test_asked_of_a_turn_whose_process_cannot_be_reached_it_fails_and_the_page_may_ask_again(self):
+        """Answered 正在停下 with nobody to stop it, the page said it was switching until the turn ended, and Feishu that it had."""
+        self.pool(pools.TO_CLAUDE)
+        cases = (("not here", None, {}), ("a runner of its own", "/runs/7", {}), ("its inbox", "/runs/7", {"side_effect": OSError(28, "full")}))
+        for number, (name, directory, how) in enumerate(cases, 20):
+            with self.subTest(name):
+                job, record = self.running(number)
+                self.app.runtime.jobs.by_id.clear()
+                if directory:
+                    self.app.runtime.jobs.by_id[number] = make_job(job_id=number, chat_id="chat", message_id=job.message_id,
+                                                                   topic_id=job.topic_id, detached_run_dir=Path(directory))
+                said, sent = self.ask_unsent(record, **how)
+                self.assertRegex(str(said), "连不上，没有切备用$")
+                self.assertEqual(sent, 0)
+                record = find_job_record(self.ctx.state_dir, record["key"])
+                self.assertFalse(record.get(first_output.SWITCH))
+                self.assertNotIn("switching", self.view(record))
+        self.app.runtime.jobs.by_id.clear()
+
+    def test_asked_of_a_turn_this_process_runs_itself_it_is_stopped_here(self):
+        self.pool(pools.TO_CLAUDE)
+        shown, record = self.running(30)
+        job = make_job(job_id=30, chat_id="chat", message_id=shown.message_id, topic_id=shown.topic_id)
+        job.execution_started, job.activity_monitor = True, SimpleNamespace(output_at=None, reasoning_at=None)
+        self.app.runtime.jobs.by_id[30] = job
+        self.addCleanup(self.app.runtime.jobs.by_id.clear)
+        said, sent = self.ask_unsent(record)
+        self.assertIn("正在停下这一轮", str(said))
+        self.assertEqual((job.cancel_event.is_set(), job.hung_stop["switch"], sent), (True, True, 0))
+
+    def test_the_page_waits_on_no_check_of_the_backup_and_a_click_makes_it(self):
+        self.pool(pools.TO_CLAUDE)
+        _, record = self.running()
+        modes = []
+        real = availability.evaluate
+        with mock.patch.object(availability, "evaluate", side_effect=lambda *a, **kw: modes.append(kw["mode"]) or real(*a, **kw)), \
+                mock.patch.object(runner_ipc, "forward_card_action", return_value=True):
+            self.assertIn("backup", self.view(record))
+            self.assertEqual(set(modes), {"fast"})
+            modes.clear()
+            silent_switch.ask(self.env, self.ctx.state_dir, record, {}, "op1")
+        self.assertEqual(modes[-1], "preflight")
+
     def test_a_hung_turn_nobody_asked_about_moves_nothing_by_itself(self):
         self.pool(pools.TO_CLAUDE)
         job, _ = self.failed(code="request_hung")
@@ -281,29 +350,65 @@ class SchedulerSwitchTest(chains.SchedulerCase):
 
     def record(self, **fields):
         at = int(time.time()) - 600
-        return upsert_job_record(self.state, "om_7", **{
+        return upsert_job_record(self.state, fields.get("message_id", "om_7"), **{
             "job_id": 7, "message_id": "om_7", "chat_id": "oc_dm", "topic_id": self.tid, "backend": "claude",
             "model": "claude-opus-4-6", "effort": "high", "status": "running",
             "timings": {"backend_requested": at, "backend_started": at}, first_output.WAIT: {"stage": "waiting", "since": at}, **fields})
 
-    def test_the_backup_named_is_the_one_the_turn_then_goes_on_with(self):
+    def view(self, record=None):
+        """What the page is told, judged anew."""
+        silent_switch._kept.clear()
         env = SimpleNamespace(topics=SimpleNamespace(runtime=self.app.runtime, apps=self.apps), runtime=self.app.runtime)
+        return silent_switch.view(env, self.state, record or self.record(), {}, time.time())
+
+    def test_a_backup_that_rests_is_said_to_and_not_counted_as_one_that_can(self):
+        """It said 现在没有能切的：管家和负责人有 1 个可用备用."""
+        self.chain(chains.CODEX)
+        pool_rules.rest(self.state, "codex", "gpt-5.4", "rate_limited", None, time.time())
+        found = self.view()
+        self.assertNotIn("backup", found)
+        self.assertNotIn("可用备用", found["backup_why"])
+        self.assertRegex(found["backup_why"], "^Codex · .*还在冷却$")
+
+    def test_what_the_page_offers_is_what_the_turns_end_then_goes_on_with(self):
+        """On the backup since the round's first turn was refused, the primary (which a refusal rests not) ran already: offered
+        all the same, the click stopped the turn and nothing went on."""
+        self.chain(chains.CODEX)
+        for number in (1, 2):
+            moved = self.turn_failed(number, "policy_refusal", now=time.time() - 700 + number)
+        self.assertTrue(moved, self.lines[-3:])
+        on_backup = self.record(backend="codex", model="gpt-5.4", retry_of="om_2", retry_of_job_id=2)
+        found = self.view(on_backup)
+        self.assertNotIn("backup", found)
+        self.assertRegex(found["backup_why"], "^Claude Code · .*这一轮已经试过$")
+        self.assertFalse(self.turn_failed(7, "request_hung", backend="codex", model="gpt-5.4", retry_of="om_2", now=time.time()))
+        later = self.record(backend="codex", model="gpt-5.4", job_id=8, message_id="om_8", retry_of=None)
+        self.assertIn("backup", self.view(later))  # Another message's round has not been on it.
+
+    def test_one_look_reads_the_settings_once(self):
+        self.chain(chains.MASO, chains.CODEX)
+        record = self.record()
+        for routes, field in (((chains.MASO, chains.CODEX), "backup"), ((chains.MASO,), "backup_why")):
+            self.chain(*routes)
+            with mock.patch.object(butler_settings, "load", wraps=butler_settings.load) as loads:
+                self.assertIn(field, self.view(record))
+            self.assertEqual(loads.call_count, 1, field)
+
+    def test_the_backup_named_is_the_one_the_turn_then_goes_on_with(self):
         self.chain(chains.MASO)
-        found = silent_switch.view(env, self.state, self.record(), {}, time.time())
+        found = self.view()
         self.assertNotIn("backup", found)
         self.assertIn("管家和负责人没有备用能接手", found["backup_why"])
         self.chain(chains.MASO, chains.CODEX)
-        found = silent_switch.view(env, self.state, self.record(), {}, time.time() + silent_switch.KEPT_SECONDS)
+        found = self.view()
         self.assertIn("gpt-5.4", found["backup"].lower().replace(" ", "-"))
-        self.assertTrue(self.fail(7, "request_hung", now=time.time()))
+        self.assertTrue(self.turn_failed(7, "request_hung", now=time.time()))
         self.assertEqual(self.queued[-1][:2], ("codex", "gpt-5.4"))
         self.assertEqual(self.running()[0], "codex")
 
     def test_a_turn_of_a_model_that_is_no_longer_the_setting_is_offered_none(self):
         self.chain(chains.CODEX)
-        env = SimpleNamespace(topics=SimpleNamespace(runtime=self.app.runtime, apps=self.apps), runtime=self.app.runtime)
-        found = silent_switch.view(env, self.state, self.record(model="claude-sonnet-4-6"), {}, time.time())
-        self.assertEqual(found["backup_why"], silent_switch.NOT_ACTIVE)
+        self.assertEqual(self.view(self.record(model="claude-sonnet-4-6"))["backup_why"], silent_switch.NOT_ACTIVE)
 
 
 if __name__ == "__main__":

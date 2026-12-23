@@ -18,7 +18,8 @@ from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import (JOB_STOP_ACTION_KIND, MEMBER, RECALLED, STOP_SOURCES, SWITCHED, carry_device, context_for_job, find_job_record,
-                             owner_stopped, parse_job_stop_action_value, transition_job_record, upsert_job_record)
+                             job_key, owner_stopped, parse_job_stop_action_value, transition_job_record, update_job_record_if,
+                             upsert_job_record)
 from covey.core.metrics import mark
 from covey.core.model_settings import recorded_work_mode, strict_recorded_model_settings
 from covey.core.model_policy import retried_line
@@ -789,6 +790,12 @@ class TaskControls(Redelivery):
         if job_id <= 0:
             return False
         job = self.runtime.jobs.find(job_id, action.get("message_id") or "")
+        if job is None and action.get("silence") == "1":
+            # 切备用重试 of a turn that is not run here (any more): taken back, or its page would say it is switching for good.
+            update_job_record_if(ctx.state_dir, job_key(action.get("message_id") or "", job_id),
+                                 lambda r: r.get("status") == "running", **{first_output.SWITCH: None})
+            self.runtime.log(f"silent switch of job=#{job_id} dropped: not running here")
+            return True
         if job is None and quiet:
             if not recalled:
                 self.runtime.log(f"job stop from the page: #{job_id} not running nor queued here")

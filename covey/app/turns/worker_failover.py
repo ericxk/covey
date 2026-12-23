@@ -22,6 +22,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from covey.app.availability import Mode
 from covey.app.binding import STALE_CARD, busy_reason, switch_topic
 from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
@@ -63,11 +64,11 @@ def trouble_words(why) -> str:
     return TROUBLE[why] if why in TROUBLE else TROUBLE["backup_unavailable"]
 
 
-def trouble(topics, state_dir, record, target, now=None) -> str:
+def trouble(topics, state_dir, record, target, now=None, mode: Mode = "preflight") -> str:
     """Why ``target`` cannot take the topic now (a key of TROUBLE, or the backend's refusal), '' when it can: its Harness is
     enabled, its route does not rest (core/worker_failover.py rest), and app/turns/scheduler_failover.py
     ``backup_usable`` lets it start (app/availability.py ``evaluate``: another Harness's provider not known unusable
-    now, its route and gateway there, its quota not held, its backend not refusing such a turn)."""
+    now, its route and gateway there, its quota not held, its backend not refusing such a turn; ``mode`` as there)."""
     app = topics.apps.get(target.harness)
     if app is None:
         return "backup_harness_off"
@@ -76,15 +77,15 @@ def trouble(topics, state_dir, record, target, now=None) -> str:
     # A lead's backup takes the Bridge's tools as its own model does (core/butler.py Traits requires_bridge_tools).
     tools = butler.traits_at(state_dir, record.get("topic_id"), record.get("chat_id")).requires_bridge_tools
     ok, why = backup_usable(state_dir, app, pool_rules.triple(target), runtime=topics.runtime, tools=tools,
-                            other=target.harness != record.get("backend"), now=now)
+                            other=target.harness != record.get("backend"), now=now, mode=mode)
     return "" if ok else why
 
 
-def pick_candidate(topics, state_dir, record, candidates, now=None) -> tuple:
-    """Walk ``candidates`` in priority order and return ``(first_usable, '')``, else ``(None, first_reason)``."""
+def pick_candidate(topics, state_dir, record, candidates, now=None, mode: Mode = "preflight") -> tuple:
+    """Walk ``candidates`` in priority order and return ``(first_usable, '')``, else ``(None, first_reason)`` (``trouble``)."""
     first_why = ""
     for candidate in candidates:
-        why = trouble(topics, state_dir, record, candidate, now)
+        why = trouble(topics, state_dir, record, candidate, now, mode)
         if not why:
             return candidate, ""
         if not first_why:

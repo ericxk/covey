@@ -400,12 +400,14 @@ def drop_alert(state_dir, job_key: str) -> None:
             write_json(path(state_dir), saved, ensure_ascii=False, indent=1)
 
 
-def lasting(state_dir, harness: str, model: str, record: dict, code: str, *, claude_snapshot=None, now=None) -> tuple[bool, str]:
+def lasting(state_dir, harness: str, model: str, record: dict, code: str, *, claude_snapshot=None, asked="",
+            now=None) -> tuple[bool, str]:
     """Whether the failed turn ``record`` (``code`` its failure's, core/failure.py failure_code) says the route ``(harness,
     model)`` itself is out for a while, and why: its own quota spent or its limit held on, a request that hung, the second
     server fault in a row (this turn was itself the automatic retry after one, ``auto_fault``, or the pool's streak has two),
-    or the second safety refusal within the hour. The one reading for the butler, the leads (app/turns/scheduler_failover.py)
-    and ordinary topics (core/worker_failover.py ``decide``), whatever they then move to."""
+    or the second message refused for safety within the hour (``asked``: the key of the message's first turn, so its retries,
+    the built-in one on an older model too, count once with it). The one reading for the butler, the leads
+    (app/turns/scheduler_failover.py) and ordinary topics (core/worker_failover.py ``decide``), whatever they then move to."""
     now = time.time() if now is None else now
     job_key = str((record["key"] if "key" in record else record.get("message_id", "")) or "")
     pool_key = pool_identity(state_dir, harness, model)["key"]
@@ -414,11 +416,13 @@ def lasting(state_dir, harness: str, model: str, record: dict, code: str, *, cla
             return True, "repeated_server_fault"
         return False, "single_server_fault"
     if code in REFUSALS:
-        held = note_hit(state_dir, pool_key + REFUSAL, job_key, now, REFUSAL_WINDOW) >= REFUSAL_STREAK
+        held = note_hit(state_dir, pool_key + REFUSAL, asked or job_key, now, REFUSAL_WINDOW) >= REFUSAL_STREAK
         return (True, "repeated_refusal") if held else (False, "single_refusal")
     if code not in ("quota_exhausted", "rate_limited", "request_hung"):
         return False, f"unsupported_code:{code or 'none'}"
-    matched, why = error_matches_active_pool(state_dir, harness, model, record, claude_snapshot=claude_snapshot, now=now)
+    # What the accounts have left tells whose a limit was; it says nothing of a request that hung.
+    matched, why = error_matches_active_pool(state_dir, harness, model, record, now=now,
+                                             claude_snapshot=None if code == "request_hung" else claude_snapshot)
     if not matched:
         return False, why
     if code != "rate_limited":

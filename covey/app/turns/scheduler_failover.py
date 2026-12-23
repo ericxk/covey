@@ -59,12 +59,13 @@ BACKUP_WHY = {"retired_provider": "backup_model_unavailable", "missing_gateway":
               availability.GATEWAY_NOT_READY: "backup_gateway_not_ready", availability.QUOTA_HELD: "backup_quota_held"}
 
 
-def backup_usable(state_dir, target_app, backup: dict, *, runtime=None, tools=True, other=False, now=None) -> tuple[bool, str]:
+def backup_usable(state_dir, target_app, backup: dict, *, runtime=None, tools=True, other=False, now=None,
+                  mode: availability.Mode = "preflight") -> tuple[bool, str]:
     """Whether ``backup`` ({harness, model, effort}) may take the turn now, and why not: it takes Bridge tools when
     ``tools`` (a scheduler role's; an ordinary topic's backup, app/turns/worker_failover.py, needs none), and
-    app/availability.py ``evaluate`` lets it start, asked now: as a ``failover`` onto ``other`` Harness than the failed
-    turn's (the watch's preflight and the recent failures of its provider count), else as a ``backup`` (route, gateway,
-    quota, the backend's own refusal)."""
+    app/availability.py ``evaluate`` lets it start: as a ``failover`` onto ``other`` Harness than the failed turn's (its
+    program, its sign-in and the recent failures of its provider count), else as a ``backup`` (route, gateway, quota, the
+    backend's own refusal). ``mode``: "preflight" before a turn moves, "fast" where a page only shows which it would be."""
     model = str(backup.get("model") or "")
     if tools and not butler_harness.takes_tools(target_app, model=model, state_dir=state_dir):
         return False, "backup_no_bridge_tools"
@@ -72,7 +73,7 @@ def backup_usable(state_dir, target_app, backup: dict, *, runtime=None, tools=Tr
     probe_ctx = (dataclasses.replace(base_ctx, state_dir=Path(state_dir), model=model, effort=backup.get("effort") or "")
                  if base_ctx is not None and dataclasses.is_dataclass(base_ctx) else None)
     found = availability.evaluate(state_dir, backup["harness"], model, runtime=runtime, ctx=probe_ctx,
-                                  backend=getattr(target_app, "backend", None), mode="preflight",
+                                  backend=getattr(target_app, "backend", None), mode=mode,
                                   caller="failover" if other else "backup", now=now)
     if found.usable:
         return True, ""
@@ -222,7 +223,12 @@ def _wake_web(gateway, topic_id: str = "", chat_id: str = "") -> None:
 STUCK_WHY = {**butler_harness.ROUTE_WHY, "backup_no_bridge_tools": butler_harness.ROUTE_WHY[butler_harness.NO_TOOLS],
              "backup_resting": "刚出过限流或故障，还在冷却", "backup_model_unavailable": "网关没装好或供应商已下线",
              "backup_gateway_not_ready": "网关还没准备好", "backup_quota_held": "网关额度用完了",
-             "backup_unavailable": "刚失败过或没登录", "tried": "先前已经停下"}
+             "backup_unavailable": "刚失败过或没登录", "tried": "这一轮已经试过"}
+
+
+def why_words(reason: str) -> str:
+    """Why a route cannot take over (``next_backup``'s reasons) in the owner's words."""
+    return assist_records.words(reason[len(REFUSED):]) if reason.startswith(REFUSED) else STUCK_WHY.get(reason, "现在用不了")
 
 
 def stuck_text(apps, primary: dict, running: dict, routes: list, code: str, tried: dict, reset_at=None) -> str:
@@ -237,9 +243,8 @@ def stuck_text(apps, primary: dict, running: dict, routes: list, code: str, trie
         if (route["harness"], route["model"]) in said:
             continue
         said.add((route["harness"], route["model"]))
-        reason = tried.get((route["harness"], route["model"]), "tried")
-        words = assist_records.words(reason[len(REFUSED):]) if reason.startswith(REFUSED) else STUCK_WHY.get(reason, "现在用不了")
-        lines.append(f"- {name} {_label_of(route, apps)}：{words}")
+        reason = tried.get((route["harness"], route["model"]))
+        lines.append(f"- {name} {_label_of(route, apps)}：{why_words(reason) if reason else '先前已经停下'}")
     lines.append("没做完的那条消息还在原处，可以稍后重试。要马上恢复：在网页设置「模型」里换个主模型，或在「自动备用」里补一个能接 Bridge 工具的模型。")
     return "\n".join(lines)
 
@@ -260,25 +265,29 @@ def note_backups(runtime, state_dir, apps) -> dict:
     return report
 
 
-def next_backup(state_dir, apps, primary: dict, running: dict, on_backup: bool, *, runtime=None, ran=(), now=None) -> tuple:
+def next_backup(state_dir, apps, primary: dict, running: dict, on_backup: bool, *, runtime=None, ran=(), now=None,
+                settings=None, mode: availability.Mode = "preflight") -> tuple:
     """The backup {harness, model, effort} the butler's and the leads' turns move to from ``running`` (the primary, or with
     ``on_backup`` a backup already), None when none can take over; and why each route looked at cannot ({(harness, model): a key of
     STUCK_WHY, or a backend's refusal}). The saved routes in order (app/butler_harness.py ``backup_routes``), past those that
     ran already (``ran``: "tried"), on ``running``'s own pool, resting after a failure, or refused by ``backup_usable`` now.
-    Off a backup of the 备用池, the primary is what is left after them, once it no longer rests."""
-    pool = butler_settings.load(state_dir).worker_failover
-    unified = bool(pool.enabled and pool.chain)
-    order = butler_harness.backup_routes(state_dir, apps)
+    Off a backup of the 备用池, the primary is what is left after them, once it no longer rests. ``settings``: as
+    app/butler_harness.py ``configured`` takes them; ``mode``: as ``backup_usable`` does."""
+    settings = settings or butler_settings.load(state_dir)
+    unified = bool(settings.worker_failover.enabled and settings.worker_failover.chain)
+    order = butler_harness.backup_routes(state_dir, apps, settings=settings)
     if unified and on_backup and all((row["harness"], row["model"]) != (primary["harness"], primary["model"]) for row in order):
         order.append({**primary, "why": ""})
     here = (running["harness"], running["model"])
     here_pool = core_failover.pool_identity(state_dir, *here)["key"]
-    found = dict.fromkeys(ran, "tried")
+    found = {}
     for row in order:
         route = (row["harness"], row["model"])
         if route == here or route in found:
             continue
-        if row["why"]:
+        if route in ran:
+            why = "tried"
+        elif row["why"]:
             why = row["why"]
         elif here_pool and core_failover.pool_identity(state_dir, *route)["key"] == here_pool:
             why = butler_harness.SAME_POOL
@@ -286,7 +295,7 @@ def next_backup(state_dir, apps, primary: dict, running: dict, on_backup: bool, 
             why = "backup_resting"
         else:
             usable, why = backup_usable(state_dir, apps[row["harness"]], row, runtime=runtime,
-                                        other=row["harness"] != running["harness"], now=now)
+                                        other=row["harness"] != running["harness"], now=now, mode=mode)
             if usable:
                 return {key: row[key] for key in ("harness", "model", "effort")}, found
         found[route] = why
@@ -296,7 +305,8 @@ def next_backup(state_dir, apps, primary: dict, running: dict, on_backup: bool, 
 def suggested_backup(state_dir, apps, choices, runtime=None) -> dict | None:
     """A backup {harness, model, effort} the owner could add for the butler and the leads when none can take over: the first
     model of the menu (``choices``), the Harnesses in the butler's order, that takes the Bridge's tools on another pool than
-    the primary's and can start now; None when this machine has none. Only offered: nothing is switched to it unsaved."""
+    the primary's and can start as far as the Bridge knows (the page waits on no check of it); None when this machine has
+    none. Only offered: nothing is switched to it unsaved."""
     primary = butler_harness.configured(state_dir, apps)
     if not primary:
         return None
@@ -309,7 +319,8 @@ def suggested_backup(state_dir, apps, choices, runtime=None) -> dict | None:
         if pool in seen:
             continue
         seen.add(pool)  # One model asked of each pool: the others stand or fall with it.
-        if found["harness"] in apps and backup_usable(state_dir, apps[found["harness"]], found, runtime=runtime, other=True)[0]:
+        if found["harness"] in apps and backup_usable(state_dir, apps[found["harness"]], found, runtime=runtime, other=True,
+                                                        mode="fast")[0]:
             return found
     return None
 
@@ -367,15 +378,16 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
     refusal = code in core_failover.REFUSALS
     if owner_stopped(record) or (not refusal and (record.get("status") != "failed" or record.get("retried_by"))):
         return False
-    pool = butler_settings.load(state_dir).worker_failover
+    settings = butler_settings.load(state_dir)
+    pool = settings.worker_failover
     if refusal and not (pool.enabled and pool.on_refusal):
         return False
-    primary = butler_harness.configured(state_dir, apps)
-    routes = butler_harness.backup_routes(state_dir, apps)
+    primary = butler_harness.configured(state_dir, apps, settings)
+    routes = butler_harness.backup_routes(state_dir, apps, settings=settings)
     if not primary or not routes:
         return False
     unified_chain = bool(pool.enabled and pool.chain)
-    active_state = butler_harness.active_failover(state_dir, apps, primary)
+    active_state = butler_harness.active_failover(state_dir, apps, primary, settings)
     running = active_state["backup"] if active_state is not None else primary
     active_harness = str(running.get("harness") or primary["harness"]).strip()
     active_model = str(running.get("model") or primary["model"]).strip()
@@ -396,13 +408,14 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
             return False
     now_ts = time.time() if now is None else now
     claude_snap = None
-    if active_harness == "claude" and not refusal and quota_failure.own_login(ctx, "claude"):
+    if active_harness == "claude" and code in ("quota_exhausted", "rate_limited") and quota_failure.own_login(ctx, "claude"):
         try:
             claude_snap = quota_failure.snapshot(ctx, now_ts)
         except Exception as exc:  # noqa: BLE001 - best-effort snapshot lookup
             runtime.log(f"scheduler failover snapshot lookup failed: {type(exc).__name__}")
-    lasts, why = core_failover.lasting(state_dir, active_harness, active_model, record, code,
-                                       claude_snapshot=claude_snap, now=now_ts)
+    turns = pool_rules.chain(state_dir, record)  # This round's, back to its message's first.
+    lasts, why = core_failover.lasting(state_dir, active_harness, active_model, record, code, claude_snapshot=claude_snap,
+                                       asked=str(turns[-1].get("retry_of") or turns[-1]["key"]), now=now_ts)
     if not lasts:
         if why != "unsupported_code:none":
             runtime.log(f"scheduler failover skipped role={role} job=#{job.job_id}: {why}")
@@ -416,8 +429,9 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
         pool_rules.rest(state_dir, active_harness, active_model, code, reset_at, now_ts)
     active_pool = core_failover.pool_identity(state_dir, active_harness, active_model)["key"]
     # The routes this round ran on already: each is tried once at most, so a round walks the chain down and never back.
-    ran = {(str(turn.get("backend") or ""), str(turn.get("model") or "")) for turn in pool_rules.chain(state_dir, record)}
-    backup, tried = next_backup(state_dir, apps, primary, running, active_state is not None, runtime=runtime, ran=ran, now=now_ts)
+    ran = {(str(turn.get("backend") or ""), str(turn.get("model") or "")) for turn in turns}
+    backup, tried = next_backup(state_dir, apps, primary, running, active_state is not None, runtime=runtime, ran=ran,
+                                now=now_ts, settings=settings)
     target_app = apps.get(backup["harness"]) if backup is not None else None
     if backup is None or target_app is None:
         runtime.log(f"scheduler failover backup unusable role={role} job=#{job.job_id} ({why}): "

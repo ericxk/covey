@@ -43,6 +43,7 @@ import types
 from dataclasses import dataclass
 from pathlib import Path
 
+import covey.core.env as cenv
 from covey.core import plugin_cache, plugin_manifest, plugin_store
 from covey.core.state import ensure_private_dir
 
@@ -167,15 +168,31 @@ def _found(paths: plugin_store.PluginPaths) -> _Found:
     return plugin_cache.kept(("model_gateways", paths), lambda: _build(paths))
 
 
+_home = None  # (COVEY_DATA_HOME as it says, monotonic until when, the paths): ``_paths``.
+
+
+def _paths() -> plugin_store.PluginPaths:
+    """``plugin_store.resolve_paths()``, kept as long as the files' own stats are (core/plugin_cache.py STAT_REUSE_SECONDS) while
+    COVEY_DATA_HOME says the same: resolving it looks at every folder above it, and one look at the backups asks a dozen
+    times (over a hundred lstats, 2 of the 2.5 s it took beside four busy threads)."""
+    global _home
+    named, now, kept = cenv.get("COVEY_DATA_HOME", ""), time.monotonic(), _home
+    if kept is not None and named and kept[0] == named and now < kept[1]:
+        return kept[2]
+    paths = plugin_store.resolve_paths()
+    _home = (named, now + plugin_cache.STAT_REUSE_SECONDS, paths)
+    return paths
+
+
 def contributed(paths: plugin_store.PluginPaths | None = None) -> tuple:
     """The enabled plugins' gateway entries (``mode`` ``gateway``) as Contributed, in plugin id order; the same tuple until
     a plugin file changes."""
-    return _found(paths if paths is not None else plugin_store.resolve_paths()).gateways
+    return _found(paths if paths is not None else _paths()).gateways
 
 
 def turn_relays(paths: plugin_store.PluginPaths | None = None) -> tuple:
     """The enabled plugins' Claude Code turn relays, in plugin id order."""
-    return _found(paths if paths is not None else plugin_store.resolve_paths()).relays
+    return _found(paths if paths is not None else _paths()).relays
 
 
 def _build(paths: plugin_store.PluginPaths) -> _Found:

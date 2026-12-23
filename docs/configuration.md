@@ -235,7 +235,7 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
 
 ### 受限自动备用
 
-默认关，在网页设置「模型」的「受限自动备用」区开启，管家、专项负责人和普通话题共用一张列表，不是环境变量。存在 `main-thread.json` 的 `worker_failover`：`enabled`（总开关）、`on_refusal`（安全拒答时自动交接：普通话题一次就换，管家和负责人一小时内两次才换）、`chain`（最多 8 条有序优先级列表，每条 `{"harness", "model", "effort"}`，`effort` 留空是模型默认；旧配置里的 `fallback` 与 `rules` 兼容读取）；全关且无列表时不写这个键。开启后，遇到持续限流、额度用完或上游连续两次出错时，按优先级自上而下选第一条非当前失败池、不在冷却中且当前可用的备用模型继续处理这一轮；管家和负责人只用支持 Bridge 工具、Harness 已启用、和主模型不同额度的备用，按顺位逐个试；一条都没有时设置页、`covey_doctor.py` 和保存回执会说明，主模型和备用都不行时给用户发一条说明。普通话题同一轮最多自动换一次，跨引擎且写仓有未提交改动时只在卡上提醒核对、不自动换；开启后，失败卡和安全拒答卡提供「用备用模型接着做」。冷却线路统一记在 `<状态目录>/worker-failover.json`。实现和护栏见[中断与恢复卡](architecture.md#中断与恢复卡)。
+默认关，在网页设置「模型」的「受限自动备用」区开启，管家、专项负责人和普通话题共用一张列表，不是环境变量。存在 `main-thread.json` 的 `worker_failover`：`enabled`（总开关）、`on_refusal`（安全拒答时自动交接：普通话题一次就换，管家和负责人一小时内有两条消息被拒才换，同一条消息的重试只算一次）、`chain`（最多 8 条有序优先级列表，每条 `{"harness", "model", "effort"}`，`effort` 留空是模型默认；旧配置里的 `fallback` 与 `rules` 兼容读取）；全关且无列表时不写这个键。开启后，遇到持续限流、额度用完或上游连续两次出错时，按优先级自上而下选第一条非当前失败池、不在冷却中且当前可用的备用模型继续处理这一轮；管家和负责人只用支持 Bridge 工具、Harness 已启用、模型没有失效、和主模型不同额度的备用，按顺位逐个试；一条都没有时设置页、`covey_doctor.py` 和保存回执会说明，主模型和备用都不行时给用户发一条说明。普通话题同一轮最多自动换一次，跨引擎且写仓有未提交改动时只在卡上提醒核对、不自动换；开启后，失败卡和安全拒答卡提供「用备用模型接着做」。冷却线路统一记在 `<状态目录>/worker-failover.json`。实现和护栏见[中断与恢复卡](architecture.md#中断与恢复卡)。
 
 ### 整理专项
 
@@ -532,7 +532,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 
 | 环境变量 | 谁读 | 默认 | 弃用 |
 | --- | --- | --- | --- |
-| `COVEY_DATA_HOME` | `core/paths.py`、`app/unified.py`（插件数据根）、`core/app_manifest.py`（`plugin_paths_for`：留下的插件目录按它分开记）、`service/doctor.py`（诊断里自托管网页的数据根）、`service/web_selfhost.py`（`wanted`：自托管网页的数据放它下面的 `web/`）、`service/browser_host.py`（`wanted`：常驻浏览器在它下面的 `web-browser/`，Playwright 的解释器也按它找）、`core/devices.py`（找 `devices.json`）、`core/extensions.py`（找本部署启用、停用的扩展 `extensions/enabled`）、`service/manager.py`（`install_record`：换主目录时一起改的 `install.json` 在哪个数据根，读服务清单里的值） | 按 [数据目录](operations.md#数据目录) 推算 | 否 |
+| `COVEY_DATA_HOME` | `core/paths.py`、`app/unified.py`（插件数据根）、`core/app_manifest.py`（`plugin_paths_for`：留下的插件目录按它分开记）、`service/doctor.py`（诊断里自托管网页的数据根）、`service/web_selfhost.py`（`wanted`：自托管网页的数据放它下面的 `web/`）、`service/browser_host.py`（`wanted`：常驻浏览器在它下面的 `web-browser/`，Playwright 的解释器也按它找）、`core/devices.py`（找 `devices.json`）、`core/extensions.py`（找本部署启用、停用的扩展 `extensions/enabled`）、`core/plugin_gateways.py`（`_paths`：值没变时一秒内不重复解析这个目录）、`service/manager.py`（`install_record`：换主目录时一起改的 `install.json` 在哪个数据根，读服务清单里的值） | 按 [数据目录](operations.md#数据目录) 推算 | 否 |
 | `COVEY_WORKTREE_ROOT` | `core/paths.py`（`worktree_root`、`worktree_root_override`）、`core/workspaces.py`、`core/topic_repos.py`、`core/maintenance_rules.py` | `<数据根>/worktrees`；设了后话题 worktree 与只读镜像落到该目录（如大容量数据卷） | 否 |
 | `COVEY_TMPDIR` | `core/paths.py`（`tmpdir`、`tmpdir_override`）、`core/local_paths.py`（`runtime_tmp`、`deploy_tmp`）、`service/manager.py`、`core/home.py`、`core/maintenance_rules.py` | `<状态目录>/tmp`；设了后服务与任务进程的 `TMPDIR`/`TMP`/`TEMP` 落到该本地目录并纳入维护清理 | 否 |
 | `COVEY_SERVICE_ROOT` | `core/paths.py`、`core/maintenance_rules.py`、`hub/state_bridge.py` | `<数据根>/bridge-services` | 否 |

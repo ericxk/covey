@@ -1491,15 +1491,11 @@ class WebSettings:
                 "resting": resting, "scheduler": {**report, **({"suggest": suggest} if suggest is not None else {})}}
 
     def _legacy_fallback_for(self, enabled: bool, chain: tuple) -> butler_settings.FallbackChoice:
-        """Conservative legacy ``fallback`` mirror for rollback safety: first route whose Harness takes Bridge tools
-        while enabled, else cleared so an older release never switches unexpectedly."""
-        if not enabled or not chain:
-            return butler_settings.FallbackChoice()
-        apps = self.apps()
-        for route in chain:
-            if butler_harness.takes_tools(apps.get(route.harness), model=route.model, state_dir=self.env.state_dir):
-                return butler_settings.FallbackChoice(route.harness, route.model, route.effort)
-        return butler_settings.FallbackChoice()
+        """Conservative legacy ``fallback`` mirror for rollback safety: the first route the butler and the leads can use
+        (app/butler_harness.py ``judged``) while enabled, else cleared so an older release never switches unexpectedly."""
+        judged = butler_harness.judged(self.env.state_dir, self.apps(), chain) if enabled else ()
+        return next((butler_settings.FallbackChoice(route.harness, route.model, route.effort)
+                     for route, verdict in zip(chain, judged) if not verdict["why"]), butler_settings.FallbackChoice())
 
     def apply_worker(self, ctx, kind, option) -> str:
         """A row of 受限自动备用 (settings_rows.WORKER_KINDS): toggle switch, priority chain JSON (or legacy mapping

@@ -87,7 +87,7 @@ export const SilenceActions: React.FC<{
       {desktop ? (
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger render={trigger} />
-          <PopoverContent side="top" align="start" title={DIAGNOSIS_TITLE} className="sil-pop">{body}</PopoverContent>
+          <PopoverContent side="bottom" align="start" title={DIAGNOSIS_TITLE} className="sil-pop">{body}</PopoverContent>
         </Popover>
       ) : (
         <>

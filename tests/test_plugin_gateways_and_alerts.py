@@ -164,6 +164,24 @@ class PluginGatewayTests(InstalledPlugin):
         plugin_store.upsert_installed(self.paths, "nimbus", {"enabled": False, "current_version": "1.0.0"})
         self.assertIsNone(gateways.named("nimbus"))
 
+    def test_the_data_home_is_resolved_once_for_the_questions_of_one_look_and_a_changed_one_at_once(self):
+        """Each question of the gateways looked at every folder above the data home again."""
+        self.install(manifest())
+        with mock.patch.object(plugin_store, "resolve_paths", wraps=plugin_store.resolve_paths) as resolved:
+            found = [plugin_gateways.contributed() for _ in range(5)]
+            self.assertEqual(len(found[0]), 1)
+            self.assertTrue(all(each is found[0] for each in found))
+            self.assertLessEqual(resolved.call_count, 1)
+            plugin_store.upsert_installed(self.paths, "nimbus", {"enabled": False, "current_version": "1.0.0"})
+            self.assertEqual(plugin_gateways.contributed(), ())  # What the plugin files say is not kept with it.
+            with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(self.root / "other")}):
+                plugin_gateways.contributed()
+                self.assertEqual(plugin_gateways._paths().data_home, (self.root / "other").resolve())
+            with mock.patch.object(plugin_gateways.time, "monotonic", return_value=time.monotonic() + plugin_cache.STAT_REUSE_SECONDS + 1):
+                before = resolved.call_count
+                self.assertEqual(plugin_gateways._paths().data_home, (self.root / "data").resolve())
+                self.assertEqual(resolved.call_count, before + 1)
+
     def test_a_plugin_gateway_never_takes_a_name_another_source_has(self):
         self.install(manifest())
         row = {"base_url": "https://api.other.example", "key_env": "OTHER_KEY", "prefix": "other/"}
