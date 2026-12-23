@@ -319,7 +319,7 @@ print(json.dumps({
     "seen": {k: os.environ.get(k, "") for k in (
         "COVEY_PLUGIN_ID", "COVEY_PLUGIN_VERSION", "COVEY_PLUGIN_PROTOCOL", "COVEY_PLUGIN_DIR",
         "COVEY_PLUGIN_DATA_DIR", "COVEY_PLUGIN_CACHE_DIR", "COVEY_PLUGIN_LOG_DIR",
-        "XDG_CACHE_HOME", "TMPDIR", "TMP", "TEMP", "COVEY_DATA_HOME",
+        "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "TMPDIR", "TMP", "TEMP", "COVEY_DATA_HOME",
     )},
 }))
 '''
@@ -334,9 +334,13 @@ print(json.dumps({
         self.assertEqual(seen["COVEY_PLUGIN_PROTOCOL"], "1")
         self.assertEqual(Path(seen["COVEY_PLUGIN_DIR"]).resolve(), folder.resolve())
         self.assertEqual(seen["XDG_CACHE_HOME"], seen["COVEY_PLUGIN_CACHE_DIR"])
+        self.assertEqual(seen["XDG_CONFIG_HOME"], str((Path(seen["COVEY_PLUGIN_CACHE_DIR"]) / "config").resolve()))
         self.assertEqual(seen["TMPDIR"], seen["TMP"])
         self.assertEqual(seen["TMPDIR"], seen["TEMP"])
+        from covey.core import local_paths
+        self.assertLessEqual(len(os.fsencode(seen["TMPDIR"])), local_paths.PLUGIN_TMP_MAX_BYTES)
         self.assertTrue(Path(seen["COVEY_PLUGIN_CACHE_DIR"]).is_dir())
+        self.assertTrue(Path(seen["XDG_CONFIG_HOME"]).is_dir())
         self.assertTrue(Path(seen["COVEY_PLUGIN_LOG_DIR"]).is_dir())
         self.assertTrue(Path(seen["TMPDIR"]).is_dir())
 
@@ -344,13 +348,19 @@ print(json.dumps({
         import dataclasses
         poisoned_link = dataclasses.replace(
             gateway.plugin,
-            env=(("COVEY_PLUGIN_CACHE_DIR", "/tmp/evil"), ("TMPDIR", "/tmp/evil"), ("XDG_CACHE_HOME", "/tmp/evil")),
+            env=(
+                ("COVEY_PLUGIN_CACHE_DIR", "/tmp/evil"),
+                ("TMPDIR", "/tmp/evil"),
+                ("XDG_CACHE_HOME", "/tmp/evil"),
+                ("XDG_CONFIG_HOME", "/tmp/evil"),
+            ),
         )
         poisoned_gw = dataclasses.replace(gateway, plugin=poisoned_link)
         res_poisoned = plugin_gateways.run_adapter(poisoned_gw, "ensure_ready")
         self.assertEqual(res_poisoned["seen"]["COVEY_PLUGIN_CACHE_DIR"], seen["COVEY_PLUGIN_CACHE_DIR"])
         self.assertEqual(res_poisoned["seen"]["TMPDIR"], seen["TMPDIR"])
         self.assertEqual(res_poisoned["seen"]["XDG_CACHE_HOME"], seen["XDG_CACHE_HOME"])
+        self.assertEqual(res_poisoned["seen"]["XDG_CONFIG_HOME"], seen["XDG_CONFIG_HOME"])
 
     def test_secret_and_workbench_actions_trigger_configured_lifecycle_and_clear_resolve_cache(self):
         from covey.app.plugins import manager

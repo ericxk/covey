@@ -33,7 +33,7 @@ import unittest
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parents[1]
-PREFIX = "covey-test-dirs-"  # One per run; each of its test processes has a directory in it.
+PREFIX = "covey-td-"  # One per run; each of its test processes has a directory in it.
 XDG = ("XDG_STATE_HOME", "XDG_CACHE_HOME")
 KEPT_SECONDS = 86400  # A directory this old is of a run that was killed.
 WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT
@@ -49,7 +49,7 @@ class RealDirectoryWritten(AssertionError):
 
 
 def _variables(directory) -> dict:
-    return {name: str(Path(directory) / leaf) for name, leaf in zip(XDG, ("state", "cache"))}
+    return {name: str(Path(directory) / leaf) for name, leaf in zip(XDG, ("s", "c"))}
 
 
 def _used(directory, local_paths) -> bool:
@@ -68,7 +68,7 @@ def isolate() -> None:
     real = tuple(f"{root}/" for root in (plain.state_root, plain.cache_root))
     run = Path(os.environ.get(XDG[0]) or "/").parent.parent
     if run.name.startswith(PREFIX) and run.is_dir():  # Started by a test process, which removes this too if we are killed.
-        directory = made = Path(tempfile.mkdtemp(dir=run))
+        directory = made = Path(tempfile.mkdtemp(prefix="", dir=run))
     else:
         # The shortest first: a Unix socket's path, some are in there, is 107 characters at most.
         places = ("/var/tmp", tempfile.gettempdir(), os.environ.get("BRIDGE_TEST_EXEC_TMPDIR"))
@@ -82,7 +82,7 @@ def isolate() -> None:
                 if stat.st_uid == os.getuid() and time.time() - stat.st_mtime > KEPT_SECONDS:
                     shutil.rmtree(old, ignore_errors=True)
         made = Path(tempfile.mkdtemp(prefix=PREFIX, dir=base))
-        directory = Path(tempfile.mkdtemp(dir=made))
+        directory = Path(tempfile.mkdtemp(prefix="", dir=made))
     own.update(_variables(directory))
     os.environ.update(own)
     atexit.register(_leave, made, os.getpid())
@@ -146,7 +146,7 @@ def _folders() -> set[Path]:
     """What Covey has made so far in this process's own directory: a folder per state directory or data home, which the
     caches have at the top and in ``tmp`` and ``deploy-tmp`` (core/local_paths.py runtime_tmp, deploy_tmp)."""
     state, cache = (Path(own[name]) / "covey" for name in XDG)
-    return {*state.glob("*/*"), *cache.glob("*"), *cache.glob("tmp/*"), *cache.glob("deploy-tmp/*")}
+    return {*state.glob("*/*"), *cache.glob("*"), *cache.glob("t/*"), *cache.glob("tmp/*"), *cache.glob("deploy-tmp/*")}
 
 
 def _check_alone(module, before) -> None:

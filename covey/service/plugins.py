@@ -470,9 +470,10 @@ def _cli_login(paths: plugin_store.PluginPaths, plugin_id: str, as_json: bool = 
 
     data_dir = paths.plugin_data_dir(plugin_id)
     cache_dir = paths.plugin_cache_dir(plugin_id)
+    tmp_dir = paths.plugin_tmp_dir(plugin_id)
     log_dir = paths.plugin_log_dir(plugin_id)
     child_env = plugin_rpc.build_plugin_env(
-        plugin_id, version, vdir, data_dir, data_dir / ".home", cache_dir=cache_dir, log_dir=log_dir,
+        plugin_id, version, vdir, data_dir, data_dir / ".home", cache_dir=cache_dir, log_dir=log_dir, tmp_dir=tmp_dir,
     )
     protected = [paths.data_home, *([paths.state_dir] if paths.state_dir is not None else [])]
     host_pairs, refused = plugin_manifest.resolve_host_dirs(manifest.permissions.host_dirs, Path.home(), protected)

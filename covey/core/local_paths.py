@@ -31,6 +31,9 @@ _LOG = logging.getLogger(__name__)
 
 MIN_FALLBACK_BYTES = 1 << 30  # 1 GiB preferred floor for /var/tmp fallback.
 WARN_TMPFS_FALLBACK = "local_fallback_tmpfs"
+# Keep plugin TMPDIR short enough for AF_UNIX sockets (e.g. Chromium's
+# ``/org.chromium.Chromium.XXXXXX/SingletonSocket``, +45..46 bytes) under Linux's 108-byte and macOS's 104-byte limits.
+PLUGIN_TMP_MAX_BYTES = 58
 _TASK_XDG_LEAVES = frozenset({"cache", "tmp", "state"})
 _DIR_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
@@ -232,6 +235,16 @@ def prepare_local_dir(path: Path | str, probe_write: bool = False) -> Path:
     target = Path(path)
     if not target.is_absolute():
         target = target.resolve()
+    return ensure_private_dir(target, allow_unsticky_parent=True, probe_write=probe_write)
+
+
+def prepare_plugin_tmp_dir(path: Path | str, probe_write: bool = False) -> Path:
+    """Create and verify a plugin short ``TMPDIR`` (``0700``, owner match and ``O_NOFOLLOW`` on parent bucket and leaf)."""
+    target = Path(os.path.abspath(os.fspath(path)))
+    parent = target.parent
+    if parent != target and (parent.name.startswith("covey-t-u") or parent.name == "t"):
+        allow_unsticky = parent.parent not in (Path("/var/tmp"), Path("/private/var/tmp"))
+        ensure_private_dir(parent, allow_unsticky_parent=allow_unsticky, probe_write=False)
     return ensure_private_dir(target, allow_unsticky_parent=True, probe_write=probe_write)
 
 
@@ -493,14 +506,54 @@ def plugin_cache_dir(
     return resolved.cache_root / f"plugins-{data_key(data_home)}" / _safe_name(plugin_id, "plugin_id")
 
 
+def _short_tmp_candidates(plat: str, uid: int) -> list[_Candidate]:
+    if plat == "darwin":
+        var_tmp = Path(f"/private/var/tmp/covey-t-u{uid}")
+        plain_tmp = Path(f"/tmp/covey-t-u{uid}")
+        return [
+            _Candidate(var_tmp, min_bytes=MIN_FALLBACK_BYTES),
+            _Candidate(var_tmp, min_bytes=0),
+            _Candidate(plain_tmp, allow_unsticky_parent=True, allow_memory=True, warning=WARN_TMPFS_FALLBACK),
+        ]
+    var_tmp = Path(f"/var/tmp/covey-t-u{uid}")
+    plain_tmp = Path(f"/tmp/covey-t-u{uid}")
+    return [
+        _Candidate(var_tmp, min_bytes=MIN_FALLBACK_BYTES),
+        _Candidate(plain_tmp, allow_unsticky_parent=True),
+        _Candidate(var_tmp, min_bytes=0),
+        _Candidate(plain_tmp, allow_unsticky_parent=True, allow_memory=True, warning=WARN_TMPFS_FALLBACK),
+    ]
+
+
 def plugin_tmp_dir(
     data_home: Path | str,
     plugin_id: str,
     roots: LocalRoots | None = None,
     probe_write: bool = False,
+    environ: Mapping[str, str] | None = None,
+    mountinfo: str | os.PathLike[str] | None = None,
+    platform: str | None = None,
 ) -> Path:
-    """Host-local temporary directory (``<plugin_cache_dir>/tmp``) for a single v1 plugin."""
-    return plugin_cache_dir(data_home, plugin_id, roots, probe_write=probe_write) / "tmp"
+    """Short host-local temporary directory for a single v1 plugin, sized for ``AF_UNIX`` sockets.
+
+    Uses ``<cache_root>/t/<8-hex>`` isolated by ``(data_home, plugin_id)`` when its encoded byte length stays within
+    ``PLUGIN_TMP_MAX_BYTES`` (58 bytes); otherwise falls back safely to ``/var/tmp/covey-t-u<uid>/<8-hex>`` (or
+    ``/tmp/covey-t-u<uid>/<8-hex>``) while preserving ``0700``, owner and ``O_NOFOLLOW`` checks.
+    """
+    safe_id = _safe_name(plugin_id, "plugin_id")
+    tag = hashlib.sha256(f"{safe_resolve_path(data_home, mountinfo=mountinfo)}\0{safe_id}".encode("utf-8")).hexdigest()[:8]
+    plat = sys.platform if platform is None else platform
+    resolved = roots or resolve_local_roots(environ=environ, mountinfo=mountinfo, platform=plat, probe_write=probe_write)
+    primary = resolved.cache_root / "t" / tag
+    if len(os.fsencode(str(primary))) <= PLUGIN_TMP_MAX_BYTES:
+        return primary
+    base, _, _ = _select_candidate(
+        _short_tmp_candidates(plat, os.getuid()),
+        mountinfo,
+        probe_write=probe_write,
+        require_exec=False,
+    )
+    return base / tag
 
 
 def core_cache_dir(

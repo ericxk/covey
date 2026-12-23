@@ -258,8 +258,11 @@ class PluginAcpSlotTests(unittest.TestCase):
         self.assertEqual(agent_env["COVEY_PLUGIN_ID"], "acme-agent")
         self.assertIn("COVEY_PLUGIN_CACHE_DIR", agent_env)
         self.assertIn("COVEY_PLUGIN_LOG_DIR", agent_env)
+        self.assertEqual(agent_env["XDG_CONFIG_HOME"], str((Path(agent_env["COVEY_PLUGIN_CACHE_DIR"]) / "config").resolve()))
         self.assertEqual(agent_env["TMPDIR"], agent_env["TMP"])
         self.assertEqual(agent_env["TMPDIR"], agent_env["TEMP"])
+        from covey.core import local_paths
+        self.assertLessEqual(len(os.fsencode(agent_env["TMPDIR"])), local_paths.PLUGIN_TMP_MAX_BYTES)
         self.assertEqual(acp_agents.for_model("acme/model-1")[0].name, "acme")
         self.assertIn("acme", [p.key for p in providers.providers() if p.harness == "acp"])
         ctx = make_context(self.root, backend_cmd=["acp"])

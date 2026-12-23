@@ -427,7 +427,21 @@ class ResolveRootsLinuxAndDarwinTest(unittest.TestCase):
         self.assertEqual(local_paths.plugin_log_file(data_dir, "demo", roots=roots), roots.logs_root / f"plugins-{dkey}" / "demo.log")
         self.assertEqual(local_paths.plugin_log_dir(data_dir, "demo", roots=roots), roots.logs_root / f"plugins-{dkey}" / "demo")
         self.assertEqual(local_paths.plugin_cache_dir(data_dir, "demo", roots=roots), roots.cache_root / f"plugins-{dkey}" / "demo")
-        self.assertEqual(local_paths.plugin_tmp_dir(data_dir, "demo", roots=roots), roots.cache_root / f"plugins-{dkey}" / "demo" / "tmp")
+        demo_tag = hashlib.sha256(f"{local_paths.safe_resolve_path(data_dir)}\0demo".encode("utf-8")).hexdigest()[:8]
+        demo_tmp = local_paths.plugin_tmp_dir(data_dir, "demo", roots=roots)
+        self.assertEqual(demo_tmp.name, demo_tag)
+        self.assertLessEqual(len(os.fsencode(str(demo_tmp))), local_paths.PLUGIN_TMP_MAX_BYTES)
+        short_roots = local_paths.LocalRoots(
+            state_root=Path("/home/tiger/.local/state/covey"),
+            db_root=Path("/home/tiger/.local/state/covey/state"),
+            logs_root=Path("/home/tiger/.local/state/covey/logs"),
+            cache_root=Path("/home/tiger/.cache/covey"),
+            warnings=(),
+            state_fs=roots.state_fs,
+            logs_fs=roots.logs_fs,
+            cache_fs=roots.cache_fs,
+        )
+        self.assertEqual(local_paths.plugin_tmp_dir(data_dir, "demo", roots=short_roots), short_roots.cache_root / "t" / demo_tag)
         self.assertEqual(local_paths.core_cache_dir(data_dir, "turn-index", roots=roots), roots.cache_root / f"core-{dkey}" / "turn-index")
         self.assertEqual(local_paths.browser_runtime_root(data_dir, roots=roots), roots.cache_root / f"browser-{dkey}")
 
@@ -495,6 +509,96 @@ class ResolveRootsLinuxAndDarwinTest(unittest.TestCase):
         self.assertEqual(local_paths.resolve_existing_log(new_log, old_log), old_log)
         new_log.write_text("fresh\n", encoding="utf-8")
         self.assertEqual(local_paths.resolve_existing_log(new_log, old_log), new_log)
+
+    def test_plugin_tmp_dir_short_budget_isolation_fallback_and_nofollow_guard(self):
+        uid = os.getuid()
+        data_a = self.root / "data-a"
+        data_b = self.root / "data-b"
+        max_pid = "a" * 32
+        long_pid = "linux-intranet-browser-123456789"
+
+        # 1) Normal Linux home + 32-char plugin ID stays under <cache_root>/t/<8-hex> and <= 58 bytes.
+        normal_home = Path("/home/tiger")
+        with mock.patch("covey.state.fs.inspect", side_effect=lambda p, mountinfo=None: _fs_info(p)):
+            normal_roots = local_paths.resolve_local_roots(
+                environ={"HOME": str(normal_home)}, platform="linux", probe_write=False
+            )
+            p_max = local_paths.plugin_tmp_dir(data_a, max_pid, roots=normal_roots, platform="linux")
+            p_long = local_paths.plugin_tmp_dir(data_a, long_pid, roots=normal_roots, platform="linux")
+            p_other_data = local_paths.plugin_tmp_dir(data_b, max_pid, roots=normal_roots, platform="linux")
+        self.assertEqual(p_max.parent, normal_home / ".cache" / "covey" / "t")
+        self.assertEqual(len(p_max.name), 8)
+        self.assertLessEqual(len(os.fsencode(str(p_max))), local_paths.PLUGIN_TMP_MAX_BYTES)
+        self.assertLessEqual(len(os.fsencode(str(p_long))), local_paths.PLUGIN_TMP_MAX_BYTES)
+        self.assertNotEqual(p_max, p_long)
+        self.assertNotEqual(p_max, p_other_data)
+
+        # 2) Very long Linux home (>58 bytes under cache_root) falls back to /var/tmp/covey-t-u<uid>/<8-hex>,
+        #    and falls back further to /tmp/covey-t-u<uid>/<8-hex> when /var/tmp is unavailable.
+        long_home = Path("/home") / ("very_long_corporate_username_" + "x" * 20)
+        with mock.patch("covey.state.fs.inspect", side_effect=lambda p, mountinfo=None: _fs_info(p)):
+            long_roots = local_paths.resolve_local_roots(
+                environ={"HOME": str(long_home)}, platform="linux", probe_write=False
+            )
+            fb_var = local_paths.plugin_tmp_dir(data_a, max_pid, roots=long_roots, platform="linux")
+        self.assertEqual(fb_var.parent, Path(f"/var/tmp/covey-t-u{uid}"))
+        self.assertEqual(fb_var.name, p_max.name)
+        self.assertLessEqual(len(os.fsencode(str(fb_var))), local_paths.PLUGIN_TMP_MAX_BYTES)
+
+        def inspect_var_readonly(path, mountinfo=None):
+            text = str(path)
+            if text.startswith("/var/tmp"):
+                return _fs_info(text, writable=False, readonly=True)
+            return _fs_info(text, tier="memory", fstype="tmpfs")
+
+        with mock.patch("covey.state.fs.inspect", side_effect=inspect_var_readonly):
+            fb_tmp = local_paths.plugin_tmp_dir(data_a, max_pid, roots=long_roots, platform="linux")
+        self.assertEqual(fb_tmp.parent, Path(f"/tmp/covey-t-u{uid}"))
+        self.assertEqual(fb_tmp.name, p_max.name)
+        self.assertLessEqual(len(os.fsencode(str(fb_tmp))), local_paths.PLUGIN_TMP_MAX_BYTES)
+
+        # 3) macOS 29-char username also stays <= 58 bytes via /private/var/tmp fallback.
+        mac_home = Path("/Users") / ("u" * 29)
+        with mock.patch("covey.state.fs.inspect", side_effect=lambda p, mountinfo=None: _fs_info(p, fstype="apfs")):
+            mac_roots = local_paths.resolve_local_roots(
+                environ={"HOME": str(mac_home)}, platform="darwin", probe_write=False
+            )
+            fb_mac = local_paths.plugin_tmp_dir(data_a, max_pid, roots=mac_roots, platform="darwin")
+        self.assertEqual(fb_mac.parent, Path(f"/private/var/tmp/covey-t-u{uid}"))
+        self.assertLessEqual(len(os.fsencode(str(fb_mac))), local_paths.PLUGIN_TMP_MAX_BYTES)
+
+        # 4) prepare_plugin_tmp_dir enforces 0700, owner match and O_NOFOLLOW on both bucket and leaf.
+        shared = self.root / "shared-tmp"
+        shared.mkdir()
+        os.chmod(shared, 0o1777)
+        valid_leaf = shared / f"covey-t-u{uid}" / "deadbeef"
+        local_paths.prepare_plugin_tmp_dir(valid_leaf, probe_write=True)
+        self.assertEqual(stat.S_IMODE(os.lstat(valid_leaf.parent).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.lstat(valid_leaf).st_mode), 0o700)
+
+        victim = self.root / "victim"
+        victim.mkdir(mode=0o700)
+        sym_bucket = shared / f"covey-t-u{uid + 1}"
+        sym_bucket.symlink_to(victim)
+        with self.assertRaises(OSError):
+            local_paths.prepare_plugin_tmp_dir(sym_bucket / "11223344", probe_write=True)
+        self.assertEqual(list(victim.iterdir()), [])
+
+        sym_leaf = valid_leaf.parent / "cafebabe"
+        sym_leaf.symlink_to(victim)
+        with self.assertRaises(OSError):
+            local_paths.prepare_plugin_tmp_dir(sym_leaf, probe_write=True)
+        self.assertEqual(list(victim.iterdir()), [])
+
+        wide_bucket = shared / f"covey-t-u{uid + 2}"
+        wide_bucket.mkdir()
+        os.chmod(wide_bucket, 0o755)
+        with self.assertRaises(ValueError):
+            local_paths.prepare_plugin_tmp_dir(wide_bucket / "55667788", probe_write=False)
+
+        with mock.patch("covey.core.local_paths.os.geteuid", return_value=uid + 99999):
+            with self.assertRaises(ValueError):
+                local_paths.prepare_plugin_tmp_dir(valid_leaf, probe_write=False)
 
     def test_low_space_var_tmp_prefers_local_disk_over_tmpfs_and_all_failed_raises(self):
         var_state = self.root / "var-low"
@@ -633,7 +737,10 @@ class ResolveRootsLinuxAndDarwinTest(unittest.TestCase):
             self.assertEqual(local_paths.plugin_log_file(data_dir, "demo"), expected_logs / f"plugins-{dkey}" / "demo.log")
             self.assertEqual(local_paths.plugin_log_dir(data_dir, "demo"), expected_logs / f"plugins-{dkey}" / "demo")
             self.assertEqual(local_paths.plugin_cache_dir(data_dir, "demo"), expected_cache / f"plugins-{dkey}" / "demo")
-            self.assertEqual(local_paths.plugin_tmp_dir(data_dir, "demo"), expected_cache / f"plugins-{dkey}" / "demo" / "tmp")
+            demo_tag = hashlib.sha256(f"{local_paths.safe_resolve_path(data_dir, mountinfo=mountinfo)}\0demo".encode("utf-8")).hexdigest()[:8]
+            demo_tmp = local_paths.plugin_tmp_dir(data_dir, "demo")
+            self.assertEqual(demo_tmp.name, demo_tag)
+            self.assertLessEqual(len(os.fsencode(str(demo_tmp))), local_paths.PLUGIN_TMP_MAX_BYTES)
             self.assertEqual(local_paths.core_cache_dir(data_dir, "turn-index"), expected_cache / f"core-{dkey}" / "turn-index")
             self.assertEqual(local_paths.browser_runtime_root(data_dir), expected_cache / f"browser-{dkey}")
             self.assertEqual(local_paths.runtime_tmp(state_dir), expected_cache / "tmp" / skey)

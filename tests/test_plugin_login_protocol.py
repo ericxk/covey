@@ -277,6 +277,67 @@ class AuthAttemptStateTests(unittest.TestCase):
         failed = [s for s in flow._sessions.values() if s.state == "failed"]
         self.assertEqual(len(failed), 1)
 
+    def test_auth_failed_and_expired_steps_append_sanitized_truncated_summary_to_log_ring(self):
+        _, sup, managed, flow = self._flow(_base_manifest(), "signed_out")
+        managed.log_ring.set_secrets(["super-secret-token-xyz123"])
+
+        long_detail = (
+            "browser launch failed with cookie=session_abc999999 and "
+            "secret super-secret-token-xyz123 " + ("Z" * 450)
+        )
+        with mock.patch.object(
+            sup,
+            "call",
+            return_value={"step": "failed", "error_kind": "unavailable", "error": long_detail},
+        ):
+            res_fail = flow.start("demo-conn", "demo-web:web_enhanced")
+        self.assertEqual(res_fail["state"], "failed")
+        lines = managed.log_ring.tail(limit=20)["lines"]
+        warn_fail = [row for row in lines if row["source"] == "host" and row["level"] == "warn" and "登录失败" in row["text"]]
+        self.assertEqual(len(warn_fail), 1, lines)
+        text_fail = warn_fail[0]["text"]
+        self.assertIn("error_kind=unavailable", text_fail)
+        self.assertIn("[已隐藏]", text_fail)
+        self.assertNotIn("session_abc999999", text_fail)
+        self.assertNotIn("super-secret-token-xyz123", text_fail)
+        self.assertIn("…（共", text_fail)
+
+        # Plugin-reported step="expired" also logs sanitized error_kind and summary at host/warn level.
+        with mock.patch.object(
+            sup,
+            "call",
+            return_value={
+                "step": "expired",
+                "error_kind": "expired",
+                "error": "二维码超时 access_token=tok_secret_778899",
+            },
+        ):
+            res_exp = flow.start("demo-conn", "demo-web:web_enhanced")
+        self.assertEqual(res_exp["state"], "expired")
+        lines2 = managed.log_ring.tail(limit=20)["lines"]
+        warn_exp = [row for row in lines2 if row["source"] == "host" and row["level"] == "warn" and "登录已过期" in row["text"]]
+        self.assertEqual(len(warn_exp), 1, lines2)
+        text_exp = warn_exp[0]["text"]
+        self.assertIn("error_kind=expired", text_exp)
+        self.assertIn("[已隐藏]", text_exp)
+        self.assertNotIn("tok_secret_778899", text_exp)
+
+        # Submitted PIN/secret values echoed in step="failed" error or error_kind are redacted too.
+        replies = iter([
+            {"step": "pin", "step_id": "pin-1"},
+            {"step": "failed", "error_kind": "not_authorized", "error": "bad code 98765432"},
+        ])
+        with mock.patch.object(sup, "call", side_effect=lambda *a, **k: next(replies)):
+            pin_sess = flow.start("demo-conn", "demo-web:web_enhanced")
+            res_sub = flow.submit(pin_sess["session_id"], {"code": "98765432"})
+        self.assertEqual(res_sub["state"], "failed")
+        lines3 = managed.log_ring.tail(limit=20)["lines"]
+        warn_sub = [row for row in lines3 if "error_kind=not_authorized" in row["text"]]
+        self.assertEqual(len(warn_sub), 1, lines3)
+        self.assertEqual((warn_sub[0]["source"], warn_sub[0]["level"]), ("host", "warn"))
+        self.assertNotIn("98765432", warn_sub[0]["text"])
+        self.assertIn("[已隐藏]", warn_sub[0]["text"])
+
 
 class WebPluginCenterProjectionTests(unittest.TestCase):
     def _center(self, root: Path, manifest: dict):

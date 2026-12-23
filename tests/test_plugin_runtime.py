@@ -117,6 +117,11 @@ FAKE_PLUGIN_SCRIPT = textwrap.dedent(
             send({"jsonrpc": "2.0", "id": rid, "result": {"echo": params, "updates": len(config_updates), "resumed": len(resumed_events)}})
             continue
 
+        if method == "env_snapshot":
+            keys = ("TMPDIR", "TMP", "TEMP", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "COVEY_PLUGIN_CACHE_DIR", "HOME")
+            send({"jsonrpc": "2.0", "id": rid, "result": {k: os.environ.get(k, "") for k in keys}})
+            continue
+
         if method == "trigger_host_callback":
             send({"jsonrpc": "2.0", "method": "channel.receive", "params": {"text": "hello-from-plugin"}})
             send({"jsonrpc": "2.0", "id": "p-1", "method": "host.whoami", "params": {"ask": 1}})
@@ -396,6 +401,74 @@ class RpcTransportTests(unittest.TestCase):
         for forbidden in ("COVEY_TASK_DIR", "LARK_BRIDGE_TASK_DIR", "LARK_BRIDGE_APP_SECRET",
                           "COVEY_WEB_CONFIG", "COVEY_EXTENSIONS", "OPENAI_API_KEY", "MY_BOT_TOKEN", "OTHER_SECRET"):
             self.assertNotIn(forbidden, cleaned)
+
+    def test_build_plugin_env_and_context_env_use_short_tmpdir_and_local_xdg_config_home(self):
+        import stat
+        from covey.core import local_paths
+
+        max_pid = "p" + "x" * 31  # 32-char max plugin ID.
+        data_dir = self.paths.plugin_data_dir(max_pid)
+        cache_dir = self.paths.plugin_cache_dir(max_pid)
+        log_dir = self.paths.plugin_log_dir(max_pid)
+        tmp_dir = self.paths.plugin_tmp_dir(max_pid)
+        private_home = data_dir / ".home"
+
+        env = plugin_rpc.build_plugin_env(
+            max_pid,
+            "1.0.0",
+            self.root / "pkg",
+            data_dir,
+            private_home,
+            cache_dir=cache_dir,
+            log_dir=log_dir,
+            tmp_dir=tmp_dir,
+        )
+        expected_config = str((cache_dir / "config").resolve())
+        self.assertEqual(env["XDG_CONFIG_HOME"], expected_config)
+        self.assertTrue(Path(expected_config).is_dir())
+        self.assertEqual(stat.S_IMODE(os.lstat(expected_config).st_mode), 0o700)
+        self.assertNotEqual(Path(expected_config).resolve(), (private_home / ".config").resolve())
+
+        self.assertEqual(env["TMPDIR"], env["TMP"])
+        self.assertEqual(env["TMPDIR"], env["TEMP"])
+        self.assertEqual(env["TMPDIR"], str(tmp_dir.resolve()))
+        self.assertLessEqual(len(os.fsencode(env["TMPDIR"])), local_paths.PLUGIN_TMP_MAX_BYTES)
+        self.assertTrue(Path(env["TMPDIR"]).is_dir())
+        self.assertEqual(stat.S_IMODE(os.lstat(env["TMPDIR"]).st_mode), 0o700)
+
+        # Even when tmp_dir is omitted and cache_dir/tmp exceeds 58 bytes, plugin_context_env falls back to a short TMPDIR.
+        long_cache = self.root / ("nested-long-cache-segment-" * 3) / max_pid
+        ctx_env = dict(
+            plugin_rpc.plugin_context_env(
+                max_pid,
+                "1.0.0",
+                self.root / "pkg",
+                data_dir,
+                long_cache,
+                log_dir,
+                create_dirs=True,
+            )
+        )
+        self.assertEqual(ctx_env["XDG_CONFIG_HOME"], str((long_cache / "config").resolve()))
+        self.assertTrue(Path(ctx_env["XDG_CONFIG_HOME"]).is_dir())
+        self.assertEqual(ctx_env["TMPDIR"], ctx_env["TMP"])
+        self.assertEqual(ctx_env["TMPDIR"], ctx_env["TEMP"])
+        self.assertLessEqual(len(os.fsencode(ctx_env["TMPDIR"])), local_paths.PLUGIN_TMP_MAX_BYTES)
+        self.assertTrue(Path(ctx_env["TMPDIR"]).is_dir())
+        self.assertEqual(stat.S_IMODE(os.lstat(ctx_env["TMPDIR"]).st_mode), 0o700)
+
+        # End-to-end via PluginSupervisor: real 32-char plugin subprocess receives short TMPDIR & local XDG_CONFIG_HOME.
+        install_fake_plugin(self.paths, max_pid, "1.0.0", activation="on_call")
+        sup = supervisor.PluginSupervisor(self.paths)
+        self.addCleanup(sup.stop_all)
+        seen = sup.call(max_pid, "env_snapshot", {})
+        self.assertEqual(seen["TMPDIR"], str(tmp_dir.resolve()))
+        self.assertEqual(seen["TMPDIR"], seen["TMP"])
+        self.assertEqual(seen["TMPDIR"], seen["TEMP"])
+        self.assertLessEqual(len(os.fsencode(seen["TMPDIR"])), local_paths.PLUGIN_TMP_MAX_BYTES)
+        self.assertEqual(seen["XDG_CONFIG_HOME"], expected_config)
+        self.assertEqual(seen["XDG_CACHE_HOME"], str(cache_dir.resolve()))
+        self.assertEqual(seen["HOME"], str(private_home.resolve()))
 
     def test_bidirectional_rpc_handshake_gate_error_codes_and_oversized_frame(self):
         vdir = install_fake_plugin(self.paths, "demo-rpc", "1.0.0", behavior={"mode": "emit_oversized_then_ok"})

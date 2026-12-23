@@ -52,6 +52,7 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                 "env_cache_dir": _os.environ.get("COVEY_PLUGIN_CACHE_DIR"),
                 "env_log_dir": _os.environ.get("COVEY_PLUGIN_LOG_DIR"),
                 "env_xdg_cache": _os.environ.get("XDG_CACHE_HOME"),
+                "env_xdg_config": _os.environ.get("XDG_CONFIG_HOME"),
                 "env_tmpdir": _os.environ.get("TMPDIR"),
                 "env_tmp": _os.environ.get("TMP"),
                 "env_temp": _os.environ.get("TEMP"),
@@ -2088,10 +2089,12 @@ class WebPluginImOpsTest(WebCase):
 
         data_dir = self.paths.plugin_data_dir("demo-im")
         cache_dir = local_paths.plugin_cache_dir(self.paths.data_home, "demo-im", probe_write=False)
+        tmp_dir = local_paths.plugin_tmp_dir(self.paths.data_home, "demo-im", probe_write=False)
         self.addCleanup(shutil.rmtree, cache_dir.parent, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, tmp_dir, ignore_errors=True)
 
         # 1) Legacy plugin without capability declaration: outbound-uploads stays under data_dir,
-        #    while initialize still delivers cache_dir/log_dir and host pre-creates cache_dir/tmp.
+        #    while initialize still delivers cache_dir/log_dir and host pre-creates config dir and short tmp_dir.
         res_legacy = self._run_op(
             action="im_send",
             plugin_id="demo-im",
@@ -2105,10 +2108,13 @@ class WebPluginImOpsTest(WebCase):
         self.assertEqual(init_seen["cache_dir"], str(cache_dir.resolve()))
         self.assertEqual(init_seen["env_cache_dir"], str(cache_dir))
         self.assertEqual(init_seen["env_xdg_cache"], str(cache_dir))
-        self.assertEqual(init_seen["env_tmpdir"], str(cache_dir / "tmp"))
-        self.assertEqual(init_seen["env_tmp"], str(cache_dir / "tmp"))
-        self.assertEqual(init_seen["env_temp"], str(cache_dir / "tmp"))
-        self.assertTrue((cache_dir / "tmp").is_dir())
+        self.assertEqual(init_seen["env_xdg_config"], str((cache_dir / "config").resolve()))
+        self.assertEqual(init_seen["env_tmpdir"], str(tmp_dir.resolve()))
+        self.assertEqual(init_seen["env_tmp"], str(tmp_dir.resolve()))
+        self.assertEqual(init_seen["env_temp"], str(tmp_dir.resolve()))
+        self.assertLessEqual(len(os.fsencode(init_seen["env_tmpdir"])), local_paths.PLUGIN_TMP_MAX_BYTES)
+        self.assertTrue((cache_dir / "config").is_dir())
+        self.assertTrue(tmp_dir.is_dir())
 
         recorded_legacy = json.loads((data_dir / "last_send_files.json").read_text(encoding="utf-8"))
         self.assertTrue(
@@ -2187,7 +2193,14 @@ class WebPluginImOpsTest(WebCase):
         orig_mode = unsticky_parent.stat().st_mode & 0o7777
         os.chmod(unsticky_parent, 0o775)
         self.addCleanup(lambda p=unsticky_parent, m=orig_mode: p.exists() and os.chmod(p, m))
-        with mock.patch.object(local_paths, "ensure_private_dir", side_effect=AssertionError("must not call local_paths.ensure_private_dir for data_dir")):
+        real_ensure_private = local_paths.ensure_private_dir
+
+        def guard_not_data_dir(path, *args, **kwargs):
+            if Path(path).resolve().is_relative_to(unsticky_parent.resolve()):
+                raise AssertionError(f"must not call local_paths.ensure_private_dir for data_dir: {path}")
+            return real_ensure_private(path, *args, **kwargs)
+
+        with mock.patch.object(local_paths, "ensure_private_dir", side_effect=guard_not_data_dir):
             res_unsticky = self._run_op(
                 action="im_send",
                 plugin_id="demo-im",

@@ -45,7 +45,6 @@ from pathlib import Path
 
 import covey.core.env as cenv
 from covey.core import plugin_cache, plugin_manifest, plugin_store
-from covey.core.state import ensure_private_dir
 
 LOG = logging.getLogger(__name__)
 
@@ -314,6 +313,9 @@ def run_adapter(gateway, call: str, *args: str, timeout: float | None = None) ->
     log_path = Path(link.log_dir) if link.log_dir else (
         fallback_paths.plugin_log_dir(link.plugin_id) if fallback_paths is not None else data_path / "logs"
     )
+    tmp_path = Path(link.tmp_dir) if link.tmp_dir else (
+        fallback_paths.plugin_tmp_dir(link.plugin_id) if fallback_paths is not None else None
+    )
     plugin_dir = Path(link.plugin_dir or link.cwd or data_path)
     limit = timeout if timeout is not None else link.timeout
     try:
@@ -325,15 +327,9 @@ def run_adapter(gateway, call: str, *args: str, timeout: float | None = None) ->
             cache_path,
             log_path,
             create_dirs=True,
+            tmp_dir=tmp_path,
         )
         child_env = {**os.environ, **dict(link.env), **dict(context_pairs), "COVEY_DATA_HOME": link.data_home}
-        if link.tmp_dir:
-            tmp_path = Path(link.tmp_dir)
-            ensure_private_dir(tmp_path)
-            tmp_text = str(tmp_path.resolve())
-            child_env["TMPDIR"] = tmp_text
-            child_env["TMP"] = tmp_text
-            child_env["TEMP"] = tmp_text
         done = subprocess.run([*link.adapter, call, *args], stdin=subprocess.DEVNULL, capture_output=True, env=child_env,
                               cwd=link.cwd or None, timeout=limit, start_new_session=True, check=False)
     except subprocess.TimeoutExpired:

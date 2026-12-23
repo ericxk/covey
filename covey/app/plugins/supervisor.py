@@ -712,6 +712,7 @@ class PluginSupervisor:
             argv, cwd = build_plugin_argv(self.paths, plugin_id, record, manifest)
             data_dir = self.paths.plugin_data_dir(plugin_id)
             cache_dir = self.paths.plugin_cache_dir(plugin_id)
+            tmp_dir = self.paths.plugin_tmp_dir(plugin_id)
             log_dir = self.paths.plugin_log_dir(plugin_id)
             private_home = data_dir / ".home"
             child_env = plugin_rpc.build_plugin_env(
@@ -722,6 +723,7 @@ class PluginSupervisor:
                 private_home,
                 cache_dir=cache_dir,
                 log_dir=log_dir,
+                tmp_dir=tmp_dir,
             )
             child_env.update(self._host_dir_env(managed, manifest))
             if manifest.permissions.home_read:
@@ -1466,9 +1468,10 @@ class PluginSupervisor:
 
         data_dir = self.paths.plugin_data_dir(plugin_id)
         cache_dir = self.paths.plugin_cache_dir(plugin_id)
+        tmp_dir = self.paths.plugin_tmp_dir(plugin_id)
         log_dir = self.paths.plugin_log_dir(plugin_id)
         context_pairs = plugin_rpc.plugin_context_env(
-            plugin_id, version, version_dir, data_dir, cache_dir, log_dir, create_dirs=True,
+            plugin_id, version, version_dir, data_dir, cache_dir, log_dir, create_dirs=True, tmp_dir=tmp_dir,
         )
         env_pairs = plugin_manifest.resolve_plugin_env(env_mapping, candidate_config, manifest.configuration())
         child_env = {**os.environ, **dict(env_pairs), **dict(context_pairs)}

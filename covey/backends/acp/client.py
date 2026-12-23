@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 
 from covey.backends.acp import errors, offer as offers
-from covey.core import home
+from covey.core import home, local_paths
 from covey.core.failure import said_of
 from covey.core.process_env import child_process_env
 from covey.core.state import ensure_private_dir
@@ -132,10 +132,15 @@ def session_of(agent, pointer):
 
 def agent_env(agent, ctx):
     """Build the subprocess environment for an ACP agent."""
+    agent_vars = dict(agent.env)
+    tmp_text = agent_vars.get("TMPDIR", "")
     for raw_dir in getattr(agent, "plugin_dirs", ()):
         if raw_dir:
-            ensure_private_dir(Path(raw_dir))
-    return {**child_process_env(ctx.workdir), **home.env(ctx), **dict(agent.env)}
+            if tmp_text and raw_dir == tmp_text:
+                local_paths.prepare_plugin_tmp_dir(Path(raw_dir), probe_write=False)
+            else:
+                ensure_private_dir(Path(raw_dir))
+    return {**child_process_env(ctx.workdir), **home.env(ctx), **agent_vars}
 
 
 def _normalize_reasoning_levels(raw) -> list[dict]:

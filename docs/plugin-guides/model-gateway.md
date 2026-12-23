@@ -26,7 +26,7 @@ python3 -B bin/covey_plugins.py new acme-gateway --template model-gateway --name
      - `discover`：返回 `{"rows": [{"id": "...", "upstream_id": "...", "name": "..."}]}`。对外展示名与上游真实模型 ID 不同时填写 `upstream_id`，核心会自动完成模型 ID 的剥离与还原。
        - **出错分两种**：上游不认密钥时以退出码 `3` 退出，启动卡不再列这个网关；超时、崩溃、别的非零退出码或没给出 `rows`，都按一时故障处理，沿用上次读到的目录，并在网关的 `relay.log` 记一行。当前确实没有模型就返回 `{"rows": []}`，这个网关会从启动卡上隐藏。
        - **思考档位**：每行用 `supported_reasoning_levels` 写实测过的档位。写空数组 `[]` 表示这是不带思考的普通模型：启动卡不给它档位，协议桥转发时也不带 `reasoning` 参数；整个字段不写时，各 Harness 照旧给标准档位。
-   - **运行环境**：适配器在插件版本目录里运行，宿主总会注入 `COVEY_PLUGIN_DATA_DIR`（插件持久数据目录）、`COVEY_PLUGIN_CACHE_DIR`、`COVEY_PLUGIN_LOG_DIR`、`XDG_CACHE_HOME`、`TMPDIR`（本机可重建缓存/日志/临时目录，不存在时自动预建且仅本人可读写）和 `COVEY_DATA_HOME`。后台探活缓存与临时产物优先写进 `COVEY_PLUGIN_CACHE_DIR`，`discover` 直接读缓存秒回，不必每次现查上游。
+   - **运行环境**：适配器在插件版本目录里运行，宿主总会注入 `COVEY_PLUGIN_DATA_DIR`（插件持久数据目录）、`COVEY_PLUGIN_CACHE_DIR`、`COVEY_PLUGIN_LOG_DIR`、`XDG_CACHE_HOME`、`XDG_CONFIG_HOME`、`TMPDIR`（本机可重建缓存/配置/日志与短路径临时目录，不存在时自动预建且仅本人可读写）和 `COVEY_DATA_HOME`。后台探活缓存与临时产物优先写进 `COVEY_PLUGIN_CACHE_DIR`，`discover` 直接读缓存秒回，不必每次现查上游。
    - **探活完立即刷新启动卡**：带常驻进程的网关插件在后台探活或目录有变化后，发一条 `gateways.dirty` 通知（不带参数也行）。宿主会马上清掉这个插件缓存的 `resolve` 结果并重读网关目录与启动卡，不用等 5 分钟一次的定时刷新；同一插件 5 秒内多条通知合并成一次，可以每测完一个模型就发。
 3. **声明式回合协议中继（`mode: "turn_relay"`）**
    - 适合仅针对 Claude Code 在本机环回地址做 Anthropic 协议归一化的中继场景（每个插件最多声明 1 条）。

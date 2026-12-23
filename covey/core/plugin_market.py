@@ -2067,6 +2067,7 @@ def cleanup_plugin_runtime_files(paths: plugin_store.PluginPaths, plugin_id: str
         paths.plugin_log_dir(plugin_id),
         paths.legacy_plugin_log_dir(plugin_id),
         paths.plugin_cache_dir(plugin_id),
+        paths.plugin_tmp_dir(plugin_id),
     ):
         shutil.rmtree(folder, ignore_errors=True)
 

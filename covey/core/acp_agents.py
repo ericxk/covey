@@ -261,9 +261,11 @@ def _plugin_agents(resolved_paths: plugin_store.PluginPaths) -> dict[str, Agent]
         config = plugin_store.read_config(resolved_paths, plugin_id)
         data_dir = resolved_paths.plugin_data_dir(plugin_id)
         cache_dir = resolved_paths.plugin_cache_dir(plugin_id)
+        config_dir = cache_dir / "config"
+        tmp_dir = resolved_paths.plugin_tmp_dir(plugin_id)
         log_dir = resolved_paths.plugin_log_dir(plugin_id)
         context_pairs = plugin_rpc.plugin_context_env(
-            plugin_id, version, version_dir, data_dir, cache_dir, log_dir, create_dirs=False,
+            plugin_id, version, version_dir, data_dir, cache_dir, log_dir, create_dirs=False, tmp_dir=tmp_dir,
         )
         config_pairs = plugin_manifest.resolve_plugin_env(spec.env_from_config, config, manifest.configuration())
         merged_env: dict[str, str] = dict(config_pairs)
@@ -287,7 +289,7 @@ def _plugin_agents(resolved_paths: plugin_store.PluginPaths) -> dict[str, Agent]
             session_lost=spec.session_lost,
             question_requests=spec.question_requests,
             verified=spec.verified,
-            plugin_dirs=(str(data_dir), str(cache_dir), str(cache_dir / "tmp"), str(log_dir)),
+            plugin_dirs=(str(data_dir), str(cache_dir), str(config_dir), str(tmp_dir), str(log_dir)),
         )
     return found
 

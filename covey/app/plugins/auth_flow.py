@@ -19,6 +19,7 @@ import secrets
 import shutil
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -38,6 +39,8 @@ DEFAULT_EXPIRES_SECONDS = 180
 
 TERMINAL_STATES = frozenset({"succeeded", "expired", "failed", "cancelled"})
 USER_CODE_MAX = 32
+AUTH_ERROR_LOG_MAX_CHARS = 300
+AUTH_ERROR_KIND_LOG_MAX_CHARS = 64
 
 
 class AuthFlowError(RuntimeError):
@@ -304,6 +307,30 @@ class AuthFlowManager:
             return session.public_view()
         return self._apply_step(session, manifest, resp if isinstance(resp, dict) else {})
 
+    def _log_auth_terminal(
+        self,
+        managed,
+        session: AuthSession,
+        step: str,
+        raw_kind: str,
+        error_text: str,
+        extra_secrets: Sequence[str] = (),
+    ) -> None:
+        clean_kind = " ".join(managed.log_ring.sanitize(raw_kind, extra_secrets=extra_secrets).split())
+        if len(clean_kind) > AUTH_ERROR_KIND_LOG_MAX_CHARS:
+            clean_kind = f"{clean_kind[:AUTH_ERROR_KIND_LOG_MAX_CHARS]}…"
+        clean_err = " ".join(managed.log_ring.sanitize(error_text, extra_secrets=extra_secrets).split())
+        if len(clean_err) > AUTH_ERROR_LOG_MAX_CHARS:
+            clean_err = f"{clean_err[:AUTH_ERROR_LOG_MAX_CHARS]}…（共 {len(clean_err)} 字）"
+        label = "登录已过期" if step == "expired" else "登录失败"
+        kind_part = f"（error_kind={clean_kind}）" if clean_kind else ""
+        detail_part = f": {clean_err}" if clean_err else ""
+        managed.log_ring.append(
+            f"账号连接 {session.connection_id} {label}{kind_part}{detail_part}",
+            source="host",
+            level="warn",
+        )
+
     def _expire(self, session: AuthSession, error: str) -> dict[str, Any]:
         """The session ran out of time (or of QR refreshes) here, not by the plugin's word: as a plugin's ``expired`` step
         does, a single-track plugin goes back to how it stood before the attempt."""
@@ -312,6 +339,8 @@ class AuthFlowManager:
             session.error = error
             session.qr_matrix = None
             session.updated_at = utc_now_iso()
+        managed = self.supervisor.get_managed(session.plugin_id)
+        self._log_auth_terminal(managed, session, "expired", "expired", error)
         self._restore_prior(session, "expired")
         return session.public_view()
 
@@ -339,6 +368,7 @@ class AuthFlowManager:
             )
         except Exception as exc:  # noqa: BLE001 - any failure to reach the plugin ends this attempt, never the Bridge
             clean = managed.log_ring.sanitize(str(exc), extra_secrets=secret_inputs)
+            managed.log_ring.append(f"提交登录验证没成功: {clean}", source="host", level="warn")
             return self._fail(session, clean, _rpc_error_kind(exc))
 
         return self._apply_step(session, manifest, resp if isinstance(resp, dict) else {}, extra_secrets=secret_inputs)
@@ -569,6 +599,15 @@ class AuthFlowManager:
             with self._lock:
                 session.state = step
                 session.qr_matrix = None
+            if step in ("expired", "failed"):
+                self._log_auth_terminal(
+                    managed,
+                    session,
+                    step,
+                    str(payload.get("error_kind", "")),
+                    session.error,
+                    extra_secrets=extra_secrets,
+                )
             self._restore_prior(session, "expired" if step == "expired" else ("error" if step == "failed" else "signed_out"))
             return session.public_view()
 

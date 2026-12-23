@@ -383,14 +383,17 @@ def build_mcp_env(
     from covey.core import local_paths
 
     cache_dir = paths.plugin_cache_dir(plugin_id)
+    config_dir = cache_dir / "config"
     tmp_dir = paths.plugin_tmp_dir(plugin_id)
     log_dir = paths.plugin_log_dir(plugin_id)
-    for folder in (cache_dir, tmp_dir, log_dir):
+    for folder in (cache_dir, config_dir, log_dir):
         try:
             local_paths.prepare_local_dir(folder, probe_write=False)
         except (OSError, ValueError):
             plugin_store.ensure_private_dir(folder)
+    local_paths.prepare_plugin_tmp_dir(tmp_dir, probe_write=False)
     cache_text = str(cache_dir.resolve())
+    config_text = str(config_dir.resolve())
     tmp_text = str(tmp_dir.resolve())
     log_text = str(log_dir.resolve())
     values = {
@@ -401,6 +404,7 @@ def build_mcp_env(
         "COVEY_PLUGIN_CACHE_DIR": cache_text,
         "COVEY_PLUGIN_LOG_DIR": log_text,
         "XDG_CACHE_HOME": cache_text,
+        "XDG_CONFIG_HOME": config_text,
         "TMPDIR": tmp_text,
         "COVEY_PLUGIN_PROTOCOL": str(plugin_manifest.PLUGIN_PROTOCOL_VERSION),
     }
@@ -415,6 +419,7 @@ def build_mcp_env(
         ("COVEY_PLUGIN_CACHE_DIR", cache_text),
         ("COVEY_PLUGIN_LOG_DIR", log_text),
         ("XDG_CACHE_HOME", cache_text),
+        ("XDG_CONFIG_HOME", config_text),
         ("TMPDIR", tmp_text),
         ("TMP", tmp_text),
         ("TEMP", tmp_text),

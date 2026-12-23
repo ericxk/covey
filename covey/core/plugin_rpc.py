@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from covey.core import local_paths
 from covey.core.plugin_logs import PluginLogRing
 from covey.core.process import cleanup_group, process_identity, signal_group, spawn_process
 from covey.core.state import ensure_private_dir
@@ -105,6 +106,7 @@ INJECTED_ENV_KEYS = (
     "COVEY_PLUGIN_CACHE_DIR",
     "COVEY_PLUGIN_LOG_DIR",
     "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
     "TMPDIR",
     "HOME",
 )
@@ -144,16 +146,27 @@ def plugin_context_env(
     cache_dir: Path,
     log_dir: Path,
     create_dirs: bool = False,
+    tmp_dir: Path | None = None,
 ) -> tuple[tuple[str, str], ...]:
     """Canonical non-secret context variables injected for every v1 plugin host spawn point."""
     resolved_data = Path(data_dir)
     resolved_cache = Path(cache_dir)
-    resolved_tmp = resolved_cache / "tmp"
+    resolved_config = resolved_cache / "config"
+    if tmp_dir is not None:
+        resolved_tmp = Path(tmp_dir)
+    else:
+        candidate_tmp = resolved_cache / "tmp"
+        if len(os.fsencode(str(candidate_tmp.resolve()))) <= local_paths.PLUGIN_TMP_MAX_BYTES:
+            resolved_tmp = candidate_tmp
+        else:
+            resolved_tmp = local_paths.plugin_tmp_dir(resolved_data, plugin_id, probe_write=False)
     resolved_log = Path(log_dir)
     if create_dirs:
-        for folder in (resolved_data, resolved_cache, resolved_tmp, resolved_log):
+        for folder in (resolved_data, resolved_cache, resolved_config, resolved_log):
             ensure_private_dir(folder)
+        local_paths.prepare_plugin_tmp_dir(resolved_tmp, probe_write=False)
     cache_text = str(resolved_cache.resolve())
+    config_text = str(resolved_config.resolve())
     tmp_text = str(resolved_tmp.resolve())
     log_text = str(resolved_log.resolve())
     return (
@@ -165,6 +178,7 @@ def plugin_context_env(
         ("COVEY_PLUGIN_CACHE_DIR", cache_text),
         ("COVEY_PLUGIN_LOG_DIR", log_text),
         ("XDG_CACHE_HOME", cache_text),
+        ("XDG_CONFIG_HOME", config_text),
         ("TMPDIR", tmp_text),
         ("TMP", tmp_text),
         ("TEMP", tmp_text),
@@ -180,6 +194,7 @@ def build_plugin_env(
     base_vars: Mapping[str, str] | None = None,
     cache_dir: Path | None = None,
     log_dir: Path | None = None,
+    tmp_dir: Path | None = None,
 ) -> dict[str, str]:
     """Construct a sanitized minimal environment for a plugin subprocess (never passes secrets)."""
     source = os.environ if base_vars is None else base_vars
@@ -196,27 +211,20 @@ def build_plugin_env(
             child_vars[key] = value
     resolved_data = Path(data_dir)
     resolved_cache = Path(cache_dir) if cache_dir is not None else resolved_data / ".cache"
-    resolved_tmp = resolved_cache / "tmp"
     resolved_log = Path(log_dir) if log_dir is not None else resolved_data / ".logs"
-    ensure_private_dir(resolved_data)
     ensure_private_dir(private_home)
-    ensure_private_dir(resolved_cache)
-    ensure_private_dir(resolved_tmp)
-    ensure_private_dir(resolved_log)
-    cache_text = str(resolved_cache.resolve())
-    tmp_text = str(resolved_tmp.resolve())
-    log_text = str(resolved_log.resolve())
-    child_vars["COVEY_PLUGIN_ID"] = plugin_id
-    child_vars["COVEY_PLUGIN_VERSION"] = version
-    child_vars["COVEY_PLUGIN_PROTOCOL"] = str(PROTOCOL_VERSION)
-    child_vars["COVEY_PLUGIN_DIR"] = str(Path(plugin_dir).resolve())
-    child_vars["COVEY_PLUGIN_DATA_DIR"] = str(resolved_data.resolve())
-    child_vars["COVEY_PLUGIN_CACHE_DIR"] = cache_text
-    child_vars["COVEY_PLUGIN_LOG_DIR"] = log_text
-    child_vars["XDG_CACHE_HOME"] = cache_text
-    child_vars["TMPDIR"] = tmp_text
-    child_vars["TMP"] = tmp_text
-    child_vars["TEMP"] = tmp_text
+    child_vars.update(
+        plugin_context_env(
+            plugin_id,
+            version,
+            plugin_dir,
+            resolved_data,
+            resolved_cache,
+            resolved_log,
+            create_dirs=True,
+            tmp_dir=tmp_dir,
+        )
+    )
     child_vars["HOME"] = str(Path(private_home).resolve())
     return child_vars
 

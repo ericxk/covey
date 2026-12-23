@@ -1875,14 +1875,17 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         data_dir.mkdir(parents=True, exist_ok=True)
         (data_dir / "keep.txt").write_text("user-data", encoding="utf-8")
         cache_dir = self.paths.plugin_cache_dir("clean-plug")
+        tmp_dir = self.paths.plugin_tmp_dir("clean-plug")
+        self.assertFalse(tmp_dir.is_relative_to(cache_dir))
         log_file = self.paths.plugin_log_file("clean-plug")
         log_dir = self.paths.plugin_log_dir("clean-plug")
         legacy_log = self.paths.legacy_plugin_log_file("clean-plug")
         legacy_dir = self.paths.legacy_plugin_log_dir("clean-plug")
         self.addCleanup(shutil.rmtree, cache_dir.parent, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, tmp_dir, ignore_errors=True)
         self.addCleanup(shutil.rmtree, log_file.parent, ignore_errors=True)
 
-        for folder in (cache_dir / "tmp", log_dir, legacy_dir):
+        for folder in (cache_dir / "config", tmp_dir, log_dir, legacy_dir):
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "f.dat").write_text("x", encoding="utf-8")
         for lf in (log_file, log_file.with_name("clean-plug.log.1"), legacy_log, legacy_log.with_name("clean-plug.log.1")):
@@ -1891,13 +1894,15 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
 
         plugin_market.uninstall_plugin(self.paths, "clean-plug", keep_data=True)
         self.assertTrue((data_dir / "keep.txt").is_file(), "keep_data=True must preserve data_dir")
-        for gone in (cache_dir, log_file, log_file.with_name("clean-plug.log.1"), log_dir,
+        for gone in (cache_dir, tmp_dir, log_file, log_file.with_name("clean-plug.log.1"), log_dir,
                      legacy_log, legacy_log.with_name("clean-plug.log.1"), legacy_dir):
             self.assertFalse(gone.exists(), f"uninstall must remove {gone}")
 
-        # 3) Crash-recovery reconcile_uninstalls also cleans up leftover logs and cache_dir.
+        # 3) Crash-recovery reconcile_uninstalls also cleans up leftover logs, cache_dir and tmp_dir.
         (cache_dir / "sub").mkdir(parents=True, exist_ok=True)
         (cache_dir / "sub" / "leftover").write_text("1", encoding="utf-8")
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        (tmp_dir / "leftover.tmp").write_text("1", encoding="utf-8")
         log_file.parent.mkdir(parents=True, exist_ok=True)
         log_file.write_text("leftover\n", encoding="utf-8")
         marker_dir = self.paths.staging_dir / "uninstall-clean-plug-recover"
@@ -1909,14 +1914,15 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         recovered = plugin_market.reconcile_uninstalls(self.paths)
         self.assertTrue(any(row.get("plugin_id") == "clean-plug" for row in recovered))
         self.assertFalse(cache_dir.exists())
+        self.assertFalse(tmp_dir.exists())
         self.assertFalse(log_file.exists())
 
     def test_disallowed_env_names_commit_uninstall_stage_order_and_node_cli_npm_cache(self) -> None:
         import shutil
         from covey.core import local_paths
 
-        # 1) P1-7: XDG_CACHE_HOME / TMPDIR / TMP / TEMP are disallowed in plugin env_from_config / turn_env.
-        for forbidden in ("XDG_CACHE_HOME", "TMPDIR", "TMP", "TEMP"):
+        # 1) P1-7: XDG_CACHE_HOME / XDG_CONFIG_HOME / TMPDIR / TMP / TEMP are disallowed in plugin env_from_config / turn_env.
+        for forbidden in ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "TMPDIR", "TMP", "TEMP"):
             self.assertIn(forbidden, plugin_manifest.DISALLOWED_PLUGIN_ENV_NAMES)
 
         # 2) P1-6: commit_uninstall keeps stage_dir alive until AFTER _cleanup_plugin_runtime_files finishes.

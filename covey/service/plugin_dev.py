@@ -3584,10 +3584,13 @@ def run_plugin_tests(plugin_dir: Path, timeout: int = 120) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="covey-plugin-test-") as tmp:
         tmp_path = Path(tmp)
         cache_dir = tmp_path / "cache"
+        config_dir = cache_dir / "config"
         tmp_dir = tmp_path / "tmp"
         cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         clean_env["XDG_CACHE_HOME"] = str(cache_dir)
+        clean_env["XDG_CONFIG_HOME"] = str(config_dir)
         clean_env["TMPDIR"] = str(tmp_dir)
         clean_env["TMP"] = str(tmp_dir)
         clean_env["TEMP"] = str(tmp_dir)
