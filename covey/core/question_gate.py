@@ -11,21 +11,30 @@ kept, so the card is checked here and the turn told once what to fix.
   one pick).
 - ``check``: the ``Bounce`` of a card, None when it goes as it is. A recommended option is ``"recommended": true`` or the
   推荐 mark in its label (core/look.py ``is_recommended``, the same as 忙碌托管's pick).
-- ``SMALL`` (``small_choice``): a single choice the turn itself declared ``other`` (the third tier: core/ask_kinds.py;
-  one that declares ``decision`` or nothing is never taken for one), with exactly one recommended option, that asks only
+- ``SMALL`` (``small_choice``): a single choice the turn itself declared ``other`` (the third tier: core/ask_kinds.py) or
+  ``decision`` (one that declares nothing is never taken for one), with exactly one recommended option, that asks only
   about a name, a default, an order, the wording of a document or of the page, or one of a few ways of writing the same
   code (``SMALL_WORDS`` in its header or text), with none of ``NOT_SMALL`` in its header, text, context or any option's
   label, no gate word anywhere in it (core/project_gates.py ``hits``: the five kinds, secrets, quota, a sample of how a
   card looks), nothing that is never picked with nobody there (core/night_auto_advance.py ``unattended_gate_hits``: a
   merge to the trunk, a push to a remote, a command on another machine, configs changed in a batch), and not marked
   ``night_auto`` (the turn handed it to 托管, which picks for it in its hours and leaves it to the owner outside them;
-  this gate does not take it over). Done without asking, it is held to more than what 托管 may pick with the owner
-  away. The turn is told to do it as recommended, take it off the card and say in its reply what it picked and how to
-  change it back.
-- ``COST``: any other such choice whose recommended option's description says nothing of what not taking it costs
-  (blank, a few characters, or no phrase of a consequence: ``CONSEQUENCE``). A choice with no recommended option, or
-  several, is another matter than a cost left out and is not sent back for one: a Harness's own form (an elicitation's
-  enum) has none to mark, and which the turn would pick cannot be told from it.
+  this gate does not take it over). One the owner said he picks himself, in the request or as the question tells it
+  (``owner_picks``), is never one, whatever its kind. Done without asking, it is held to more than what 托管 may pick
+  with the owner away. The turn is told to do it as recommended, take it off the card and say in its reply what it
+  picked and how to change it back.
+- A small choice declared ``decision`` is held to more still (``_plainly_small``), for the turn says it costs much when
+  wrong: what it asks (its header and the sentence that asks, not what is quoted or in brackets) names a part of the
+  code or of a text (``LOCAL_THING``) and is not whether to do a thing at all (``WHETHER``); nothing it says anywhere,
+  its options' descriptions, background, evidence and cost too, is of ``NOT_SMALL`` or ``STAKES``; and it has no plan
+  attached. Declaring ``decision`` was how a small choice went round this gate; a real one sent back costs more than a
+  small one let through, so doubt lets it go.
+- ``COST``: any other such choice that says nowhere what not taking its recommended option costs. It is read in one
+  place, ``missing_cost``: the question's own ``cost`` (``cost_field``: its ``decision_pack``'s, else its own), or the
+  recommended option's description with a phrase of a consequence (``described_cost``: ``CONSEQUENCE``); either counts,
+  and the card shows the same (core/decision_pack.py). The field needs no such phrase: it is named for what it says. A
+  choice with no recommended option, or several, is another matter than a cost left out and is not sent back for one: a
+  Harness's own form (an elicitation's enum) has none to mark, and which the turn would pick cannot be told from it.
 - ``PLAN``: a card asked in a new session's turn (``first_turn``) when the request asks for a plan in so many words
   (``PLAN_ASKED``, not one saying the plan is settled, the change a small one or the plan attached: ``PLAN_SKIPPED``)
   while the reply gives none (``plan_given``). A plan is the whole card's matter: a card with a question that is the
@@ -38,7 +47,8 @@ times says none. So the reply is read for the parts, not counted.
 Callers keep it to once a turn (app/turns/runs.py for a checkpoint's card, app/questions/native_questions.py for a native
 question, app/project/project_tools.py ``project_ask``) and record what they did; a card that comes back unchanged, or a
 second run that fails, stops or never replies, goes to the owner as it is: a question is never dropped here. To take a
-kind of question out of ``SMALL`` again, narrow ``SMALL_WORDS`` (or widen ``NOT_SMALL``): nothing is stored by it.
+kind of question out of ``SMALL`` again, narrow ``SMALL_WORDS`` (or widen ``NOT_SMALL``; for a ``decision`` alone,
+``LOCAL_THING`` and ``STAKES``): nothing is stored by it.
 """
 from __future__ import annotations
 
@@ -54,7 +64,7 @@ from covey.core.reply_check import DETAILS_RE, strip_code
 PLAN, SMALL, COST, CONTEXT, PROVENANCE, PLAIN_ASK = "plan", "small", "cost", "context", "provenance", "plain_ask"
 FIELD = "question_bounce"  # A job record's (and a job's): {"reasons": [...], "how": what came of it}.
 CHECKPOINT, LEAD, NATIVE, BUTLER = "checkpoint", "lead", "native", "butler"  # How a card/reply was asked.
-COST_MIN_CHARS = 6  # A description shorter than this, blanks left out, says no cost.
+COST_MIN_CHARS = 6  # A description or a ``cost`` shorter than this, blanks left out, says no cost.
 CONTEXT_MIN_CHARS = 15  # Effective non-whitespace chars required for a card summary or question background.
 LABELS_SHOWN = 3
 _STEM_TRIM = "？?。.！!：:；;，, "
@@ -95,6 +105,38 @@ NOT_SMALL = re.compile(
     r"|(?<![A-Za-z0-9_])(?:apis?|endpoints?|schemas?|databases?|db|tables?|migrat\w*|compat\w*|protocols?|interfaces?"
     r"|storage|persist\w*|public|dependenc(?:y|ies)|librar(?:y|ies)|permissions?|security|privacy|polic(?:y|ies)|scope"
     r"|architecture|milestones?|layouts?|colou?rs?|themes?|styles?|visual)(?![A-Za-z0-9_])", re.IGNORECASE)
+# A ``decision`` is small only when what it asks names one of these: a part of the code, a value in it, or a part of a text.
+# A product, a page, a flow or a list of work has a name, an order and a default too, and those are the owner's.
+LOCAL_THING = re.compile(
+    r"函数|方法名|变量|参数|字段|常量|枚举|类名|模块|文件名|目录名|分支名|键名|注释|代码|判断|循环|嵌套|正则|脚本|单测|测试"
+    r"|提交说明|章节|小节|段落|标题|提示语|占位文字|按钮|列表|列名|表头|超时|重试|间隔|条数"
+    r"|(?<![A-Za-z0-9_])(?:functions?|methods?|variables?|param(?:eter)?s?|constants?|flags?|helpers?|tests?|docstrings?"
+    r"|comments?|headings?|timeouts?|retr(?:y|ies)|loops?|regex)(?![A-Za-z0-9_])", re.IGNORECASE)
+# What makes a ``decision`` more than small besides NOT_SMALL, wherever it is said: a name others know it by, other people,
+# how something works for them, a run or a measure to be done again, which model works at what effort, where a thing
+# stands on a page, work of days.
+STAKES = re.compile(
+    r"仓库|产品|品牌|开源|对外|域名|官网|同事|别人|他人|大家|全员|团队|老板|读者看到|核心改动|机制|流程|规则|口径|宗旨|提示词"
+    r"|开关|关掉|关闭|开启|停掉|停用|停服|停机|中断|打断|作废|重跑|重新跑|评测|评审|消融|基线|对照|训练|并发|档位"
+    r"|(?:用(?!户)|换|选|切|派|哪个|哪款|默认)[^，。；;？?\n]{0,6}模型|模型(?:选|切换|路由|配置)"
+    r"|用户体验|交互|样式|排版|样稿|放哪|放在哪|放到哪|位置|难以回退|难回退|不好撤|难撤"
+    r"|(?:[0-9]+(?:\.[0-9]+)?|[一二两三四五六七八九十几半])\s*(?:个)?\s*(?:天|周|月|人天|人日|人周|星期)|跨天|隔天|通宵"
+    r"|(?<![A-Za-z0-9_])(?:brand|open[\s-]?source|repo(?:sitory)?|products?|teams?|colleagues?|benchmarks?"
+    r"|days?|weeks?|months?)(?![A-Za-z0-9_])", re.IGNORECASE)
+_ASIDE = re.compile(r"（[^（）]{0,200}）|\([^()]{0,200}\)|“[^”]{0,200}”|「[^」]{0,200}」|『[^』]{0,200}』|《[^》]{0,200}》"
+                    r"|\"[^\"\n]{0,200}\"|`[^`\n]{0,200}`")
+_SENTENCE = re.compile(r"(?<=[。！!；;\n？?])")
+# Whether to do a thing at all is more than what to call it or how to write it.
+WHETHER = re.compile(r"要不要|需不需要|是否|能不能|可不可以|可以吗|行吗|好吗|同意吗|(?<![A-Za-z])(?:should\s+(?:we|i)|shall\s+(?:we|i))"
+                     r"(?![A-Za-z])", re.IGNORECASE)
+# The owner said he picks: in his own words (the request), or as a question tells it.
+OWNER_PICKS_SAID = re.compile(
+    r"(?:让|给|等|由|找|跟|先?问)(?:一下|问)?我(?:来|自己|亲自|本人)?(?:选|挑|拍板|决定|确认|定(?![时期位义]))"
+    r"|(?:先|要|再|都|得)(?:来)?问(?:一下|问)?我|(?<!自)我(?:来|自己|亲自|要自己)?(?:选|挑|拍板|决定|起名|定)(?![了过好的择出期时位义])"
+    r"|(?<![A-Za-z])(?:let|ask)\s+me(?![A-Za-z])", re.IGNORECASE)
+OWNER_PICKS_TOLD = re.compile(
+    r"(?:你|您|用户)(?:之前|上次|此前|刚才|明确|特意|亲口)*(?:说|要求|点名|交代|强调|提过)[^。；;\n]{0,20}?"
+    r"(?:你|您|他|自己|本人|亲自)(?:来)?(?:选|挑|拍板|决定|确认|过目|定(?![时期位义]))")
 # A request that asks for a plan in so many words, and one that says no plan is wanted: it is settled, the change is a
 # small one, or the plan comes with the request.
 PLAN_ASKED = re.compile(
@@ -156,11 +198,12 @@ class Bounce:
             fix.append("用户要的是方案，这一轮的回复还没给：先在回复里写出方案（推荐做法、依据、代价和风险、备选），"
                        f"缺的信息按合理假设写并标明；只把{ask_kinds.SHORT}和错了代价高的路线留给他定，其余按推荐写进方案。")
         if SMALL in self.reasons:
-            fix.append(f"推荐项{_shown(self.small)}所在的题是能撤回的小事：直接按推荐做并从问题里拿掉，"
-                       "在最终回复里用一句话写明选了哪个、怎么改回；错了代价高、要用户拍板的，kind 改成 decision 留着。")
+            fix.append(f"推荐项{_shown(self.small)}所在的题是能撤回的小事：只挑命名、文案、顺序、默认值或写法，标 decision 也一样。"
+                       "直接按推荐做并从问题里拿掉，在最终回复里写明选了哪个、怎么改回；"
+                       "真错了代价高的在 context 写清后果再留，用户明说要定的标 owner_asked。")
         if COST in self.reasons:
-            fix.append(f"推荐项{_shown(self.labels)}的 description 没写不选它的代价：补一句不选它会怎样；"
-                       "能撤回的小事直接按推荐做，从问题里拿掉。")
+            fix.append(f"推荐项{_shown(self.labels)}没写不选它的代价：在它的 description 或这题的 cost 补上"
+                       + ("。" if SMALL in self.reasons else "；能撤回的小事直接按推荐做，从问题里拿掉。"))
         if CONTEXT in self.reasons:
             fix.append("这张问题卡缺少背景与前因（整卡无有效 summary，且有题目缺有效 context 或 background，或仅复述题干）："
                        f"请补写前因与依据（至少 {CONTEXT_MIN_CHARS} 字），让用户不用翻聊天记录就能直接判断。")
@@ -216,33 +259,73 @@ def _label(option: Mapping) -> str:
     return strip_recommended(label).strip() or label
 
 
+def cost_field(question: Mapping) -> str:
+    """What ``question`` says in its own field for not taking the recommended option: its ``decision_pack``'s ``cost``, else
+    its ``cost``; '' for neither."""
+    pack = question.get("decision_pack")
+    for source in (pack, question) if isinstance(pack, Mapping) else (question,):
+        if isinstance(source.get("cost"), str) and source["cost"].strip():
+            return source["cost"].strip()
+    return ""
+
+
+def described_cost(question: Mapping) -> str:
+    """The description of ``question``'s recommended option (a single choice with exactly one) when it says what not taking
+    it costs, else ''."""
+    words = str((_recommended(question) or {}).get("description") or "")
+    return words if len("".join(words.split())) >= COST_MIN_CHARS and CONSEQUENCE.search(words) else ""
+
+
 def missing_cost(question: Mapping) -> str:
-    """The label of ``question``'s recommended option when it is a single choice with exactly one, whose description says
-    no cost, else ''."""
+    """The label of ``question``'s recommended option when it is a single choice with exactly one and neither its
+    ``cost_field`` nor that option's description says a cost, else ''."""
     recommended = _recommended(question)
-    if recommended is None:
-        return ""
-    words = str(recommended.get("description") or "")
-    if len("".join(words.split())) >= COST_MIN_CHARS and CONSEQUENCE.search(words):
+    if (recommended is None or len("".join(cost_field(question).split())) >= COST_MIN_CHARS
+            or described_cost(question)):
         return ""
     return _label(recommended)
 
 
-def small_choice(question: Mapping) -> str:
+def owner_picks(question: Mapping, request: str = "") -> bool:
+    """Whether the owner said he picks this himself: in ``request`` (his words), or as ``question`` tells it."""
+    told = "\n".join([*ask_kinds._texts(question), *ask_kinds._extra_field_texts(question, clip=False)])
+    return bool(OWNER_PICKS_SAID.search(str(request or "")) or OWNER_PICKS_TOLD.search(told))
+
+
+def _asks_small(asked: str) -> bool:
+    return bool(SMALL_WORDS.search(asked) or (CHOICE_WORDS.search(asked) and CODE_CHOICE.search(asked)))
+
+
+def _plainly_small(question: Mapping) -> bool:
+    """Whether a small choice declared ``decision`` is one beyond doubt (this module's docstring)."""
+    words = _ASIDE.sub(" ", str(question.get("question") or ""))
+    asking = [sentence for sentence in _SENTENCE.split(words) if sentence.endswith(("？", "?"))]
+    asked = "\n".join([str(question.get("header") or ""), *(asking or [words])])
+    planned = any(source.get("plan_url") for source in (question, question.get("decision_pack")) if isinstance(source, Mapping))
+    if planned or not (_asks_small(asked) and LOCAL_THING.search(asked)) or WHETHER.search(asked):
+        return False
+    said = "\n".join([*ask_kinds._texts(question), *ask_kinds._extra_field_texts(question, clip=False)])
+    return not (NOT_SMALL.search(said) or STAKES.search(said))
+
+
+def small_choice(question: Mapping, request: str = "") -> str:
     """The label of ``question``'s recommended option when it is a small, undoable choice asked all the same (``SMALL``:
-    this module's docstring), else ''."""
-    if (ask_kinds.declared(question) != ask_kinds.OTHER or ask_kinds.is_high_risk(question)
+    this module's docstring), else ''. ``request``: the owner's words the turn answers."""
+    kind = ask_kinds.declared(question)
+    if (kind not in (ask_kinds.OTHER, ask_kinds.DECISION) or ask_kinds.is_high_risk(question)
             or question.get(night_auto_advance.FLAG) is True or question.get("isSecret")
-            or project_gates.hits([dict(question)]) or night_auto_advance.unattended_gate_hits(question)):
+            or project_gates.hits([dict(question)]) or night_auto_advance.unattended_gate_hits(question)
+            or owner_picks(question, request)):
         return ""
     recommended = _recommended(question)
     asked = "\n".join(text for text in (question.get("header"), question.get("question")) if isinstance(text, str))
-    small = SMALL_WORDS.search(asked) or (CHOICE_WORDS.search(asked) and CODE_CHOICE.search(asked))
-    if recommended is None or not small:
+    if recommended is None or not _asks_small(asked):
         return ""
     options = question.get("options") if isinstance(question.get("options"), (list, tuple)) else ()
     said = [asked, question.get("context"), *(option.get("label") for option in options if isinstance(option, Mapping))]
     if NOT_SMALL.search("\n".join(text for text in said if isinstance(text, str))):
+        return ""
+    if kind == ask_kinds.DECISION and not _plainly_small(question):
         return ""
     return _label(recommended)
 
@@ -344,7 +427,7 @@ def check(
     choices = [question for question in items if looked_at(question)]
     small, labels = [], []
     for question in choices:
-        if label := small_choice(question):
+        if label := small_choice(question, request):
             small.append(label)
         elif label := missing_cost(question):
             labels.append(label)

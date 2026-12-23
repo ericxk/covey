@@ -18,7 +18,6 @@ from collections.abc import Callable, Mapping
 from urllib.parse import urlsplit
 
 from covey.core import ask_kinds, daily_briefing, question_gate
-from covey.core.look import is_recommended
 
 ELIGIBLE_KINDS = frozenset({ask_kinds.DECISION, "owner_asked"})
 BACKGROUND_CHARS = 240
@@ -160,25 +159,6 @@ def validate_fields(raw: Mapping, where: str) -> list[str]:
     return errors
 
 
-def _recommended_cost(question: Mapping) -> str:
-    """Fallback cost derived from a single-choice question's unique recommended option when it states a consequence."""
-    if question.get("multiple") is True:
-        return ""
-    options = question.get("options")
-    if not isinstance(options, (list, tuple)):
-        return ""
-    recs = [o for o in options if isinstance(o, Mapping) and is_recommended(o)]
-    if len(recs) != 1:
-        return ""
-    desc = recs[0].get("description")
-    if not isinstance(desc, str):
-        return ""
-    compact = "".join(desc.split())
-    if len(compact) < question_gate.COST_MIN_CHARS or not question_gate.CONSEQUENCE.search(desc):
-        return ""
-    return desc
-
-
 def _extract_context_url(context: str) -> tuple[str, str]:
     """Extract a single safe whole-token ``https://`` link from ``context`` while preserving line breaks.
 
@@ -225,7 +205,6 @@ def extract(question: Mapping, scrub: Callable[[str], str] | None = None) -> dic
     raw_bg = pack.get("background") if isinstance(pack.get("background"), str) and pack.get("background").strip() else question.get("background")
     raw_context = question.get("context") if isinstance(question.get("context"), str) else ""
     raw_evidence = pack.get("evidence") if isinstance(pack.get("evidence"), str) and pack.get("evidence").strip() else question.get("evidence")
-    raw_cost = pack.get("cost") if isinstance(pack.get("cost"), str) and pack.get("cost").strip() else question.get("cost")
     raw_url = pack.get("plan_url") if isinstance(pack.get("plan_url"), str) and pack.get("plan_url").strip() else question.get("plan_url")
     raw_title = pack.get("plan_title") if isinstance(pack.get("plan_title"), str) and pack.get("plan_title").strip() else question.get("plan_title")
 
@@ -258,8 +237,8 @@ def extract(question: Mapping, scrub: Callable[[str], str] | None = None) -> dic
         expanded_background = ""
 
     evidence = _trim_line(clean_text(raw_evidence) if isinstance(raw_evidence, str) else "", EVIDENCE_CHARS)
-    cost_source = raw_cost if isinstance(raw_cost, str) and raw_cost.strip() else _recommended_cost(question)
-    cost = _trim_line(clean_text(cost_source) if isinstance(cost_source, str) else "", COST_CHARS)
+    # The same reading as the gate's (core/question_gate.py missing_cost): a cost it takes for written is one the card shows.
+    cost = _trim_line(clean_text(question_gate.cost_field(question) or question_gate.described_cost(question)), COST_CHARS)
     plan_title = _trim_line(clean_text(raw_title) if isinstance(raw_title, str) else "", PLAN_TITLE_CHARS) if plan_url else ""
 
     out: dict[str, str] = {}

@@ -143,7 +143,8 @@ def _card(questions) -> tuple[list, list]:
              for label in (question_gate.missing_cost(question),) if label]
     if costs:
         shown = "、".join(f"“{label}”" for label in costs)
-        errors.append(f"推荐项{shown}的 description 没写不选它的代价：补一句不选它会怎样；能撤回的小事直接按推荐做，从问题里拿掉")
+        errors.append(f"推荐项{shown}没写不选它的代价：在它的 description 或这题的 cost 补一句不选会怎样；"
+                      "能撤回的小事直接按推荐做，从问题里拿掉")
     flags = [question.get(night_auto_advance.FLAG) for question in shaped]
     marked = [index for index, flag in enumerate(flags, 1) if flag is True]
     if marked and len(marked) < len(shaped):
@@ -159,7 +160,7 @@ def _card(questions) -> tuple[list, list]:
                 errors.append(f"第 {index} 题标了 night_auto，但{why}，不会自动推进：改好或去掉 night_auto")
         if question_gate.small_choice(question):
             notes.append(f"第 {index} 题是能撤回的小事：直接按推荐做、从问题里拿掉，在最终回复里写一句选了哪个、怎么改回；"
-                         "错了代价高、要用户拍板的把 kind 改成 decision；留着的话这一轮结束时会先退回一次")
+                         "确实错了代价高的在 context 写清后果，用户明说要他定的 kind 写 owner_asked；留着的话这一轮结束时会先退回一次")
         options = question.get("options")
         if question.get("multiple") is True or not options:
             continue

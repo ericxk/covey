@@ -100,6 +100,23 @@ class QuestionStatsTest(unittest.TestCase):
         self.assertEqual((seen["mark_not_first"], seen["mark_no_cost"], seen["sloppy_mark"]), (1, 1, 1))
         self.assertEqual((seen["answered_option"], seen["picked_mark"]), (2, 1))
 
+    def test_decisions_and_the_cards_sent_back_are_counted_apart(self):
+        """What a change of core/question_gate.py is judged by: how many questions declare ``decision``, how many of those
+        answered with an option took the recommended one, and how many cards went back as small or without a cost."""
+        picked = {**question("a", "节奏", "按哪种推进？", "先 A（推荐）", "先 B"), "kind": "decision", "cost": "两处会各自漂移下去"}
+        other = {**question("b", "节奏", "先做哪件？", "先 A（推荐）", "先 B"), "kind": "decision"}
+        plain = {**question("c", "节奏", "怎么做？", "甲（推荐）", "乙"), "kind": "other"}
+        self.card("a", "2026-11-11", 1, [picked, other, plain], {"a": ["先 A（推荐）"], "b": ["先 B"], "c": ["甲（推荐）"]})
+        self.job(1, "2026-11-11", question_bounce={"reasons": ["small", "cost"], "how": "replaced"})
+        self.job(2, "2026-11-11", question_bounce={"reasons": ["cost"], "how": "refused"})
+        self.job(3, "2026-11-20", question_bounce={"reasons": ["small"], "how": "refused"})  # Outside the window.
+        row = self.run_json("2026-11-11:2026-11-11")["windows"][0]
+        seen = row["observed"]
+        self.assertEqual((seen["decision"], seen["decision_answered"], seen["decision_picked"], seen["mark_no_cost"]), (2, 2, 1, 2))
+        self.assertEqual(row["card_bounces"], {"small": 1, "cost": 2})
+        self.assertIn("标成 decision 的题 2/3（66.7%），其中用选项作答时选了推荐 1/2（50.0%）；问题卡退回：小事 1 次，没写代价 2 次",
+                      stats.show(row))
+
     def test_a_day_without_turns_or_cards_says_so_and_the_text_reads(self):
         found = self.run_json("2026-11-11:2026-11-11")["windows"][0]
         self.assertEqual((found["cards"], found["turns"], found["cards_per_100_turns"], found["picked_recommended_pct"]),

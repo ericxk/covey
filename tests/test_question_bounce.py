@@ -164,8 +164,8 @@ SMALL_ONES = (("命名", "新函数叫 load_rows 还是 read_rows？"), ("默认
 
 
 class SmallTest(unittest.TestCase):
-    """A small, undoable choice declared ``other`` goes back once to be done as recommended (``SMALL``), whatever its
-    description says; the owner's questions, the second tier, open questions and what 托管 takes are never touched."""
+    """A small, undoable choice declared ``other`` (or ``decision``: tests/test_question_gate.py) goes back once to be done as
+    recommended (``SMALL``), whatever its description says; the owner's questions, the second tier, open questions and what 托管 takes are never touched."""
 
     def test_a_small_choice_goes_back_to_be_done_as_recommended_even_with_its_cost_written(self):
         for header, question in SMALL_ONES:
@@ -192,7 +192,7 @@ class SmallTest(unittest.TestCase):
         no_kind.pop("kind")
         cases = {
             "没写 kind": no_kind,
-            "二档 decision": small(*named, kind="decision"),
+            "二档 decision": small("推进顺序", "新版接下来按什么顺序推进？", kind="decision"),
             "用户明说要他定": small(*named, kind="owner_asked"),
             "卡住才问": small(*named, kind="blocked"),
             "多选": small(*named, multiple=True),
@@ -461,6 +461,26 @@ class RunsTest(UnifiedCase):
         self.assertNotIn("questions", left)
         self.assertNotIn("question", left)
 
+    def test_a_small_choice_declared_a_decision_runs_the_turn_again_once_and_one_he_said_he_picks_does_not(self):
+        card = [small("命名", "新函数叫 load_rows 还是 read_rows？", label="load_rows（推荐）", kind="decision")]
+        self.ask(card)
+        _, calls = self.run_with(lambda request: finished("还是请你定：这个名字同事的脚本也在用。", "sid-1"))
+        self.assertEqual(len(calls), 2)
+        self.assertIn("标 decision 也一样", calls[1].prompt)
+        self.assertEqual(self.job.question_bounce, {"reasons": ["small"], "how": question_bounce.REPLACED})
+        self.assertEqual(json.loads(self.cp.read_text())["questions"], card)  # Kept by the turn: the owner sees it.
+        self.job.question_bounce, self.job.user_text = {}, "把这个模块拆开，函数名让我选"
+        _, calls = self.run_with(lambda request: self.fail("no second run"))
+        self.assertEqual(len(calls), 1)
+
+    def test_a_card_whose_cost_is_in_the_questions_own_field_runs_once(self):
+        for fields in ({"cost": "手机入口会跟着往后推"}, {"decision_pack": {"cost": "手机入口会跟着往后推"}}):
+            with self.subTest(fields=fields):
+                self.job.question_bounce = {}
+                self.ask([choice("先做电脑端（推荐）", "先做电脑端", kind="decision", **fields)])
+                _, calls = self.run_with(lambda request: self.fail("no second run"))
+                self.assertEqual(len(calls), 1)
+
     def test_a_small_choice_the_turn_keeps_goes_to_the_owner_as_it_is_and_is_never_sent_back_twice(self):
         card = [small("命名", "新函数叫 load_rows 还是 read_rows？")]
         self.ask(card)
@@ -489,10 +509,10 @@ class RunsTest(UnifiedCase):
         self.left.assert_called_once()
 
     def test_a_card_of_the_second_tier_or_of_no_kind_runs_once(self):
-        for kind in ("decision", None):
+        for kind, asked in (("decision", ("推进顺序", "新版接下来按什么顺序推进？")), (None, ("命名", "新函数叫 load_rows 还是 read_rows？"))):
             with self.subTest(kind=kind):
                 self.job.question_bounce = {}
-                self.ask([small("命名", "新函数叫 load_rows 还是 read_rows？", kind=kind)])
+                self.ask([small(*asked, kind=kind)])
                 _, calls = self.run_with(lambda request: finished("不该有第二次", "sid-1"))
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(self.job.question_bounce, {})
@@ -601,6 +621,18 @@ class NativeTest(Case):
         self.assertEqual(again.refused, [])
         self.assertIn("register", calls)
 
+    def test_a_small_choice_declared_a_decision_goes_back_in_the_turn_and_a_cost_in_its_own_field_does_not(self):
+        rpc = Rpc()
+        named = small("命名", "新函数叫 load_rows 还是 read_rows？", label="load_rows（推荐）", kind="decision")
+        saved, calls = self.ask(self.native(), self.job(key="om_n1"), [named], rpc)
+        self.assertEqual((saved, calls), ([], []))
+        self.assertIn("“load_rows”所在的题是能撤回的小事", rpc.refused[0][1])
+        self.assertEqual(find_job_record(self.state, "om_n1")[question_gate.FIELD]["reasons"], ["small"])
+        rpc = Rpc()
+        _, calls = self.ask(self.native(), self.job(key="om_n2"), [choice("改成蓝色（推荐）", "", cost="两处会各自漂移下去")], rpc)
+        self.assertEqual(rpc.refused, [])
+        self.assertIn("register", calls)
+
     def test_a_new_sessions_question_about_a_plan_not_given_is_told_to_write_it_first_and_one_settled_is_asked(self):
         card = [choice("改成蓝色（推荐）", "否则和别处不一致")]
         for key, request, refused in (("om_p1", "给我出个按钮改造方案", True), ("om_p2", "方案定了，只改文案", False)):
@@ -642,6 +674,21 @@ class ProjectAskTest(ToolsCase):
         answer = self.tool("project_ask", summary=self.SUMMARY, questions=[choice("改成蓝色（推荐）", "")])
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(find_job_record(self.state, "lead-job")[question_gate.FIELD]["reasons"], ["cost"])
+
+    def test_a_small_choice_declared_a_decision_is_refused_once_unless_the_owner_said_he_picks(self):
+        named = small("命名", "新函数叫 load_rows 还是 read_rows？", label="load_rows（推荐）", kind="decision")
+        text = self.refused("project_ask", summary=self.SUMMARY, questions=[named])
+        self.assertIn("“load_rows”所在的题是能撤回的小事", text)
+        self.assertEqual(find_job_record(self.state, "lead-job")[question_gate.FIELD]["reasons"], ["small"])
+        self.assertTrue(self.tool("project_ask", summary=self.SUMMARY, questions=[named])["ok"])  # The second call is written.
+        upsert_job_record(self.state, "lead-job", **{question_gate.FIELD: {}, "user_text": "函数名让我选，别的你定"})
+        self.assertTrue(self.tool("project_ask", summary=self.SUMMARY, questions=[named])["ok"])
+
+    def test_a_cost_in_the_questions_own_field_is_written_at_once(self):
+        answer = self.tool("project_ask", summary=self.SUMMARY,
+                           questions=[choice("先做电脑端（推荐）", "", kind="decision", cost="手机入口会跟着往后推")])
+        self.assertTrue(answer["ok"], answer)
+        self.assertNotIn(question_gate.FIELD, find_job_record(self.state, "lead-job") or {})
 
     def test_a_choice_with_no_recommended_option_is_written_not_refused_for_a_cost(self):
         bare = {"id": "q1", "kind": "other", "question": "按钮改成什么颜色？",

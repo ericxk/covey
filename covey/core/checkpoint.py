@@ -360,7 +360,7 @@ ASK_RULE = (
     f"- 什么时候问用户（问题卡、AskUserQuestion、request_user_input 都算）：{ASK_KINDS}照常问，用户明说要他定的也问。"
     + ASK_GRANT +
     "能自己查清的先查，不问。其余能撤回、有明确推荐的（实现细节、命名、默认值、顺序、几种做法挑一种、文案、理解歧义）"
-    "一律按推荐直接做，不要发 kind=\"other\" 的问题卡；错了代价高、要他拍板的题写 kind=\"decision\"。"
+    "一律按推荐直接做，不要发 kind=\"other\" 的问题卡，改标 decision 也会退回；错了代价高、要他拍板的题才写 kind=\"decision\"。"
     + LOW_TIER_TAIL + "确需提问的留到最后合并一次问，不在半路停等。"
 )
 PLAN_RULE = (
@@ -374,7 +374,7 @@ ASK_TIERS = "\n".join((
     "  二档：错了代价高且开工前能想清的（资源规模、实验设计、耗时一天以上的路线、找谁、对外呈现），"
     "先做完只读准备，再合成一张问题卡（kind 写 decision，最多 4 题，推荐项排第一）一次问清，不在中途一题一题地问。",
     "  三档：错了代价低、能撤回的（实现细节、命名、默认值、顺序、几种做法挑一种、文档和界面文案、只读调研范围、"
-    "理解歧义）一律按推荐直接做，不要为了求稳发 kind=\"other\" 的问题卡。"
+    "理解歧义）一律按推荐直接做，不要为了求稳发 kind=\"other\" 的问题卡，改标 decision 也会退回。"
     + LOW_TIER_TAIL + "能自己查清的先查；做到一半才冒出必问项时，先把不依赖答案的做完再合并一次问。",
 ))
 PLAN_TIERS = (
@@ -417,10 +417,10 @@ def second_look_rule(*, collab: bool = True, ask_lead: bool = True, ask_butler: 
     parts.append("写入检查点后再说明已登记，由 Bridge 轮后发出；其余情况就在结论里写明建议换哪家看什么，不要在未写入检查点或没有通道时说已经发出")
     return "- 需要换一家模型做或审时：" + "；".join(parts) + "。"
 # How a question names its kind: ``covey checkpoint help ask`` says it (core/checkpoint_cli.py). The rules name only
-# ``decision``, the second tier's (ASK_TIERS), which core/question_gate.py never sends back for being small.
+# ``decision``, the second tier's (ASK_TIERS); core/question_gate.py sends one back all the same when it only asks a small thing.
 KIND_RULE = (f'每题可加 "kind"（{"、".join(ask_kinds.QUESTION_KINDS)}），不填按题面判，命中{ASK_SHORT}自动按高危算。'
-             '错了代价高、开工前要拍板的路线写 decision；能撤回的小事本不该问，写 other 的命名、默认值、顺序、文案这类单选'
-             '会先退回一次，让你按推荐直接做。')
+             '错了代价高、开工前要拍板的路线写 decision；能撤回的小事本不该问，命名、默认值、顺序、文案这类单选'
+             '写 other 或 decision 都会先退回一次，让你按推荐直接做；用户明说要他定的写 owner_asked。')
 # What a project's topic is told of its authorization at the head of its handoff (app/butler/butler_handoff.py lead_note):
 # the Bridge knows whether the hand-on carries the owner's approval (app/project/project_approvals.py line), so it says which,
 # and the model no longer works out "none" from not seeing one. When to ask and the five kinds are the contract's (ASK_TIERS).

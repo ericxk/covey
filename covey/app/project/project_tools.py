@@ -1058,6 +1058,7 @@ def _write_project_ask(env, request, check_provenance: bool = True):
 
     bounce = None if job.get(question_gate.FIELD) else question_gate.check(
         asked,
+        request=str(job.get("user_text") or ""),
         summary=summary,
         source_topics=resolved_sources,
         require_context=require_context,

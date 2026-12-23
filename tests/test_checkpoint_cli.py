@@ -289,7 +289,11 @@ class AskTest(Turn):
         bare = choice(options=[{"label": "甲（推荐）", "description": "好"}, {"label": "乙"}])
         code, _, err = self.run_cli("ask", json.dumps([bare]))
         self.assertEqual(code, checkpoint_cli.BAD)
-        self.assertIn("“甲”的 description 没写不选它的代价", err)
+        self.assertIn("“甲”没写不选它的代价", err)
+        for fields in ({"cost": "手机入口会跟着往后推"}, {"decision_pack": {"cost": "手机入口会跟着往后推"}}):
+            with self.subTest(fields=fields):  # Said in the question's own field, it is said.
+                self.assertEqual(self.run_cli("ask", json.dumps([{**bare, **fields}]))[0], 0)
+        self.assertEqual(self.run_cli("set", json.dumps({"requires_user": False, "questions": []}))[0], 0)
         code, _, err = self.run_cli("ask", json.dumps([choice(f"q{n}") for n in range(5)]))
         self.assertIn(f"一次最多问 {checkpoint_write.ASK_MAX} 题", err)
         code, _, err = self.run_cli("ask", json.dumps([{"id": "k", "question": "给我令牌", "isSecret": True},
@@ -305,9 +309,15 @@ class AskTest(Turn):
         code, out, err = self.run_cli("ask", json.dumps([named]))
         self.assertEqual(code, 0, err)
         self.assertIn("提示：questions：第 1 题是能撤回的小事：直接按推荐做、从问题里拿掉，在最终回复里写一句选了哪个、怎么改回", out)
-        self.assertIn("错了代价高、要用户拍板的把 kind 改成 decision", out)
+        self.assertIn("确实错了代价高的在 context 写清后果，用户明说要他定的 kind 写 owner_asked", out)
+        self.assertNotIn("改成 decision", out)
         self.assertEqual(self.data()["questions"][0]["id"], "q1")
-        for quiet in (choice(header="命名", question="新函数叫 load_rows 还是 read_rows？", kind="decision"),
+        cheap = [{"label": "甲（推荐）", "description": "不选就得再改一遍调用处"}, {"label": "乙"}]
+        code, out, err = self.run_cli("ask", json.dumps([{**named, "kind": "decision", "options": cheap}]))
+        self.assertEqual(code, 0, err)
+        self.assertIn("第 1 题是能撤回的小事", out)  # Declaring it a decision makes it no less small.
+        for quiet in ({**named, "kind": "decision"},  # A decision that says it costs a day is taken at its word.
+                      choice(header="推进顺序", question="新版接下来按什么顺序推进？", kind="decision"),
                       choice(header="做法", question="按哪种做？"), choice(night_auto=True)):
             with self.subTest(quiet=quiet):
                 code, out, err = self.run_cli("ask", json.dumps([quiet]))
@@ -316,7 +326,7 @@ class AskTest(Turn):
         bare = choice(header="命名", question="新函数叫什么？", options=[{"label": "甲（推荐）", "description": "好"}, {"label": "乙"}])
         code, _, err = self.run_cli("ask", json.dumps([bare]))
         self.assertEqual(code, checkpoint_cli.BAD)  # Kept without its cost: refused, as any low-risk choice is.
-        self.assertIn("“甲”的 description 没写不选它的代价", err)
+        self.assertIn("“甲”没写不选它的代价", err)
         self.assertIn("提示：questions：第 1 题是能撤回的小事", err)
 
     def test_a_card_whose_questions_were_all_done_as_recommended_is_taken_away_with_set(self):
@@ -345,7 +355,7 @@ class AskTest(Turn):
                           options=[{"label": "单体（推荐）", "description": "稳"}, {"label": "拆服务"}])
         code, _, err = self.run_cli("ask", json.dumps([small, decision]))
         self.assertEqual(code, checkpoint_cli.BAD)
-        self.assertIn("推荐项“甲”、“单体”的 description 没写不选它的代价", err)
+        self.assertIn("推荐项“甲”、“单体”没写不选它的代价", err)
 
     def test_a_choice_beside_a_high_risk_question_still_needs_its_cost(self):
         deploy = {"id": "d", "question": "现在部署到线上吗？", "kind": "deploy",
@@ -353,7 +363,7 @@ class AskTest(Turn):
         bare = choice(options=[{"label": "甲（推荐）", "description": "好"}, {"label": "乙"}])
         code, _, err = self.run_cli("ask", json.dumps([deploy, bare]))
         self.assertEqual(code, checkpoint_cli.BAD)
-        self.assertIn("“甲”的 description 没写不选它的代价", err)
+        self.assertIn("“甲”没写不选它的代价", err)
         self.assertNotIn("“部署”", err)
         self.assertEqual(self.run_cli("ask", json.dumps([deploy, choice()]))[0], 0)
 
@@ -386,7 +396,7 @@ class AskTest(Turn):
                 self.assertIsNotNone(question_gate.check(checkpoint.normalize_questions(card, "")))
                 code, out, err = self.run_cli("ask", json.dumps(card))
                 self.assertEqual(code, checkpoint_cli.BAD, out)
-                self.assertIn("“甲”的 description 没写不选它的代价", err)
+                self.assertIn("“甲”没写不选它的代价", err)
                 self.assertNotIn("没有推荐项", err + out)
         several = {"id": "m", "question": "要哪几个？", "kind": "other", "multiSelect": True, "options": ["a", "b"]}
         code, out, _ = self.run_cli("ask", json.dumps([several]))
@@ -501,7 +511,7 @@ class HelpAndShowTest(Turn):
         rules = checkpoint.checkpoint_rules(topic_first=True)
         self.assertIn("推荐项写不选它的代价", rules)
         self.assertNotIn("每个选项写不选它的代价", rules)
-        self.assertIn("推荐项的 description 要写不选它的代价", checkpoint_cli.help_text("ask"))
+        self.assertIn("要写不选推荐项的代价：写在推荐项的 description，或写在这题的 cost", checkpoint_cli.help_text("ask"))
 
     def test_show_prints_the_checkpoint_and_where_it_is(self):
         code, out, _ = self.run_cli("show")

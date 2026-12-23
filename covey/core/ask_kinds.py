@@ -23,8 +23,8 @@ is of one of them, and the kind of a checkpoint question with the rule that a de
 - The rest of the rules' three tiers (core/checkpoint.py ASK_TIERS) apart: ``decision`` is the second, a choice that costs
   much when wrong and can be thought through before work starts (资源规模、实验设计、耗时一天以上的路线、找谁、对外呈现);
   ``other`` is the third, a small thing that can be undone and should not be asked at all. core/question_gate.py sends a
-  single choice declared ``other`` that only picks among such small things back once, to be done as recommended; a
-  ``decision`` goes as it is. A question that declares neither is not taken for either: its kind is ``other`` (the
+  single choice declared ``other`` that only picks among such small things back once, to be done as recommended, and
+  one declared ``decision`` too when that is beyond doubt all it asks; any other ``decision`` goes as it is. A question that declares neither is not taken for either: its kind is ``other`` (the
   gates that looked at ``other`` before still do), but nothing is sent back for being small.
 
 Read by core/checkpoint.py (the names), core/project_gates.py (the gate's words), app/questions/question_dedup.py (its five classes).
@@ -242,7 +242,7 @@ QUESTION_KINDS = ("deploy", "delete", "spend", "send", "occupy", "owner_asked", 
 HIGH_RISK = frozenset({"deploy", "delete", "spend", "send", "occupy"})
 MUST_OWNER = HIGH_RISK | frozenset({"owner_asked"})
 OTHER = "other"  # The third tier: small and undoable, done as recommended rather than asked.
-DECISION = "decision"  # The second tier: costly when wrong, asked once before work starts; never sent back for being small.
+DECISION = "decision"  # The second tier: costly when wrong, asked once before work starts.
 BLOCKED = "blocked"  # Stuck without the owner's word: 托管's 信任 level may pick for it (core/night_auto_advance.py).
 # Explicit single-token kind aliases accepted by declared() without misclassifying compound snake_case names like release_notes.
 _DECLARED_ALIASES = {

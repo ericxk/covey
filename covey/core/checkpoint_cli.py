@@ -50,7 +50,7 @@ HELP = {
         '"options":[{"label":"选项（推荐）","description":"不选它的代价"}]}],"question":"可省，摘要"}\'',
         '多选加 "multiple":true；自由回答省 options；缺背景加 "context"；' + KIND_RULE,
         f"最多 {checkpoint_write.ASK_MAX} 题。单选题推荐项排第一、label 末加“（推荐）”且一题只标一个；"
-        "低风险单选题推荐项的 description 要写不选它的代价，没写会报错。",
+        "低风险单选题要写不选推荐项的代价：写在推荐项的 description，或写在这题的 cost，两处都没有会报错。",
         '决策类题（kind 为 decision 或 owner_asked）可附加紧凑决策包字段：evidence（实测依据）、cost（不选推荐代价）、'
         'plan_url（合规 https:// 方案链接）、plan_title（链接标题）；单选题选项可带 sample（图片绝对路径或卡片 JSON 路径，支持 {"path","caption"}）。',
         f'自动推进：允许的题加 "night_auto":true 并写 "kind":"{ask_kinds.OTHER}"（卡住才问的写 "{ask_kinds.BLOCKED}"，'

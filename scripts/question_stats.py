@@ -42,13 +42,22 @@ OTHER = "其他"
 # An option's 推荐 mark, as covey/core/look.py RECOMMENDED_MARK says it (tests/test_question_stats.py checks they agree): this
 # script runs where only python3 is, so it does not import covey. "不推荐" or "推荐方案 A" is not the mark.
 RECOMMENDED_MARK = re.compile(r"[（(]\s*(?:推荐|recommended)\s*[）)]", re.IGNORECASE)
-# What a recommended option's description says of not taking it (core/checkpoint.py): rough, only looked at.
-COST = re.compile(r"代价|否则|不选|若不|如果不|风险|会导致|不然")
+# What says the cost of not taking the recommended option, as covey/core/question_gate.py ``missing_cost`` reads it: the
+# question's own ``cost`` (its ``decision_pack``'s first), or the option's description with a phrase of CONSEQUENCE, neither
+# shorter than COST_MIN_CHARS. Copies tests/test_question_gate.py compares with the core's, on the same questions too.
+COST_MIN_CHARS = 6
+CONSEQUENCE = re.compile(
+    r"否则|不然|不选|不做|不改|不补|不修|不动|不先|不等|不开|不加|不用|不同意|若不|若是|如果|要是|的话|一旦|代价|风险|成本"
+    r"|坏处|缺点|好处|导致|容易|返工|白费|白做|浪费|麻烦|损失|丢失|丢掉|失去|错过|来不及|耽误|推迟|延后|延误|拖慢|拖到|拖延"
+    r"|多等|多花|多跑|多做|多改|多一|晚一|晚两|无法|不能|没法|停在|卡在|还要|还得|只能|影响|一直|仍然|仍会|照旧|依然|避免"
+    r"|防止|免得|以免|省掉|省下|省去|节省|能省|保住|会让|会导致|会多|会少|会慢|会丢|会卡|会漏|会被|会出|就会|将会|才能")
 SKIPPED = "不回答此题"
+DECISION = "decision"  # core/ask_kinds.py DECISION: the kind a turn declares for a choice that costs much when wrong.
 LEAD_ANSWERED = "answered_by_lead"  # core/triage.py ANSWERED.
 # Mirrors core/question_gate.py and app/turns/question_bounce.py (verified by tests/test_question_stats.py; stdlib only).
 BOUNCE_FIELD = "question_bounce"
 PLAIN_ASK_REASON = "plain_ask"
+CARD_REASONS = ("small", "cost")  # Why a card went back: a small choice asked, a recommended option without its cost.
 BOUNCE_REPLACED = "replaced"
 BOUNCE_KEPT = "kept"
 BOUNCE_FAILED = "failed"
@@ -143,10 +152,21 @@ def items(card: dict):
         yield kind(question), bool(marked), any(each in marked for each in given), any(SKIPPED in each for each in given)
 
 
+def says_cost(question: dict, option: dict) -> bool:
+    """Whether ``question`` says what not taking its recommended ``option`` costs, in its ``cost`` or that option's words."""
+    pack = question.get("decision_pack")
+    fields = [source.get("cost") for source in (pack, question) if isinstance(source, dict)]
+    field = next((text for text in fields if isinstance(text, str) and text.strip()), "")
+    words = str(option.get("description") or "")
+    return (len("".join(field.split())) >= COST_MIN_CHARS
+            or (len("".join(words.split())) >= COST_MIN_CHARS and bool(CONSEQUENCE.search(words))))
+
+
 def observe(cards: list[dict]) -> dict:
     """What the asking rules say (core/checkpoint.py), counted to look at, never to refuse: questions outside the five kinds
-    that are asked (OTHER), single choices with exactly one 推荐 (first, with a description that says what not taking it
-    costs), picked when answered with an option, and the cards over four questions."""
+    that are asked (OTHER), those that declare ``decision``, single choices with exactly one 推荐 (first, with what not taking
+    it costs: ``says_cost``), picked when answered with an option (those of a ``decision`` apart), and the cards over four
+    questions."""
     n = Counter()
     for card in cards:
         questions = [question for question in card.get("questions") or () if isinstance(question, dict)]
@@ -156,6 +176,8 @@ def observe(cards: list[dict]) -> dict:
         for question in questions:
             n["questions"] += 1
             n["other"] += kind(question) == OTHER
+            decision = str(question.get("kind") or "").strip().lower() == DECISION
+            n["decision"] += decision
             if question.get("multiple"):
                 continue
             options = [option for option in question.get("options") or () if isinstance(option, dict)]
@@ -168,13 +190,14 @@ def observe(cards: list[dict]) -> dict:
             if len(marks) != 1:
                 continue
             n["mark_not_first"] += marks[0] != 0
-            said = str(options[marks[0]].get("description") or "").strip()
-            n["mark_no_cost"] += not COST.search(said)
+            n["mark_no_cost"] += not says_cost(question, options[marks[0]])
             answer = answers.get(question.get("id"))
             given = [str(each) for each in (answer.get("answers") or () if isinstance(answer, dict) else ())]
             if len(given) == 1 and given[0] in labels:
                 n["answered_option"] += 1
                 n["picked_mark"] += given[0] == labels[marks[0]]
+                n["decision_answered"] += decision
+                n["decision_picked"] += decision and given[0] == labels[marks[0]]
     return dict(n)
 
 
@@ -290,6 +313,8 @@ def stats(all_cards: list[dict], jobs: list[dict], since: str, until: str, first
         "non_five_questions": non_five, "non_five_pct": share(non_five, total),
         "answered_option_count": answered_opt, "answered_picked_recommended": picked_opt,
         "answered_picked_recommended_pct": share(picked_opt, answered_opt),
+        "card_bounces": {reason: sum(1 for job in window_jobs if isinstance(job.get(BOUNCE_FIELD), dict)
+                                     and reason in (job[BOUNCE_FIELD].get("reasons") or ())) for reason in CARD_REASONS},
         "plain_ask_detected": plain["detected"],
         "plain_ask_bounces": plain["bounces"],
         "plain_ask_skipped": plain["skipped"],
@@ -337,6 +362,8 @@ def show(row: dict) -> str:
                      f"用选项作答时选了推荐 {part('picked_mark', 'answered_option')}，推荐不在第一项 {seen.get('mark_not_first', 0)}，"
                      f"推荐项没写不选的代价 {seen.get('mark_no_cost', 0)}，推荐写法不规范 {seen.get('sloppy_mark', 0)}，"
                      f"超过 4 题的卡 {seen.get('cards_over_4', 0)}")
+        lines.append(f"  标成 decision 的题 {part('decision', 'questions')}，其中用选项作答时选了推荐 {part('decision_picked', 'decision_answered')}；"
+                     f"问题卡退回：小事 {row['card_bounces']['small']} 次，没写代价 {row['card_bounces']['cost']} 次")
     return "\n".join(lines)
 
 
