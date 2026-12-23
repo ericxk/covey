@@ -481,9 +481,9 @@ Codex 的参数写在 bootstrap 命令上，其余写进 `harnesses.json` 的 `a
 
 | Harness | 参数（默认值） |
 | --- | --- |
-| Codex（bootstrap） | `--sandbox read-only\|workspace-write\|danger-full-access`（`danger-full-access`）；`--codex-cmd`（`codex`）；`--codex-timeout`（`0`）；`--model`（`gpt-6-astra`）；`--reasoning-effort`（`max`） |
-| Claude | `--claude-cmd`（`claude`）；`--claude-timeout`（`0`）；`--model`（`claude-fable-5`）；`--effort`（`xhigh`）；`--no-skip-permissions`；`--claude-login-shell`；`--claude-auto-compact-window`、`--claude-compact-between-turns`（都不设置） |
-| dsh | `--dsh-cmd`（`dsh`）；`--dsh-timeout`（`0`）；`--model`（`ali-deepseek-v4.1-flash`，要改成你的网关目录里有的）；`--reasoning-effort`（`high`） |
+| Codex（bootstrap） | `--sandbox read-only\|workspace-write\|danger-full-access`（`danger-full-access`）；`--codex-cmd`（`codex`）；`--codex-timeout`（`0`）；`--model`（空：目录第一个模型或 Codex 自身默认）；`--reasoning-effort`（`max`） |
+| Claude | `--claude-cmd`（`claude`）；`--claude-timeout`（`0`）；`--model`（`opus`）；`--effort`（`xhigh`）；`--no-skip-permissions`；`--claude-login-shell`；`--claude-auto-compact-window`、`--claude-compact-between-turns`（都不设置） |
+| dsh | `--dsh-cmd`（`dsh`）；`--dsh-timeout`（`0`）；`--model`（空：取网关目录第一个模型）；`--reasoning-effort`（`high`） |
 | Antigravity | `--agy-cmd`（`agy`）；`--agy-timeout`（`0`）；`--model`（空：agy 自己的默认）；`--reasoning-effort`（空：模型的默认）；`--no-skip-permissions` |
 | ACP | `--acp-timeout`（`0`）；`--model`（空：目录第一个模型）；`--reasoning-effort`（空，用不上）；`--no-skip-permissions`（agent 的权限请求默认全批准，加上只批准读取和搜索）。程序和参数不在这里，在 `acp_agents` 里 |
 

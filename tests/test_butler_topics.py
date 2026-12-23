@@ -549,7 +549,8 @@ class TopicDefaultsTest(ButlerTopicsCase):
     def test_claude_omitted_model_falls_back_to_configured_default_even_without_menu_and_keeps_light_semantics(self):
         from covey.backends.claude.bridge import DEFAULT_EFFORT, DEFAULT_MODEL
         with mock.patch("covey.app.butler.butler_model_choice.available_models", return_value={}):
-            # With launch-models/claude.json present, model="default" validates against it instead of staying "default".
+            # With launch-models/claude.json present, both omitted model and model="default" validate against it.
+            self.assertEqual(self.resolved(harness="claude")[:3], ("claude", "claude-model", "xhigh"))
             self.assertEqual(self.resolved(harness="claude", model="default")[:3], ("claude", "claude-model", "xhigh"))
             # Even with no launch-models cache at all, Claude resolves to configured defaults rather than "" or "default".
             (self.ctx.state_dir / "launch-models" / "claude.json").unlink(missing_ok=True)
@@ -561,6 +562,134 @@ class TopicDefaultsTest(ButlerTopicsCase):
                                                      {"harness": "settings", "model": "bridge", "effort": "light"}))
         # Explicit model/effort overrides always win.
         self.assertEqual(self.resolved(harness="claude", model="sonnet", effort="low")[:3], ("claude", "sonnet", "low"))
+
+    def test_claude_101_entry_gateway_menu_with_fable5_still_picks_opus_when_model_omitted_and_keeps_explicit_fable5(self):
+        import time
+        from types import SimpleNamespace
+        from covey.app import butler_harness
+        from covey.app.project import lead_harness
+        from covey.app.web import web_launch, web_rules
+        from covey.core.state import write_json
+
+        # Reproduce the 101-entry launch menu when gateway model discovery surfaces legacy full model ids including
+        # claude-fable-5 alongside Claude's tier aliases and external gateway rows.
+        menu = {
+            "claude:default": {"harness": "claude", "model": "default", "display_name": "Default (recommended)",
+                               "levels": ["medium", "high", "xhigh", "max"], "recommended": "xhigh",
+                               "provider": "", "provider_title": "自带", "bridge_tools": True},
+            "claude:opus": {"harness": "claude", "model": "opus", "display_name": "Opus",
+                            "levels": ["medium", "high", "xhigh", "max"], "recommended": "xhigh",
+                            "provider": "", "provider_title": "自带", "bridge_tools": True},
+            "claude:fable": {"harness": "claude", "model": "fable", "display_name": "Fable",
+                             "levels": ["medium", "high", "xhigh"], "recommended": "xhigh",
+                             "provider": "", "provider_title": "自带", "bridge_tools": True},
+            "claude:claude-fable-5": {"harness": "claude", "model": "claude-fable-5", "display_name": "Fable 5",
+                                      "levels": ["medium", "high", "xhigh"], "recommended": "xhigh",
+                                      "provider": "", "provider_title": "自带", "bridge_tools": True},
+            "claude:claude-fable-5-1": {"harness": "claude", "model": "claude-fable-5-1", "display_name": "Fable 5.1",
+                                        "levels": ["medium", "high", "xhigh"], "recommended": "xhigh",
+                                        "provider": "", "provider_title": "自带", "bridge_tools": True},
+            "claude:claude-opus-5": {"harness": "claude", "model": "claude-opus-5", "display_name": "Opus 5",
+                                     "levels": ["medium", "high", "xhigh"], "recommended": "xhigh",
+                                     "provider": "", "provider_title": "自带", "bridge_tools": True},
+            "claude:claude-opus-5-5": {"harness": "claude", "model": "claude-opus-5-5", "display_name": "Opus 5.5",
+                                       "levels": ["medium", "high", "xhigh"], "recommended": "xhigh",
+                                       "provider": "", "provider_title": "自带", "bridge_tools": True},
+            "claude:sonnet": {"harness": "claude", "model": "sonnet", "display_name": "Sonnet",
+                              "levels": ["low", "medium", "high"], "recommended": "high",
+                              "provider": "", "provider_title": "自带", "bridge_tools": True},
+            "claude:haiku": {"harness": "claude", "model": "haiku", "display_name": "Haiku",
+                             "levels": [], "recommended": "",
+                             "provider": "", "provider_title": "自带", "bridge_tools": True},
+            "agy:gemini-4-neon": {"harness": "agy", "model": "gemini-4-neon", "display_name": "Gemini 4 Neon",
+                                  "levels": ["low", "medium", "high", "xhigh"], "recommended": "xhigh",
+                                  "provider": "", "provider_title": "自带", "bridge_tools": True},
+        }
+        for idx in range(91):
+            slug = f"relay/extra-{idx:02d}"
+            menu[f"claude:{slug}"] = {"harness": "claude", "model": slug, "display_name": f"Extra {idx:02d}",
+                                      "levels": ["low", "medium", "high"], "recommended": "high",
+                                      "provider": "relay", "provider_title": "Relay", "bridge_tools": True}
+        self.assertEqual(len(menu), 101)
+
+        # Typical production settings: new-topic default & last launch on agy, caller starts a claude topic omitting model.
+        self.defaults(harness="agy", model="gemini-4-neon", effort="xhigh")
+        self.launched("agy:gemini-4-neon", "xhigh")
+        with mock.patch("covey.app.butler.butler_model_choice.available_models", return_value=menu), \
+                mock.patch("covey.app.butler.butler_topics.available_models", return_value=menu, create=True):
+            self.assertEqual(self.resolved(harness="claude", effort="xhigh"),
+                             ("claude", "opus", "xhigh",
+                              {"harness": "call", "model": "bridge", "effort": "call"}))
+            self.assertEqual(self.opened(harness="claude", effort="xhigh"), ("claude", "opus", "xhigh"))
+            # Explicit model="claude-fable-5" remains untouched for callers/owners that intentionally ask for it.
+            self.assertEqual(self.resolved(harness="claude", model="claude-fable-5", effort="xhigh"),
+                             ("claude", "claude-fable-5", "xhigh",
+                              {"harness": "call", "model": "call", "effort": "call"}))
+            self.assertEqual(self.opened(harness="claude", model="claude-fable-5", effort="xhigh"),
+                             ("claude", "claude-fable-5", "xhigh"))
+            # Settings preview ("不固定") also resolves Claude to Opus rather than Fable 5.
+            rules = web_rules.SettingsRules(self.app.topics)
+            follows = rules.follows(self.ctx, butler_settings.TopicDefaults(harness="claude"), menu, chat=CHAT)
+            self.assertIn("Opus", follows["t_model"])
+            self.assertNotIn("Fable 5", follows["t_model"])
+
+        # Web launch preselection with default harness=claude and no prior launch also picks claude:opus.
+        fresh_chat = "oc_fresh_web_claude"
+        self.defaults()
+        topics_proxy = SimpleNamespace(apps=self.app.topics.apps, default="claude", runtime=self.app.topics.runtime)
+        web_env = SimpleNamespace(topics=topics_proxy, runtime=self.app.topics.runtime)
+        preselect = web_launch.catalog(web_env, self.ctx, fresh_chat, choices=menu)["preselect"]
+        self.assertEqual(preselect["model"], "claude:opus")
+
+        # Butler and project lead default resolution against launch-models/claude.json containing claude-fable-5
+        # also pick opus when unset, while preserving explicit claude-fable-5.
+        write_json(self.ctx.state_dir / "launch-models" / "claude.json", {
+            "updated_at": time.time(),
+            "models": {
+                "default": {"display_name": "Default (recommended)", "levels": ["medium", "high", "xhigh"]},
+                "opus": {"display_name": "Opus", "levels": ["medium", "high", "xhigh"]},
+                "claude-fable-5": {"display_name": "Fable 5", "levels": ["medium", "high", "xhigh"]},
+            },
+        })
+        claude_app = self.app.apps["claude"]
+        unset = butler_settings.Settings()
+        self.assertEqual(butler_harness.model_of(unset, "claude", app=claude_app, state_dir=self.ctx.state_dir),
+                         ("opus", "xhigh"))
+        lead_default = lead_harness.binding({"claude": claude_app}, {"harness_id": "claude", "model": "", "effort": ""},
+                                            state_dir=self.ctx.state_dir)
+        self.assertEqual((lead_default["model"], lead_default["effort"]), ("opus", "xhigh"))
+        lead_explicit = lead_harness.binding(
+            {"claude": claude_app},
+            {"harness_id": "claude", "model": "claude-fable-5", "effort": "xhigh"},
+            state_dir=self.ctx.state_dir,
+        )
+        self.assertEqual((lead_explicit["model"], lead_explicit["effort"]), ("claude-fable-5", "xhigh"))
+
+        # When catalog has no opus entry, omitted model still falls back cleanly to the first explicit catalog entry.
+        no_opus = {
+            "claude:default": menu["claude:default"],
+            "claude:claude-custom": {"harness": "claude", "model": "claude-custom", "display_name": "Custom",
+                                     "levels": ["high", "xhigh"], "recommended": "xhigh"},
+        }
+        with mock.patch("covey.app.butler.butler_model_choice.available_models", return_value=no_opus):
+            self.assertEqual(self.resolved(harness="claude")[:3], ("claude", "claude-custom", "xhigh"))
+
+    def test_dsh_omitted_model_picks_catalog_first_instead_of_legacy_hardcoded_model(self):
+        menu = {
+            **self.MENU,
+            "dsh:deepseek-v4.2-pro": {"harness": "dsh", "model": "deepseek-v4.2-pro",
+                                      "display_name": "DeepSeek V4.2 Pro", "levels": ["high", "max"],
+                                      "recommended": "high"},
+            "dsh:ali-deepseek-v4.1-flash": {"harness": "dsh", "model": "ali-deepseek-v4.1-flash",
+                                            "display_name": "DeepSeek V4.1 Flash", "levels": ["high", "max"],
+                                            "recommended": "high"},
+        }
+        with mock.patch("covey.app.butler.butler_model_choice.available_models", return_value=menu):
+            self.assertEqual(self.resolved(harness="dsh"),
+                             ("dsh", "deepseek-v4.2-pro", "high",
+                              {"harness": "call", "model": "bridge", "effort": "bridge"}))
+            self.assertEqual(self.resolved(harness="dsh", model="ali-deepseek-v4.1-flash")[:3],
+                             ("dsh", "ali-deepseek-v4.1-flash", "high"))
 
     # 轻量档 (T1213): a quick read-only check the owner named nothing for runs on the model's lowest budget from low up.
     def test_a_light_call_lowers_the_budget_from_the_settings_and_the_last_launch_only(self):

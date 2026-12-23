@@ -1157,6 +1157,59 @@ class ClaudeSubagentTests(unittest.TestCase):
         self.assertEqual((explicit_argv[explicit_argv.index("--model") + 1],
                           explicit_argv[explicit_argv.index("--effort") + 1]), ("sonnet", "low"))
 
+    def test_gateway_catalog_with_fable5_never_hijacks_omitted_claude_model_and_keeps_native_before_gateway(self):
+        from covey.core.state import write_json
+
+        backend = ClaudeBackend()
+        parser = argparse.ArgumentParser()
+        backend.add_cli_args(parser)
+        cfg = backend.build_config(parser.parse_args([]))
+        self.assertEqual(cfg.model, "opus")
+
+        gateway_catalog = {
+            "default": {"display_name": "Default (recommended)", "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]},
+            "opus": {"display_name": "Opus", "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}, {"effort": "max"}]},
+            "fable": {"display_name": "Fable", "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]},
+            "claude-fable-5": {"display_name": "Claude Fable 5", "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]},
+            "claude-fable-5-1": {"display_name": "Claude Fable 5.1", "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]},
+            "claude-opus-5": {"display_name": "Claude Opus 5", "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]},
+            "claude-opus-5-5": {"display_name": "Claude Opus 5.5", "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]},
+            "sonnet": {"display_name": "Sonnet", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
+            "haiku": {"display_name": "Haiku", "supported_reasoning_levels": []},
+        }
+        empty_ctx = dataclasses.replace(self.ctx, model="", effort="")
+        with mock.patch.object(backend, "model_catalog", return_value=gateway_catalog):
+            self.assertEqual(backend.normalize_model_settings(empty_ctx, "", ""), ("opus", "xhigh"))
+            self.assertEqual(backend.normalize_model_settings(empty_ctx, "default", ""), ("opus", "xhigh"))
+            # Explicit claude-fable-5 still succeeds untouched.
+            self.assertEqual(backend.normalize_model_settings(empty_ctx, "claude-fable-5", "xhigh"),
+                             ("claude-fable-5", "xhigh"))
+
+        # Cached catalog must keep native Claude rows ahead of unified gateway rows so fallback never picks a gateway model first.
+        write_json(self.ctx.state_dir / "launch-models" / "claude.json", {
+            "updated_at": time.time(),
+            "models": {
+                "default": {"display_name": "Default (recommended)", "levels": ["medium", "high", "xhigh"]},
+                "opus": {"display_name": "Opus", "levels": ["medium", "high", "xhigh"]},
+                "claude-fable-5": {"display_name": "Claude Fable 5", "levels": ["medium", "high", "xhigh"]},
+                "super-relay/ssd": {"display_name": "SSD", "levels": ["high"]},
+            },
+        })
+        gw_rows = {
+            "super-relay/ssd": {"display_name": "SSD (SuperRelay)", "supported_reasoning_levels": [{"effort": "high"}]},
+            "super-relay/kimi": {"display_name": "Kimi (SuperRelay)", "supported_reasoning_levels": [{"effort": "high"}]},
+        }
+        with mock.patch("covey.backends.claude.bridge.gateway_models", return_value=gw_rows):
+            cached = backend.cached_catalog(empty_ctx)
+            self.assertEqual(list(cached)[:3], ["default", "opus", "claude-fable-5"])
+            self.assertEqual(backend.resolve_default_settings(empty_ctx, "", ""), ("opus", "xhigh"))
+            argv = claude_argv.stream_argv(backend, empty_ctx)
+            self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("opus", "xhigh"))
+            # Explicit claude-fable-5 on ctx passes --model claude-fable-5 untouched.
+            explicit_argv = claude_argv.stream_argv(backend, dataclasses.replace(self.ctx, model="claude-fable-5", effort="xhigh"))
+            self.assertEqual((explicit_argv[explicit_argv.index("--model") + 1],
+                              explicit_argv[explicit_argv.index("--effort") + 1]), ("claude-fable-5", "xhigh"))
+
 
 class ClaudeAutoCompactWindowTests(unittest.TestCase):
     """--claude-auto-compact-window sets the compaction window of the claude child, and nothing else."""

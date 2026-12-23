@@ -91,19 +91,21 @@ class HarnessDefaultModelTest(unittest.TestCase):
                 f"import argparse, sys; sys.path.insert(0, {str(ROOT)!r}); "
                 "from covey.backends.codex import bridge as codex; "
                 "from covey.backends.claude import bridge as claude; "
+                "from covey.backends.dsh import bridge as dsh; "
                 "print(codex.DEFAULT_MODEL, codex.DEFAULT_REASONING_EFFORT, codex.DEFAULT_SANDBOX, "
                 "codex.DEFAULT_CODEX_CMD, codex.DEFAULT_CODEX_TIMEOUT); "
                 "print(claude.DEFAULT_MODEL, claude.DEFAULT_EFFORT, claude.DEFAULT_CLAUDE_CMD, "
                 "claude.DEFAULT_CLAUDE_TIMEOUT, claude.SKIP_PERMISSIONS_DEFAULT, claude.LOGIN_SHELL_DEFAULT); "
+                "print(dsh.DEFAULT_MODEL, dsh.DEFAULT_REASONING_EFFORT); "
                 "from covey.app.harnesses import components\n"
-                "for name, keys in (('dsh', ('dsh_cmd',)), "
+                "for name, keys in (('dsh', ('dsh_cmd', 'model')), "
                 "('claude', ('no_skip_permissions', 'claude_login_shell'))):\n"
                 "    parser = argparse.ArgumentParser(); components(name)[1].add_cli_args(parser)\n"
                 "    args = parser.parse_args([]); print(*(getattr(args, key) for key in keys))")],
             text=True, capture_output=True, check=True, env=env)
         self.assertEqual(probe.stdout.splitlines(), [
-            " max danger-full-access codex 0", "claude-fable-5 xhigh claude 0 True False",
-            "dsh", "False False"])
+            " max danger-full-access codex 0", "opus xhigh claude 0 True False",
+            " high", "dsh ", "False False"])
 
 
 class HarnessSubprocessTest(unittest.TestCase):

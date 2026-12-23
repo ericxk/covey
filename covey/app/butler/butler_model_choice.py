@@ -143,14 +143,14 @@ def resolve(topics, state_dir, chat, defaults, args=None, choices=None):
         if found and found[0] in listed:
             key = found[0]
     resolver = getattr(app.backend, "resolve_default_settings", None)
-    if model in ("", NATIVE) or (sources.get("model") == BRIDGE and listed and not key):
+    if model in ("", NATIVE) or (sources.get("model") == BRIDGE and not key):
         # Whatever the Harness picks itself — or a stale bridge default gone from the live catalog — falls back to the
         # Harness's first explicit catalog model.
         named = next(iter(explicit(listed)), "")
         if named:
             key, model = named, named.partition(":")[2]
         elif callable(resolver):
-            model = resolver(base, model, "")[0]
+            model = resolver(base, "" if sources.get("model") == BRIDGE else model, "")[0]
             found = find_choice(choices, f"{name}:{model}") if model else None
             if found and found[0] in listed:
                 key = found[0]

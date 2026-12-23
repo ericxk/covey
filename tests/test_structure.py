@@ -4184,3 +4184,32 @@ class PageDbIsolationTest(unittest.TestCase):
             """)
         hits = self._references(sample)
         self.assertEqual(sorted(sym for _, sym in hits), ["page_socket_path", "page_state_dir", "page_state_dir"])
+
+
+class BackendDefaultModelTest(unittest.TestCase):
+    """Every core Harness backend must avoid hardcoded versioned or gateway-specific default model IDs."""
+
+    ALLOWED_DEFAULTS = {
+        "claude": frozenset({"", "opus"}),
+    }
+
+    def test_no_core_backend_hardcodes_versioned_or_gateway_default_model(self):
+        import argparse
+        from covey.app.harnesses import components
+        from covey.core.roster import NAMES
+
+        bad: list[str] = []
+        for name in NAMES:
+            _spec, backend, _store = components(name)
+            parser = argparse.ArgumentParser()
+            backend.add_cli_args(parser)
+            cfg = backend.build_config(parser.parse_args([]))
+            allowed = self.ALLOWED_DEFAULTS.get(name, frozenset({""}))
+            if cfg.model not in allowed:
+                bad.append(f"{name}: default model={cfg.model!r} (allowed: {sorted(allowed)})")
+        self.assertEqual(
+            bad,
+            [],
+            "后端默认 --model 禁止硬编码具体版本号或网关模型 ID（易在网关目录刷新出历史 ID 时劫持默认话题）；"
+            "请使用空字符串交由目录首项，或仅对 Claude 使用稳定档位别名 opus",
+        )

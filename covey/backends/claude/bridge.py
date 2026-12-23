@@ -48,7 +48,7 @@ LAUNCH_CATALOG_TTL = 3600
 STATE_DIR_NAME = "claude-lark-bridge"
 
 # Literal defaults: the LARK_CLAUDE_BRIDGE_* variables that set them are no longer read (core/ignored_env.py).
-DEFAULT_MODEL = "claude-fable-5"
+DEFAULT_MODEL = "opus"
 DEFAULT_EFFORT = "xhigh"
 DEFAULT_CLAUDE_CMD = "claude"
 DEFAULT_CLAUDE_TIMEOUT = 0
@@ -175,7 +175,7 @@ class ClaudeBackend(BackendRuntime):
         # --claude-profiles went with the Claude gateway profiles: this machine's own Claude Code
         # login is what runs; its value is ignored and startup logs one line (same check as the options above)
         parser.add_argument("--claude-profiles", help=argparse.SUPPRESS)
-        parser.add_argument("--model", default=DEFAULT_MODEL, help="claude --model (default: claude-fable-5)")
+        parser.add_argument("--model", default=DEFAULT_MODEL, help="claude --model (default: opus)")
         parser.add_argument(
             "--effort",
             default=DEFAULT_EFFORT,
@@ -327,7 +327,10 @@ class ClaudeBackend(BackendRuntime):
         gw = gateway_models(ctx, refresh=False)
         if not gw:
             return base
-        return {**gw, **base}
+        merged = dict(base)
+        for slug, row in gw.items():
+            merged.setdefault(slug, row)
+        return merged
 
     def _configured_defaults(self, ctx=None, prefer_ctx=False) -> tuple[str, str]:
         want_model = (getattr(ctx, "model", "") or "").strip() if prefer_ctx and ctx is not None else ""
