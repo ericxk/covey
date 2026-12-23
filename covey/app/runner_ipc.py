@@ -48,12 +48,14 @@ STOP_KINDS = (JOB_STOP_ACTION_KIND, DISPATCH_STOP_KIND)
 STOP_ESCALATE_AFTER = 5.0
 
 
-def accept_wake(directory: Path, on_stop=None):
+def accept_wake(directory: Path, stop_signal: bool = False):
     """In a task runner's main thread: the bridge's WAKE_SIGNAL makes the returned fd readable at once,
     on whichever thread the signal lands (the interpreter's wake-up fd, written by its C handler), and
     wake.json names this process, so the bridge sends the signal only here: it ends a runner of an
-    older release, which has no handler. When ``on_stop`` is given, also installs STOP_SIGNAL (SIGUSR2)
-    and advertises ``stop_signal: true`` in wake.json so the Bridge and covey-hub can escalate stalled
+    older release, which has no handler. When ``stop_signal`` is True, also installs an empty no-op
+    handler for STOP_SIGNAL (SIGUSR2) so CPython's C handler writes its signal number byte to the same
+    non-blocking wake-up pipe (100% async-signal-safe, no locks or Event calls in signal context) and
+    advertises ``stop_signal: true`` in wake.json so the Bridge and covey-hub can escalate stalled
     stops without risking older runners. None when this process cannot take it (it polls its inbox)."""
     if threading.current_thread() is not threading.main_thread():
         return None
@@ -65,15 +67,15 @@ def accept_wake(directory: Path, on_stop=None):
         os.set_blocking(read, False)
         os.set_blocking(write, False)
         signal.signal(WAKE_SIGNAL, lambda *_: None)
-        if on_stop is not None:
-            previous_stop = signal.signal(STOP_SIGNAL, lambda *_: on_stop())
+        if stop_signal:
+            previous_stop = signal.signal(STOP_SIGNAL, lambda *_: None)
             stop_installed = True
         signal.set_wakeup_fd(write, warn_on_full_buffer=False)
         installed = True
         identity = process_identity(os.getpid())
         if identity is None:
             raise OSError("process identity unavailable")
-        payload = {**identity, STOP_SIGNAL_CAP: True} if on_stop is not None else identity
+        payload = {**identity, STOP_SIGNAL_CAP: True} if stop_signal else identity
         write_json(Path(directory) / WAKE, payload)
     except (OSError, ValueError):
         if installed:
@@ -202,7 +204,8 @@ def _record_stop_watch(runtime, state_dir: Path, raw: dict, directory: Path, key
     if raw.get("kind") not in STOP_KINDS or not raw.get("job_id") or raw.get("silence") == "1":
         return
     watches = getattr(runtime, "stop_watches", None)
-    if not isinstance(watches, dict):
+    lock = getattr(runtime, "stop_watches_lock", None)
+    if not isinstance(watches, dict) or lock is None:
         return
     job_id_str = str(raw["job_id"])
     try:
@@ -211,16 +214,17 @@ def _record_stop_watch(runtime, state_dir: Path, raw: dict, directory: Path, key
         return
     if job_num <= 0:
         return
-    existing = watches.get(job_id_str)
-    if existing is None or existing.get("escalated"):
-        watches[job_id_str] = {
-            "job_id": job_num,
-            "key": key,
-            "state_dir": Path(state_dir),
-            "directory": Path(directory),
-            "sent_at": time.monotonic(),
-            "escalated": False,
-        }
+    with lock:
+        existing = watches.get(job_id_str)
+        if existing is None or existing.get("escalated"):
+            watches[job_id_str] = {
+                "job_id": job_num,
+                "key": key,
+                "state_dir": Path(state_dir),
+                "directory": Path(directory),
+                "sent_at": time.monotonic(),
+                "escalated": False,
+            }
 
 
 def _forward_to_live(runtime, target, event, job_id, raw: dict) -> bool:
@@ -259,49 +263,96 @@ def forward_card_action(runtime, target, event: dict, raw: dict) -> bool:
 def forget_stop_watch(runtime, job_id) -> None:
     """Remove any pending stop-timeout watch for ``job_id`` once its runner finished or exited."""
     watches = getattr(runtime, "stop_watches", None)
-    if isinstance(watches, dict) and job_id is not None:
-        watches.pop(str(job_id), None)
+    lock = getattr(runtime, "stop_watches_lock", None)
+    if isinstance(watches, dict) and lock is not None and job_id is not None:
+        with lock:
+            watches.pop(str(job_id), None)
 
 
-def check_stop_timeouts(runtime, now: float | None = None, after: float = STOP_ESCALATE_AFTER) -> list[int]:
-    """Escalate forwarded stops that stayed out of ``cancel_requested``/ended past ``after`` seconds while the runner
-    is still alive by logging and sending SIGUSR2 (only if the runner advertised ``stop_signal`` in wake.json)."""
+def has_pending_stop(runtime, job_id) -> bool:
+    """Whether ``job_id`` has an unescalated forwarded stop waiting for its runner to acknowledge."""
     watches = getattr(runtime, "stop_watches", None)
-    if not isinstance(watches, dict) or not watches:
+    lock = getattr(runtime, "stop_watches_lock", None)
+    if not isinstance(watches, dict) or lock is None or job_id is None:
+        return False
+    with lock:
+        entry = watches.get(str(job_id))
+        return bool(entry is not None and not entry.get("escalated"))
+
+
+def check_stop_timeouts(
+    runtime,
+    now: float | None = None,
+    after: float = STOP_ESCALATE_AFTER,
+    job_id=None,
+) -> list[int]:
+    """Escalate forwarded stops that stayed out of ``cancel_requested``/ended past ``after`` seconds while the runner
+    is still alive by logging and sending SIGUSR2 (only if the runner advertised ``stop_signal`` in wake.json).
+
+    When ``job_id`` is given, only inspects that job so concurrent ``watch_until_exit`` threads never scan or block on
+    unrelated jobs' NFS paths. Claims ``escalated`` atomically under ``runtime.stop_watches_lock`` before signalling
+    outside the lock, drops runners without ``stop_signal`` capability immediately, and cleans up escalated entries
+    once their runner exits or enters a settled/cancel_requested state."""
+    watches = getattr(runtime, "stop_watches", None)
+    lock = getattr(runtime, "stop_watches_lock", None)
+    if not isinstance(watches, dict) or lock is None:
         return []
     current = time.monotonic() if now is None else now
+    with lock:
+        if job_id is not None:
+            key = str(job_id)
+            entry = watches.get(key)
+            candidates = [(key, dict(entry))] if entry is not None else []
+        else:
+            candidates = [(k, dict(v)) for k, v in watches.items()]
+    if not candidates:
+        return []
     escalated: list[int] = []
-    for job_id_str, entry in list(watches.items()):
-        if entry.get("escalated"):
-            continue
-        elapsed = current - float(entry.get("sent_at") or 0.0)
-        if elapsed < after:
+
+    def _drop_same(key_str: str, sent_at: float) -> None:
+        with lock:
+            cur = watches.get(key_str)
+            if cur is not None and cur.get("sent_at") == sent_at:
+                watches.pop(key_str, None)
+
+    for job_id_str, snap in candidates:
+        sent_at = float(snap.get("sent_at") or 0.0)
+        elapsed = current - sent_at
+        already_escalated = bool(snap.get("escalated"))
+        if not already_escalated and elapsed < after:
             continue
         status = ""
         try:
-            record = find_job_record(entry["state_dir"], entry["key"])
+            record = find_job_record(snap["state_dir"], snap["key"])
             if isinstance(record, dict):
                 status = str(as_shown(record).get("status") or "")
         except (OSError, ValueError):
             status = ""
         if status == "cancel_requested" or (status and status not in RUNNING):
-            watches.pop(job_id_str, None)
+            _drop_same(job_id_str, sent_at)
             continue
-        directory = entry["directory"]
+        directory = snap["directory"]
         if not here(directory):
-            watches.pop(job_id_str, None)
+            _drop_same(job_id_str, sent_at)
             continue
-        entry["escalated"] = True
+        if already_escalated:
+            continue
+        with lock:
+            live_entry = watches.get(job_id_str)
+            if live_entry is None or live_entry.get("escalated") or live_entry.get("sent_at") != sent_at:
+                continue
+            live_entry["escalated"] = True
         signalled = signal_stop(directory)
         if signalled:
             runtime.log(
-                f"job stop overdue ({elapsed:.1f}s) job=#{entry['job_id']} status={status or 'unknown'}: "
+                f"job stop overdue ({elapsed:.1f}s) job=#{snap['job_id']} status={status or 'unknown'}: "
                 f"sent SIGUSR2 emergency stop"
             )
-            escalated.append(entry["job_id"])
+            escalated.append(snap["job_id"])
         else:
+            _drop_same(job_id_str, sent_at)
             runtime.log(
-                f"job stop overdue ({elapsed:.1f}s) job=#{entry['job_id']} status={status or 'unknown'}: "
+                f"job stop overdue ({elapsed:.1f}s) job=#{snap['job_id']} status={status or 'unknown'}: "
                 f"runner has no stop_signal capability"
             )
     return escalated
@@ -558,9 +609,12 @@ def _take_stop_click(gateway, app, job, job_ctx, event: dict, raw: dict) -> str:
             return outcome
         if "harness_id" in raw or "binding_revision" in raw:
             expected_harness = str(job.harness_id or job_ctx.options.get("harness_id") or app.spec.name)
-            expected_rev = job.binding_revision or job_ctx.options.get("binding_revision")
-            if (raw.get("harness_id") != expected_harness
-                    or (expected_rev is not None and raw.get("binding_revision") != expected_rev)):
+            expected_rev = (
+                job.binding_revision
+                if job.binding_revision is not None and job.binding_revision != 0
+                else job_ctx.options.get("binding_revision", job.binding_revision)
+            )
+            if raw.get("harness_id") != expected_harness or raw.get("binding_revision") != expected_rev:
                 event_key = str(event.get("event_id") or "")
                 if not event_key:
                     event_key = str(event.get("message_id") or "")
@@ -575,8 +629,8 @@ def _take_stop_click(gateway, app, job, job_ctx, event: dict, raw: dict) -> str:
                 return outcome
         timing.mark("job_route")
         handler = app.controls.dispatch_stop if raw.get("kind") == DISPATCH_STOP_KIND else app.controls.stop_action
-        handler(job_ctx, event)
-        outcome = "handled"
+        handled = handler(job_ctx, event)
+        outcome = "ignored" if handled is False else "handled"
         return outcome
     except Exception as exc:  # noqa: BLE001 - one bad stop click never crashes runner-inbox
         gateway.runtime.log(f"runner direct stop failed job=#{job.job_id}: {type(exc).__name__}")

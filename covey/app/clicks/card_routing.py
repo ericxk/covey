@@ -846,7 +846,7 @@ class CardRouting:
             clears = owner and topic_stop.stops_topic(self.runtime, target.topic_id, event['chat_id'], raw.get('job_id'))
             by = str(raw.get('by') or '')
             engage_forwarded = (
-                clears
+                owner
                 and by in ('', 'card', 'word', 'web')
                 and raw.get('switch') != '1'
                 and raw.get('silence') != '1'
@@ -860,13 +860,18 @@ class CardRouting:
             stop_ok = (clears and handled is not False
                        and not topic_stop.still_unstopped(self.runtime, target.state_dir, target.topic_id, event['chat_id'],
                                                           raw.get('job_id')))
-        if clears and stop_ok:  # The rest of the topic's stop, as the page's (app/project/topic_stop.py): here, whichever process has the task.
+        do_clear = bool(clears and stop_ok)
+        do_engage = outcome == 'forwarded' and engage_forwarded
+        if do_clear or do_engage:  # The rest of the topic's stop, as the page's (app/project/topic_stop.py): here, whichever process has the task.
             def _after_stop() -> None:
-                topic_stop.clear(self.butler_env, app, target, event['chat_id'], by='card',
-                                 **topic_stop.words(self.butler_env, event['chat_id']))
-                if outcome == 'forwarded' and engage_forwarded:
-                    from covey.app.project import custody
-                    custody.on_owner_engage(target.state_dir, target.topic_id, event['chat_id'], 'owner_spoke')
+                try:
+                    if do_clear:
+                        topic_stop.clear(self.butler_env, app, target, event['chat_id'], by='card',
+                                         **topic_stop.words(self.butler_env, event['chat_id']))
+                finally:
+                    if do_engage:
+                        from covey.app.project import custody
+                        custody.on_owner_engage(target.state_dir, target.topic_id, event['chat_id'], 'owner_spoke')
             after_ack(_after_stop)
         return outcome
 

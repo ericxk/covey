@@ -101,20 +101,26 @@ HARD_KILL_AFTER = 5.0  # Seconds after SIGTERM before escalating to SIGKILL on a
 RECALLED_QUEUED = "原消息已撤回，未执行"  # The record of a queued task whose message the owner recalled.
 NOT_QUEUED = "没排上队，没有执行"  # The record of a task whose enqueue raised once it was recorded queued (not_queued).
 
-def hard_stop_later(job, log, after=None, kill_after=None):
+def hard_stop_later(job, log, after=None, kill_after=None, wait_for_process: bool = False):
     """Arm the stop that does not wait for the turn's thread: ``after`` seconds on, the backend process this process
     started for ``job`` (``backend_process``) gets SIGTERM on its process group if it is still running, followed by
     SIGKILL ``kill_after`` seconds later if it ignores SIGTERM. The thread, once free, finds the stop asked
     (cancel_event) and ends the turn as stopped. None when this process runs no backend for it (a task runner's job
-    seen from the Bridge: the click went on to the runner)."""
-    process = getattr(job, "backend_process", None)
-    if process is None:
+    seen from the Bridge: the click went on to the runner), unless ``wait_for_process`` is True (an emergency stop
+    while the runner may still be spawning its backend on a slow disk; ``backend_process`` is fetched dynamically when
+    the timer expires)."""
+    if getattr(job, "backend_process", None) is None and not wait_for_process:
         return None
     after = HARD_STOP_AFTER if after is None else after
     kill_wait = HARD_KILL_AFTER if kill_after is None else kill_after
 
     def stop():
         try:
+            if getattr(job, "answer_finalized", False):
+                return
+            process = getattr(job, "backend_process", None)
+            if process is None:
+                return
             if process.poll() is None:
                 log(f"job stop: backend still running {after:g}s after 停止, SIGTERM job=#{job.job_id}")
                 signal_group(process, signal.SIGTERM)
@@ -698,12 +704,23 @@ class TaskControls(Redelivery):
         token = str(record.get("token") or "")
         click = stop_click(ctx.state_dir, ctx.topic_id, chat, job_id, f"answer-{token}", event_id=mid or f"stop-auto-{token}",
                            operator=operator, by=by)
+        owner_engage = (
+            not self.runtime.in_runner
+            and by in ("", "card", "word", "web")
+            and bool(operator)
+            and self.runtime.access.is_owner(operator)
+        )
         try:
             if runner_ipc.forward_card_action(self.runtime, ctx, click, click["action_value"]):
+                if owner_engage:
+                    custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat, "owner_spoke")
                 return True
         except OSError as exc:  # Its card is marked stopped, or its new card out, already: stopped here rather than not at all.
             self.runtime.log(f"night auto-advance stop forward failed job=#{job_id}: {type(exc).__name__}: {exc}")
-        return bool(self.cancel_reply_job_from_card(ctx, click["action_value"], chat, click["event_id"], operator=operator))
+        cancelled = bool(self.cancel_reply_job_from_card(ctx, click["action_value"], chat, click["event_id"], operator=operator))
+        if cancelled and owner_engage:
+            custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat, "owner_spoke")
+        return cancelled
 
     def stop_auto(self, ctx, chat, token, mid, operator, by=""):
         """停下来 of a card that went on by itself, on its card or the page: marked stopped (app/questions/questions.py
@@ -848,7 +865,9 @@ class TaskControls(Redelivery):
                 had_hung = True
                 taken_hung = self.take_hung_stop(job, action, operator)
                 stopping = not taken_hung
-            elif stopping and not queued_only and getattr(job.runtime, "signal_stopped", False):
+            elif (stopping and not queued_only
+                    and getattr(job.runtime, "signal_stopped", False)
+                    and not job.answer_finalized):
                 # Refine an earlier SIGUSR2 emergency stop with the exact source/why from the inbox click.
                 job.runtime.signal_stopped = False
                 job.cancel_requested_by, job.cancel_requested_by_id = by, by_id
@@ -863,14 +882,14 @@ class TaskControls(Redelivery):
                 queued_cancel = not job.execution_started
                 if queued_only and not queued_cancel:
                     return False
+                if queued_cancel:
+                    job.cancelled_before_start = True
                 if not taken_hung and not taken_signal:
                     # Set stop metadata before cancel_event.set() under execution_lock so a worker waking in runs.py never
                     # observes cancel_event set with an empty cancel_requested_by and misclassifies an owner stop as failed.
                     job.cancel_requested_by, job.cancel_requested_by_id = by, by_id
                     job.cancel_why = why
-                    if queued_cancel:
-                        job.cancelled_before_start = True
-                    else:
+                    if not queued_cancel:
                         job.cancel_requested_at = utc_now_iso()
                 if others > 0:
                     # A task with a card gets no text reply: its stopped text says it (app/turns/worker.py ``_others_note``).

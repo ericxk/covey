@@ -2053,6 +2053,7 @@ class Ops(GroupOps):
             if (any(shown.get(name) for name in ("never_started", "merged_into_job_id"))
                     or any(each.get("status") != "queued" for each in later)
                     or any(member == topic and stage(each) not in ("queued", "ended") for member, each in others)):
+                self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
                 return f"#{job_id} 已经停下"
         else:
             other = supplement_target_of([each for _, each in others], stage)

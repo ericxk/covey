@@ -252,8 +252,9 @@ class LiveFlowsTest(unittest.TestCase):
             self.click(stop)
             bridge = self.flow_line("click", event="ev-stop")
         self.assertEqual(fields(bridge)["outcome"], "forwarded")
-        # A job this Bridge runs: its runner found without reading the jobs records (runner_ipc._forward_to_live).
-        self.assertEqual(phase_names(bridge)[-6:], ["job_route", "fwd_live", "inbox", "wake", "forward", "ack"])
+        # A job this Bridge runs: its runner found without reading the jobs records (runner_ipc._forward_to_live),
+        # with forwarded owner custody takeover deferred to after_ack ("followup") after the click is acknowledged.
+        self.assertEqual(phase_names(bridge)[-7:], ["job_route", "fwd_live", "inbox", "wake", "forward", "ack", "followup"])
         # The runner takes it from its inbox: its own line says how long it waited there.
         [path] = (run / rd.INBOX).glob("*.json")
         payload = json.loads(path.read_text())

@@ -70,7 +70,8 @@ from covey.core.run_dir import (DONE, EXIT, HANDOFF, INBOX, QUEUED, READ_PAUSES,
 from covey.core.saved_results import run_began
 from covey.feishu.transport import collect_sent
 from covey.app.turns.policy_guard import requested
-from covey.app.runner_ipc import check_stop_timeouts, forget_stop_watch, remote_control, serve_requests, write_inbox
+from covey.app.runner_ipc import (check_stop_timeouts, forget_stop_watch, has_pending_stop, remote_control,
+                                  serve_requests, write_inbox)
 from covey.app.turns.runner_spawn import RunnerAlive, compaction_launch, dump_job, load_job, start_runner
 
 RELAUNCH_DELAY = 2.0
@@ -240,8 +241,9 @@ def watch_until_exit(gateway, app, job, ctx, directory: Path, *, release=False) 
             if done:
                 release_done(gateway, app, job, ctx, directory)
                 return False  # The topic's next task starts while this runner uploads.
-            check_stop_timeouts(gateway.runtime)
-            pending_stop = job is not None and str(job.job_id) in (getattr(gateway.runtime, "stop_watches", None) or ())
+            if job is not None:
+                check_stop_timeouts(gateway.runtime, job_id=job.job_id)
+            pending_stop = has_pending_stop(gateway.runtime, job.job_id) if job is not None else False
             if signals is None:
                 if gateway.runtime.shutdown.wait(WATCH_POLL):
                     return False
@@ -261,7 +263,8 @@ def watch_until_exit(gateway, app, job, ctx, directory: Path, *, release=False) 
                     break
                 if gateway.runtime.shutdown.is_set():
                     return False
-                check_stop_timeouts(gateway.runtime)
+                if job is not None:
+                    check_stop_timeouts(gateway.runtime, job_id=job.job_id)
     finally:
         live.forget_waiter(Path(directory).name, signals)
 

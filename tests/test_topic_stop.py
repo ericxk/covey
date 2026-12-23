@@ -440,6 +440,39 @@ class StopOrderingAcrossRolesTest(UnifiedCase):
                 release.set()
                 worker.join(timeout=5)
 
+    def test_late_click_after_sigusr2_finalized_does_not_overwrite_card_and_early_queued_sets_cancelled_before_start(self):
+        from covey.app.clicks import task_controls
+
+        # 1. SIGUSR2 stopped the job and the turn already finalized -> a late inbox click must NOT arm hard_stop,
+        # repaint the finalized card as 正在停止, or write cancel_requested back to a terminal job record.
+        done_job = self._running_job(topic_id=self.target.topic_id, chat_id=CHAT, job_id=771, key="kf-fin", with_card=True)
+        done_job.cancel_event.set()
+        done_job.runtime.signal_stopped = True
+        done_job.answer_finalized = True
+        done_job.progress.outcome = "done"
+        with mock.patch.object(task_controls, "hard_stop_later") as armed, \
+                mock.patch.object(self.harness_app.controls.cards, "show_stopping") as show_stopping, \
+                mock.patch.object(self.harness_app.controls, "record_job_state") as rec:
+            self.harness_app.controls.cancel_reply_job_from_card(
+                self.target, {"job_id": str(done_job.job_id), "message_id": done_job.message_id, "by": "web"}, CHAT, "ev-late",
+            )
+        armed.assert_not_called()
+        show_stopping.assert_not_called()
+        rec.assert_not_called()
+        self.assertEqual(done_job.progress.outcome, "done")
+
+        # 2. Early SIGUSR2 before execution_started=True, refined by inbox click -> queued_cancel MUST set cancelled_before_start.
+        early_job = self._running_job(topic_id=self.target.topic_id, chat_id=CHAT, job_id=772, key="kf-early", with_card=False)
+        early_job.execution_started = False
+        early_job.cancel_event.set()
+        early_job.runtime.signal_stopped = True
+        with mock.patch.object(self.harness_app.controls, "record_job_state"), \
+                mock.patch.object(self.harness_app.controls, "close_unstarted_job"):
+            self.harness_app.controls.cancel_reply_job_from_card(
+                self.target, {"job_id": str(early_job.job_id), "message_id": early_job.message_id, "by": "web"}, CHAT, "ev-early",
+            )
+        self.assertTrue(early_job.cancelled_before_start)
+
 
 if __name__ == "__main__":
     unittest.main()

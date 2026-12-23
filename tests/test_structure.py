@@ -4390,7 +4390,51 @@ class BackendDefaultModelTest(unittest.TestCase):
 
 
 class StopFastPathTest(unittest.TestCase):
-    """Lock down zero-disk direct stop in runner_ipc, cancel_event/hard_stop ordering in TaskControls, and single stop_click entry."""
+    """Lock down zero-disk direct stop in runner_ipc, async-signal-safe SIGUSR2 registration, cancel_event/hard_stop
+    ordering in TaskControls (including outer stop_action/dispatch_stop), and single stop_click alias entry."""
+
+    FORBIDDEN_DIRECT_STOP_CALLS = frozenset({
+        "handle_card_action_event",
+        "route_or_refuse",
+        "configured_context",
+        "context_for_topic",
+        "read_topic",
+        "load_topic",
+        "read_object_cached",
+        "read_object",
+        "read_json",
+        "message_topic",
+        "has_topic_message",
+        "topic_feishu_deliverable",
+        "on_owner_engage",
+    })
+    FORBIDDEN_PRE_CANCEL_TAILS = frozenset({
+        "record_job_state",
+        "topic_feishu_deliverable",
+        "read_topic",
+        "load_topic",
+        "upsert_job_record",
+        "on_owner_engage",
+    })
+    FORBIDDEN_OUTER_STOP_TAILS = frozenset({
+        "read_topic",
+        "load_topic",
+        "read_object_cached",
+        "read_object",
+        "read_json",
+        "topic_feishu_deliverable",
+        "on_owner_engage",
+    })
+    ALLOWED_JOB_STOP_DICT_HOMES = frozenset({
+        "core/jobs.py",
+        "core/task_stop.py",
+        "cards/source_note.py",
+        "app/binding_switch.py",
+        "app/butler/butler_tracks.py",
+        "app/proxy/proxy.py",
+        "app/turns/silent_switch.py",
+        "app/web/web_ops.py",
+    })
 
     @staticmethod
     def _find_func(tree: ast.AST, name: str, *, cls: str | None = None) -> ast.FunctionDef:
@@ -4419,18 +4463,71 @@ class StopFastPathTest(unittest.TestCase):
         return found
 
     @classmethod
+    def _calls_transitive(cls, tree: ast.Module, root_name: str) -> list[tuple[str, str]]:
+        funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        visited: set[str] = set()
+        found: list[tuple[str, str]] = []
+        stack = [root_name]
+        while stack:
+            current = stack.pop()
+            if current in visited or current not in funcs:
+                continue
+            visited.add(current)
+            for call in cls._calls_in(funcs[current]):
+                found.append((current, call))
+                if "." not in call and call in funcs and call not in visited:
+                    stack.append(call)
+        return found
+
+    @classmethod
     def _check_take_inbox_source(cls, source: str) -> list[str]:
         tree = parse(source)
         fn = cls._find_func(tree, "take_inbox")
         issues: list[str] = []
+
+        # 1. STOP_KINDS must declare both JOB_STOP_ACTION_KIND and DISPATCH_STOP_KIND.
+        stop_kinds_node = None
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id == "STOP_KINDS":
+                        stop_kinds_node = node.value
+        if stop_kinds_node is None:
+            issues.append("runner_ipc missing module-level STOP_KINDS")
+        else:
+            names = {n.id for n in ast.walk(stop_kinds_node) if isinstance(n, ast.Name)}
+            for required in ("JOB_STOP_ACTION_KIND", "DISPATCH_STOP_KIND"):
+                if required not in names:
+                    issues.append(f"STOP_KINDS missing {required}")
+
+        # 2. accept_wake must register only a pure no-op lambda for STOP_SIGNAL (never locks/Events/logging).
+        accept_fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "accept_wake"), None)
+        if accept_fn is not None:
+            stop_sig_calls = [
+                n for n in ast.walk(accept_fn)
+                if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and n.func.attr == "signal"
+                and len(n.args) >= 2
+                and isinstance(n.args[0], ast.Name)
+                and n.args[0].id == "STOP_SIGNAL"
+            ]
+            for sig_call in stop_sig_calls:
+                handler = sig_call.args[1]
+                # Allow restoring previous_stop in except, otherwise require `lambda *_: None`.
+                if isinstance(handler, ast.Name) and handler.id == "previous_stop":
+                    continue
+                if not (isinstance(handler, ast.Lambda) and isinstance(handler.body, ast.Constant) and handler.body.value is None):
+                    issues.append(f"accept_wake STOP_SIGNAL handler must be a pure no-op lambda (got {ast.unparse(handler)})")
+
+        # 3. take_inbox card_event branch separates STOP_KINDS -> _take_stop_click before generic routing.
         card_if = None
         for node in ast.walk(fn):
             if isinstance(node, ast.If) and "card_event" in ast.unparse(node.test):
                 card_if = node
                 break
         if card_if is None:
-            return ["take_inbox missing card_event branch"]
-        # Inside the card_event branch, stop clicks must be split off into a dedicated branch whose body never calls handle_card_action_event.
+            return issues + ["take_inbox missing card_event branch"]
         stop_branch = next(
             (stmt for stmt in card_if.body if isinstance(stmt, ast.If) and "STOP_KINDS" in ast.unparse(stmt.test)),
             None,
@@ -4438,21 +4535,40 @@ class StopFastPathTest(unittest.TestCase):
         if stop_branch is None:
             issues.append("take_inbox card_event does not separate STOP_KINDS before gateway.handle_card_action_event")
             return issues
-        if any(call.endswith(".handle_card_action_event") for call in cls._calls_in(ast.Module(body=stop_branch.body, type_ignores=[]))):
+        stop_body_calls = cls._calls_in(ast.Module(body=stop_branch.body, type_ignores=[]))
+        if "_take_stop_click" not in stop_body_calls:
+            issues.append("take_inbox STOP_KINDS branch must call _take_stop_click")
+        if any(call.endswith(".handle_card_action_event") for call in stop_body_calls):
             issues.append("take_inbox STOP_KINDS branch must not call handle_card_action_event")
-        # Ensure handle_card_action_event only lives in the else branch of STOP_KINDS, never unconditionally after it.
         stop_idx = card_if.body.index(stop_branch)
         for after in card_if.body[stop_idx + 1:]:
             if any(call.endswith(".handle_card_action_event") for call in cls._calls_in(after)):
                 issues.append("take_inbox calls handle_card_action_event after STOP_KINDS branch (stop click could fall through)")
-        helper = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_take_stop_click"), None)
-        if helper is not None:
-            forbidden = ("handle_card_action_event", "route_or_refuse", "configured_context", "read_topic", "load_topic")
-            for call in cls._calls_in(helper):
+
+        # 4. _take_stop_click and all same-module helpers it calls must never touch disk/topic/custody/routing.
+        if any(isinstance(n, ast.FunctionDef) and n.name == "_take_stop_click" for n in tree.body):
+            for owner_fn, call in cls._calls_transitive(tree, "_take_stop_click"):
                 tail = call.rsplit(".", 1)[-1]
-                if tail in forbidden:
-                    issues.append(f"_take_stop_click must not call {tail}")
+                if tail in cls.FORBIDDEN_DIRECT_STOP_CALLS:
+                    issues.append(f"{owner_fn} must not call {tail}")
+        else:
+            issues.append("missing _take_stop_click helper")
         return issues
+
+    @classmethod
+    def _is_early_return_guard(cls, stmt: ast.stmt) -> bool:
+        return (
+            isinstance(stmt, ast.If)
+            and bool(stmt.body)
+            and isinstance(stmt.body[-1], ast.Return)
+            and not stmt.orelse
+        )
+
+    @classmethod
+    def _forbidden_before_cancel_call(cls, call: str) -> bool:
+        if call.startswith("self.cards.") or call.startswith("self.messenger.") or call == "pool_rules.stay":
+            return True
+        return call.rsplit(".", 1)[-1] in cls.FORBIDDEN_PRE_CANCEL_TAILS
 
     @classmethod
     def _check_cancel_order_source(cls, source: str) -> list[str]:
@@ -4473,40 +4589,98 @@ class StopFastPathTest(unittest.TestCase):
             issues.append("hard_stop_later must follow cancel_event.set()")
             return issues
 
-        def _is_job_none_early_return(stmt: ast.stmt) -> bool:
-            return (
-                isinstance(stmt, ast.If)
-                and "job is None" in ast.unparse(stmt.test)
-                and bool(stmt.body)
-                and isinstance(stmt.body[-1], ast.Return)
-                and not stmt.orelse
-            )
-
         for stmt in fn.body[:cancel_idx]:
-            calls = cls._calls_in(stmt)
-            for call in calls:
-                if call.startswith("self.cards.") or call.endswith(".record_job_state"):
+            if isinstance(stmt, ast.If) and not stmt.orelse and stmt.body:
+                test_src = ast.unparse(stmt.test)
+                if cls._is_early_return_guard(stmt) and any(
+                    token in test_src for token in ("job is None", '"silence"', "'silence'")
+                ):
+                    continue
+                if "ended_in_runner" in test_src and ast.unparse(stmt.body[-1]) == "job = None":
+                    continue
+            for call in cls._calls_in(stmt):
+                if cls._forbidden_before_cancel_call(call):
                     issues.append(f"line {stmt.lineno}: {call} runs before cancel_event.set()")
-                if (call == "topic_feishu_deliverable" or call.endswith(".topic_feishu_deliverable")) and not _is_job_none_early_return(stmt):
-                    issues.append(f"line {stmt.lineno}: topic_feishu_deliverable runs before cancel_event.set()")
         for stmt in fn.body[cancel_idx:hard_idx]:
             for call in cls._calls_in(stmt):
-                if (call.startswith("self.cards.") or call.endswith(".record_job_state")
-                        or call == "topic_feishu_deliverable" or call.endswith(".topic_feishu_deliverable")):
+                if cls._forbidden_before_cancel_call(call):
                     issues.append(f"line {stmt.lineno}: {call} runs before hard_stop_later()")
+
+        # Outer stop_action and dispatch_stop must also do no disk/card/messenger/custody I/O before cancel_reply_job_from_card.
+        cls_node = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "TaskControls"), None)
+        if cls_node is not None:
+            methods = {item.name: item for item in cls_node.body if isinstance(item, ast.FunctionDef)}
+            for outer_name in ("stop_action", "dispatch_stop"):
+                outer = methods.get(outer_name)
+                if outer is None:
+                    continue
+                cancel_call_idx = next(
+                    (i for i, st in enumerate(outer.body)
+                     if any(c.endswith(".cancel_reply_job_from_card") for c in cls._calls_in(st))),
+                    None,
+                )
+                if cancel_call_idx is None:
+                    continue
+                for stmt in outer.body[:cancel_call_idx]:
+                    for call in cls._calls_in(stmt):
+                        tail = call.rsplit(".", 1)[-1]
+                        if call.startswith("self.cards.") or call.startswith("self.messenger.") or tail in cls.FORBIDDEN_OUTER_STOP_TAILS:
+                            issues.append(f"{outer_name} line {stmt.lineno}: {call} runs before cancel_reply_job_from_card()")
         return issues
 
     def test_runner_inbox_stop_clicks_bypass_generic_card_routing(self):
         issues = self._check_take_inbox_source(read(PACKAGE / "app" / "runner_ipc.py"))
         self.assertEqual(issues, [], f"任务进程收件处理停止点击必须走内存直停、不得落入通用卡片路由：{issues}")
 
-        bad_source = textwrap.dedent("""\
+        bad_fallthrough = textwrap.dedent("""\
+            STOP_KINDS = (JOB_STOP_ACTION_KIND, DISPATCH_STOP_KIND)
             def take_inbox(gateway, app, job, ctx, directory):
                 for payload in take(directory):
                     if payload.get("kind") == "card_event":
                         gateway.handle_card_action_event(payload["event"], ctx)
             """)
-        self.assertTrue(self._check_take_inbox_source(bad_source))
+        bad_missing_kind = textwrap.dedent("""\
+            STOP_KINDS = (JOB_STOP_ACTION_KIND,)
+            def _take_stop_click(gateway, app, job, job_ctx, event, raw):
+                pass
+            def take_inbox(gateway, app, job, ctx, directory):
+                for payload in take(directory):
+                    if payload.get("kind") == "card_event":
+                        if raw.get("kind") in STOP_KINDS:
+                            _take_stop_click(gateway, app, job, job_ctx, event, raw)
+                        else:
+                            gateway.handle_card_action_event(event, ctx)
+            """)
+        bad_indirect_helper = textwrap.dedent("""\
+            STOP_KINDS = (JOB_STOP_ACTION_KIND, DISPATCH_STOP_KIND)
+            def _sneaky_read(path):
+                return read_object_cached(path)
+            def _take_stop_click(gateway, app, job, job_ctx, event, raw):
+                _sneaky_read(job_ctx.state_dir)
+            def take_inbox(gateway, app, job, ctx, directory):
+                for payload in take(directory):
+                    if payload.get("kind") == "card_event":
+                        if raw.get("kind") in STOP_KINDS:
+                            _take_stop_click(gateway, app, job, job_ctx, event, raw)
+                        else:
+                            gateway.handle_card_action_event(event, ctx)
+            """)
+        bad_signal_handler = textwrap.dedent("""\
+            STOP_KINDS = (JOB_STOP_ACTION_KIND, DISPATCH_STOP_KIND)
+            def accept_wake(directory, stop_signal=False):
+                signal.signal(STOP_SIGNAL, lambda *_: event.set())
+            def _take_stop_click(gateway, app, job, job_ctx, event, raw):
+                pass
+            def take_inbox(gateway, app, job, ctx, directory):
+                for payload in take(directory):
+                    if payload.get("kind") == "card_event":
+                        if raw.get("kind") in STOP_KINDS:
+                            _take_stop_click(gateway, app, job, job_ctx, event, raw)
+                        else:
+                            gateway.handle_card_action_event(event, ctx)
+            """)
+        for sample in (bad_fallthrough, bad_missing_kind, bad_indirect_helper, bad_signal_handler):
+            self.assertTrue(self._check_take_inbox_source(sample))
 
     def test_cancel_reply_job_from_card_sets_cancel_and_arms_hard_stop_before_io(self):
         issues = self._check_cancel_order_source(read(PACKAGE / "app" / "clicks" / "task_controls.py"))
@@ -4536,7 +4710,33 @@ class StopFastPathTest(unittest.TestCase):
                     self.record_job_state(ctx, job, "cancel_requested", "")
                     hard_stop_later(job, self.runtime.log)
             """)
-        for sample in (bad_deliverable, bad_card, bad_record):
+        bad_messenger = textwrap.dedent("""\
+            class TaskControls:
+                def cancel_reply_job_from_card(self, ctx, action, chat_id, message_id):
+                    self.messenger.reply(ctx, chat_id, "hi", "k")
+                    with job.execution_lock:
+                        job.cancel_event.set()
+                    hard_stop_later(job, self.runtime.log)
+            """)
+        bad_stay = textwrap.dedent("""\
+            class TaskControls:
+                def cancel_reply_job_from_card(self, ctx, action, chat_id, message_id):
+                    with job.execution_lock:
+                        job.cancel_event.set()
+                    pool_rules.stay(ctx.state_dir, "k")
+                    hard_stop_later(job, self.runtime.log)
+            """)
+        bad_outer_custody = textwrap.dedent("""\
+            class TaskControls:
+                def stop_action(self, ctx, event):
+                    custody.on_owner_engage(ctx.state_dir, ctx.topic_id, "c", "owner_spoke")
+                    self.cancel_reply_job_from_card(ctx, {}, "c", "m")
+                def cancel_reply_job_from_card(self, ctx, action, chat_id, message_id):
+                    with job.execution_lock:
+                        job.cancel_event.set()
+                    hard_stop_later(job, self.runtime.log)
+            """)
+        for sample in (bad_deliverable, bad_card, bad_record, bad_messenger, bad_stay, bad_outer_custody):
             self.assertTrue(self._check_cancel_order_source(sample))
 
     def test_stop_click_is_single_entry_and_uses_remember_topic_message(self):
@@ -4558,7 +4758,30 @@ class StopFastPathTest(unittest.TestCase):
         ]
         self.assertEqual(alias_homes, ["core/task_stop.py"], "停止点击别名只在 core/task_stop.py:stop_click 一处构造")
 
-        # 3. Every synthetic stop entry continues to call core/task_stop.py:stop_click.
+        # 3. Full-repo scan of JOB_STOP_ACTION_KIND / "bridge_job_stop" dict construction sites:
+        # keep the allowlist tight so no new caller invents a parallel synthetic stop alias with move_topic_message.
+        def _is_job_stop_dict(node: ast.Dict) -> bool:
+            for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and key.value == "kind":
+                    if (isinstance(value, ast.Name) and value.id == "JOB_STOP_ACTION_KIND") or (
+                        isinstance(value, ast.Constant) and value.value == "bridge_job_stop"
+                    ):
+                        return True
+            return False
+
+        dict_homes: set[str] = set()
+        for path in sorted(PACKAGE.rglob("*.py")):
+            rel = path.relative_to(PACKAGE).as_posix()
+            tree = parse(read(path))
+            if any(isinstance(node, ast.Dict) and _is_job_stop_dict(node) for node in ast.walk(tree)):
+                dict_homes.add(rel)
+        self.assertEqual(
+            dict_homes,
+            set(self.ALLOWED_JOB_STOP_DICT_HOMES),
+            f"构造 JOB_STOP_ACTION_KIND 点击字典的位置只能是登记白名单：{sorted(dict_homes)}",
+        )
+
+        # 4. Every synthetic stop entry continues to call core/task_stop.py:stop_click.
         expected_callers = (
             (PACKAGE / "core" / "task_stop.py", "stop_runner", None),
             (PACKAGE / "app" / "project" / "project_clicks.py", "stop_task", None),

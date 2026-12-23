@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import os
+import select
 import signal
 import threading
 import time
@@ -27,7 +28,8 @@ from covey.core.harness import backend_capabilities
 from covey.core.jobs import context_for_job, jobs_dir
 from covey.core.locks import configure_card_locks
 from covey.app.runtime import print_log
-from covey.core.run_dir import HANDOFF, hold_run_lock, mark_done, mark_exit, read_steady, release_run_lock
+from covey.core.run_dir import (HANDOFF, STOP_SIGNAL, WAKE_SIGNAL, hold_run_lock, mark_done, mark_exit, read_steady,
+                                release_run_lock)
 from covey.core.state import utc_now_iso
 from covey.core.store import directory_store, flush_notes
 from covey.core.task_processes import OWNER_BG_ENV, OWNER_JOB_ENV, OWNER_TOPIC_ENV, TASK_DIR_ENV, format_owner_job
@@ -112,22 +114,30 @@ def interrupt(job) -> None:
     job.cancel_event.set()
 
 
-def stop_now(job, trigger: threading.Event | None = None) -> None:
-    """SIGUSR2: pure-memory emergency user stop when the inbox disk path is stalled.
+def apply_emergency_stop(job, log) -> bool:
+    """Apply a SIGUSR2 emergency stop on the ``stop-guard`` thread (never inside a signal handler).
 
-    Never acquires locks or touches disk inside the signal handler; sets ``cancel_event`` and fallback
-    owner-stop metadata (refined if an inbox click later arrives) and wakes the lightweight stop-guard
-    thread to arm ``hard_stop_later``.
+    Runs under ``job.execution_lock`` so ``cancel_requested_by/at``, ``signal_stopped``, ``hung_stop``
+    takeover and ``job.cancel_event.set()`` are atomic with ``runner-inbox`` and ``runs.py``, and
+    skips jobs whose turn is already finalized. Returns True when the job should be hard-stopped.
     """
-    if not job.cancel_event.is_set():
-        if not job.cancel_requested_by:
-            job.cancel_requested_by = "card"
-        if not job.cancel_requested_at:
-            job.cancel_requested_at = utc_now_iso()
-        job.runtime.signal_stopped = True
-    job.cancel_event.set()
-    if trigger is not None:
-        trigger.set()
+    with job.execution_lock:
+        if job.answer_finalized:
+            return False
+        if not job.cancel_event.is_set():
+            if not job.cancel_requested_by:
+                job.cancel_requested_by = "card"
+            if not job.cancel_requested_at:
+                job.cancel_requested_at = utc_now_iso()
+            job.runtime.signal_stopped = True
+            job.cancel_event.set()
+        elif getattr(job, "hung_stop", None) and not job.hung_stop.get("ended"):
+            job.hung_stop = None
+            job.cancel_requested_by = job.cancel_requested_by or "card"
+            job.cancel_requested_at = job.cancel_requested_at or utc_now_iso()
+            job.runtime.signal_stopped = True
+    log(f"task runner emergency stop signal job=#{job.job_id}")
+    return True
 
 
 @dataclasses.dataclass
@@ -153,6 +163,10 @@ class _Inbox:
     woken: Any
     stop_trigger: Any = None
     guard: Any = None
+    inbox_trigger: Any = None
+    demux: Any = None
+    demux_quit: Any = None
+    guard_timers: Any = None
 
 
 def runner_main(argv=None) -> int:
@@ -297,36 +311,66 @@ def _build(handoff, early, directory) -> _Setup:
 
 
 def _serve(setup, directory) -> _Inbox:
-    """Start serving the inbox (clicks, 补充, answers for this job) on ``runner-inbox``, woken by each write
-    its Bridge signals, a lightweight ``stop-guard`` thread woken by SIGUSR2 to arm ``hard_stop_later`` without
-    disk I/O, and the SDK warm-up after taking ``before``, so the exit waits for it too."""
+    """Start serving the inbox (clicks, 补充, answers for this job) on ``runner-inbox``, a non-disk-touching
+    ``signal-demux`` thread reading CPython's ``set_wakeup_fd`` pipe to route WAKE_SIGNAL to ``runner-inbox``
+    and STOP_SIGNAL to ``stop-guard`` (100% async-signal-safe, works even if main/inbox threads are in NFS D-state),
+    and the SDK warm-up after taking ``before``, so the exit waits for it too."""
     gateway, app, job, ctx = setup.gateway, setup.app, setup.job, setup.ctx
     stop = threading.Event()
+    inbox_trigger = threading.Event()
     stop_trigger = threading.Event()
-    woken = runner_ipc.accept_wake(directory, on_stop=lambda: stop_now(job, stop_trigger))
+    guard_timers: list[Any] = []
+    woken = runner_ipc.accept_wake(directory, stop_signal=True)
+    demux_quit = None
+    demux = None
+
+    if woken is not None:
+        quit_r, quit_w = os.pipe()
+        os.set_blocking(quit_r, False)
+        os.set_blocking(quit_w, False)
+        demux_quit = (quit_r, quit_w)
+        wake_byte = int(WAKE_SIGNAL)
+        stop_byte = int(STOP_SIGNAL)
+
+        def demux_signals():
+            while not stop.is_set():
+                try:
+                    ready, _, _ = select.select([woken, quit_r], [], [], 0.3)
+                except (OSError, ValueError):
+                    break
+                if quit_r in ready or stop.is_set():
+                    break
+                if woken in ready:
+                    try:
+                        data = os.read(woken, 512)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    if stop_byte in data:
+                        stop_trigger.set()
+                    if wake_byte in data:
+                        inbox_trigger.set()
+
+        demux = threading.Thread(target=demux_signals, daemon=True, name="signal-demux")
 
     def guard_stop():
+        armed = False
         while True:
             stop_trigger.wait()
             if stop.is_set():
                 return
             stop_trigger.clear()
-            if not job.cancel_event.is_set():
+            if not apply_emergency_stop(job, gateway.runtime.log):
                 continue
-            gateway.runtime.log(f"task runner emergency stop signal job=#{job.job_id}")
-            with job.execution_lock:
-                if getattr(job, "hung_stop", None) and not job.hung_stop.get("ended") and not job.answer_finalized:
-                    job.hung_stop = None
-                    job.cancel_requested_by = job.cancel_requested_by or "card"
-                    job.cancel_requested_at = job.cancel_requested_at or utc_now_iso()
-                    job.runtime.signal_stopped = True
-            deadline = time.monotonic() + 1.0
-            while getattr(job, "backend_process", None) is None and not stop.is_set() and not job.answer_finalized:
-                if time.monotonic() >= deadline:
-                    break
-                stop.wait(0.05)
-            from covey.app.clicks.task_controls import hard_stop_later
-            hard_stop_later(job, gateway.runtime.log)
+            if not armed:
+                from covey.app.clicks.task_controls import hard_stop_later
+                timer = hard_stop_later(job, gateway.runtime.log, wait_for_process=True)
+                if timer is not None:
+                    guard_timers.append(timer)
+                    armed = True
 
     def serve():
         while not stop.is_set():
@@ -334,20 +378,46 @@ def _serve(setup, directory) -> _Inbox:
                 runner_ipc.take_inbox(gateway, app, job, ctx, directory)
             except OSError as exc:  # The run directory's disk failed for a moment: a thread that ended here takes no 停止 any more.
                 gateway.runtime.log(f"runner inbox not read, asked again: {type(exc).__name__} errno={exc.errno}")
-            if woken is None:
-                stop.wait(0.3)
-            else:
-                runner_ipc.await_wake(woken, 0.3)
+            if inbox_trigger.wait(0.3):
+                inbox_trigger.clear()
     before = set(threading.enumerate())
     if gateway.runtime.feishu_enabled:
         sdk.warm_sdk(ctx.profile, gateway.runtime.log)  # After ``before``: the exit waits for it too.
     guard = threading.Thread(target=guard_stop, daemon=True, name="stop-guard")
     guard.start()
+    if demux is not None:
+        demux.start()
     thread = threading.Thread(target=serve, daemon=True, name="runner-inbox")
     thread.start()
     threading.Thread(target=warm_parts, args=(gateway, stop), daemon=True, name="runner-parts").start()
     gateway.runtime.log(f"task runner job=#{job.job_id} harness={app.spec.name} pid={os.getpid()}")
-    return _Inbox(before, stop, thread, woken, stop_trigger, guard)
+    return _Inbox(before, stop, thread, woken, stop_trigger, guard, inbox_trigger, demux, demux_quit, guard_timers)
+
+
+def _stop_demux(inbox) -> None:
+    quit_fds = inbox.demux_quit
+    if quit_fds is not None:
+        try:
+            os.write(quit_fds[1], b"x")
+        except OSError:
+            pass
+    if inbox.demux is not None:
+        inbox.demux.join(timeout=2)
+    if quit_fds is not None:
+        for fd in quit_fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        inbox.demux_quit = None
+
+
+def _cancel_guard_timers(inbox) -> None:
+    for timer in inbox.guard_timers or ():
+        try:
+            timer.cancel()
+        except Exception:  # noqa: BLE001 - best-effort timer cleanup at runner exit
+            pass
 
 
 def _finish(setup, directory, inbox, status) -> None:
@@ -366,9 +436,12 @@ def _finish(setup, directory, inbox, status) -> None:
             lambda: live.signal(directory.name, "done"),  # The Bridge frees the topic now, not at its next look.
             lambda: _wait_background(before),
             inbox.stop.set,
+            lambda: inbox.inbox_trigger.set() if inbox.inbox_trigger is not None else None,
             lambda: inbox.stop_trigger.set() if inbox.stop_trigger is not None else None,
+            lambda: _stop_demux(inbox),
             lambda: inbox.thread.join(timeout=5),
             lambda: inbox.guard.join(timeout=2) if inbox.guard is not None else None,
+            lambda: _cancel_guard_timers(inbox),
             lambda: runner_ipc.release_wake(inbox.woken),
             lambda: runner_ipc.take_inbox(gateway, app, job, ctx, directory),
             # One held as the job left the registry (its process_reply_job settled those before): marked before

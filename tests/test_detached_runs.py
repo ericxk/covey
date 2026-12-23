@@ -2595,6 +2595,138 @@ class RunnerDirectStopTests(UnifiedCase):
                 mock.patch.object(runner_ipc, "signal_stop", return_value=False):
             self.assertEqual(runner_ipc.check_stop_timeouts(runtime, now=106.0), [])
         self.assertTrue(any("no stop_signal capability" in line for line in logs), logs)
+        self.assertNotIn("602", runtime.stop_watches)
+
+    def test_concurrent_stop_timeout_patrol_signals_once_isolates_job_and_evicts_old_or_exited_watches(self):
+        logs: list[str] = []
+        runtime = Runtime(script_path="unit", log_sink=logs.append)
+        state = self.ctx.state_dir
+
+        # 1a. Eight concurrent patrol threads (without job_id) racing past 5 s must send SIGUSR2 strictly once.
+        upsert_job_record(state, "m-700", job_id=700, topic_id="t-700", chat_id="chat", message_id="m-700", status="running")
+        d700 = run_files(state, "m-700", folders=(rd.INBOX, rd.ACKS))
+        runtime.stop_watches["700"] = {
+            "job_id": 700, "key": "m-700", "state_dir": state, "directory": d700, "sent_at": 100.0, "escalated": False,
+        }
+        barrier0 = threading.Barrier(8)
+        race_signals: list[Path] = []
+        sig_lock = threading.Lock()
+        real_find = runner_ipc.find_job_record
+
+        def slow_find(st, key):
+            time.sleep(0.02)
+            return real_find(st, key)
+
+        def record_race_sig(directory):
+            with sig_lock:
+                race_signals.append(directory)
+            return True
+
+        def race_worker():
+            barrier0.wait(timeout=5)
+            runner_ipc.check_stop_timeouts(runtime, now=106.0)
+
+        with mock.patch.object(runner_ipc, "find_job_record", side_effect=slow_find), \
+                mock.patch.object(runner_ipc, "here", return_value=True), \
+                mock.patch.object(runner_ipc, "signal_stop", side_effect=record_race_sig):
+            threads = [threading.Thread(target=race_worker) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+        self.assertEqual(race_signals, [d700], f"concurrent patrol must send SIGUSR2 once, got {len(race_signals)}")
+        runner_ipc.forget_stop_watch(runtime, 700)
+
+        # 1b. Per-job patrol (job_id=701) isolates #701 from #702's failing/stalled disk record and still signals once.
+        upsert_job_record(state, "m-701", job_id=701, topic_id="t-701", chat_id="chat", message_id="m-701", status="running")
+        d701 = run_files(state, "m-701", folders=(rd.INBOX, rd.ACKS))
+        runtime.stop_watches["701"] = {
+            "job_id": 701, "key": "m-701", "state_dir": state, "directory": d701, "sent_at": 100.0, "escalated": False,
+        }
+        # Unrelated job #702 whose disk record would blow up if scanned by #701's patrol.
+        d702 = run_files(state, "m-702", folders=(rd.INBOX, rd.ACKS))
+        runtime.stop_watches["702"] = {
+            "job_id": 702, "key": "m-702", "state_dir": state, "directory": d702, "sent_at": 100.0, "escalated": False,
+        }
+
+        barrier = threading.Barrier(8)
+        signalled: list[Path] = []
+
+        def guarded_find(st, key):
+            if key == "m-702":
+                raise AssertionError("per-job patrol for #701 must never inspect #702")
+            time.sleep(0.02)
+            return real_find(st, key)
+
+        def slow_signal(directory):
+            with sig_lock:
+                signalled.append(directory)
+            return True
+
+        results: list[list[int]] = []
+
+        def worker():
+            barrier.wait(timeout=5)
+            out = runner_ipc.check_stop_timeouts(runtime, now=106.0, job_id=701)
+            with sig_lock:
+                results.append(out)
+
+        with mock.patch.object(runner_ipc, "find_job_record", side_effect=guarded_find), \
+                mock.patch.object(runner_ipc, "here", return_value=True), \
+                mock.patch.object(runner_ipc, "signal_stop", side_effect=slow_signal):
+            threads = [threading.Thread(target=worker) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+
+        self.assertEqual(signalled, [d701])
+        self.assertEqual(sum(len(r) for r in results), 1)
+        self.assertFalse(runner_ipc.has_pending_stop(runtime, 701))
+
+        # 2. Old runner without stop_signal capability is evicted immediately (no 0.5 s spin leak).
+        upsert_job_record(state, "m-703", job_id=703, topic_id="t-703", chat_id="chat", message_id="m-703", status="running")
+        d703 = run_files(state, "m-703", folders=(rd.INBOX, rd.ACKS))
+        runtime.stop_watches["703"] = {
+            "job_id": 703, "key": "m-703", "state_dir": state, "directory": d703, "sent_at": 100.0, "escalated": False,
+        }
+        with mock.patch.object(runner_ipc, "here", return_value=True), \
+                mock.patch.object(runner_ipc, "signal_stop", return_value=False):
+            self.assertEqual(runner_ipc.check_stop_timeouts(runtime, now=106.0, job_id=703), [])
+        self.assertNotIn("703", runtime.stop_watches)
+        self.assertFalse(runner_ipc.has_pending_stop(runtime, 703))
+
+        # 3. Escalated unadopted runner watch is cleaned up once its runner exits (here == False).
+        with mock.patch.object(runner_ipc, "here", return_value=False):
+            self.assertEqual(runner_ipc.check_stop_timeouts(runtime, now=110.0, job_id=701), [])
+        self.assertNotIn("701", runtime.stop_watches)
+
+    def test_runner_direct_stop_strict_binding_revision_zero_and_ignored_handler_outcome(self):
+        import dataclasses
+
+        app, ctx, job, directory = self._setup_runner_job(job_id=525, key="task-rev0")
+        job.binding_revision = 0
+        ctx_no_rev = dataclasses.replace(ctx, options={k: v for k, v in ctx.options.items() if k != "binding_revision"})
+
+        # binding_revision==0 on job must still reject non-zero binding_revision in the click.
+        rd.post(directory / rd.INBOX, {"kind": "card_event", "event": {
+            "operator_id": "owner", "chat_id": "chat", "message_id": "card-525", "event_id": "ev-rev0",
+            "action_value": {"kind": "bridge_job_stop", "job_id": "525", "harness_id": app.spec.name, "binding_revision": 1},
+        }})
+        with mock.patch.object(runner_ipc, "context_for_job", return_value=ctx_no_rev):
+            runner_ipc.take_inbox(self.app, app, job, ctx_no_rev, directory)
+        self.assertFalse(job.cancel_event.is_set())
+        self.assertTrue(any("event=ev-rev0 outcome=stale_route" in line for line in self.logs), self.logs)
+
+        # Handler returning False must not be logged as outcome=handled.
+        rd.post(directory / rd.INBOX, {"kind": "card_event", "event": {
+            "operator_id": "owner", "chat_id": "chat", "message_id": "card-525", "event_id": "ev-false",
+            "action_value": {"kind": "bridge_job_stop", "job_id": "525"},
+        }})
+        with mock.patch.object(app.controls, "stop_action", return_value=False):
+            runner_ipc.take_inbox(self.app, app, job, ctx, directory)
+        self.assertTrue(any("event=ev-false outcome=ignored" in line for line in self.logs), self.logs)
+        self.assertFalse(any("event=ev-false outcome=handled" in line for line in self.logs), self.logs)
 
 
 _REAL_RUNNER_DRIVER = """\
@@ -2878,6 +3010,89 @@ class RealSubprocessNfsStallStopTests(UnifiedCase):
         self.assertIsNone(old_runner.poll())  # Old runner survived untouched.
         self.assertTrue(rd.wake_runner(directory))  # SIGUSR1 wake still works.
         self.assertTrue(any("no stop_signal capability" in line for line in logs), logs)
+
+    def test_sigusr2_during_main_thread_cancel_event_wait_and_rapid_burst_never_deadlocks(self):
+        # P0-1 regression: on a7de26a8, stop_now called job.cancel_event.set() inside the SIGUSR2 Python signal
+        # handler, deadlocking permanently when main thread held cancel_event._cond inside wait() or on rapid bursts.
+        probe_script = (
+            "import json, os, signal, sys, threading, time\n"
+            "from pathlib import Path\n"
+            "from types import SimpleNamespace\n"
+            "from unittest import mock\n"
+            "from covey.app.clicks import task_controls\n"
+            "from covey.app.turns import runner as task_runner\n"
+            "from covey.core.jobs import BridgeReplyJob\n"
+            "from covey.core import run_dir as rd\n"
+            "directory = Path(sys.argv[1])\n"
+            "mode = sys.argv[2]\n"
+            "job = BridgeReplyJob(job_id=901, user_text='sig', chat_id='c', message_id='m-901', timeout=0, topic_id='t')\n"
+            "armed = []\n"
+            "runtime = SimpleNamespace(feishu_enabled=False, log=lambda m: None)\n"
+            "app = SimpleNamespace(spec=SimpleNamespace(name='codex'), harness=SimpleNamespace(context=None))\n"
+            "setup = SimpleNamespace(gateway=SimpleNamespace(runtime=runtime), app=app, job=job, ctx=SimpleNamespace(profile='p'))\n"
+            "with mock.patch.object(task_controls, 'hard_stop_later', side_effect=lambda *a, **k: (armed.append(1), SimpleNamespace(cancel=lambda: None))[1]), \\\n"
+            "        mock.patch.object(task_runner.runner_ipc, 'take_inbox', lambda *a, **k: None):\n"
+            "    inbox = task_runner._serve(setup, directory)\n"
+            "    try:\n"
+            "        def sender():\n"
+            "            time.sleep(0.05)\n"
+            "            count = 15 if mode == 'single' else 60\n"
+            "            for _ in range(count):\n"
+            "                assert rd.signal_stop(directory)\n"
+            "                time.sleep(0.005 if mode == 'single' else 0.0005)\n"
+            "        t = threading.Thread(target=sender, daemon=True)\n"
+            "        t.start()\n"
+            "        deadline = time.monotonic() + 3.0\n"
+            "        while time.monotonic() < deadline:\n"
+            "            job.cancel_event.wait(0.0001)\n"
+            "            if not t.is_alive() and job.cancel_event.is_set():\n"
+            "                break\n"
+            "        t.join(timeout=2.0)\n"
+            "        time.sleep(0.1)\n"
+            "        print(json.dumps({'cancelled': job.cancel_event.is_set(), 'signal_stopped': job.runtime.signal_stopped, 'armed': len(armed)}), flush=True)\n"
+            "    finally:\n"
+            "        inbox.stop.set()\n"
+            "        if getattr(inbox, 'inbox_trigger', None) is not None:\n"
+            "            inbox.inbox_trigger.set()\n"
+            "        if getattr(inbox, 'stop_trigger', None) is not None:\n"
+            "            inbox.stop_trigger.set()\n"
+            "        if hasattr(task_runner, '_stop_demux'):\n"
+            "            task_runner._stop_demux(inbox)\n"
+            "        inbox.thread.join(timeout=2)\n"
+            "        if getattr(inbox, 'guard', None) is not None:\n"
+            "            inbox.guard.join(timeout=2)\n"
+            "        task_runner.runner_ipc.release_wake(inbox.woken)\n"
+        )
+        env = {**os.environ, "PYTHONPATH": str(REPO)}
+        for mode in ("single", "burst"):
+            with self.subTest(mode=mode):
+                directory = run_files(self.ctx.state_dir, f"sig-safe-{mode}", folders=(rd.INBOX, rd.ACKS))
+                done = subprocess.run(
+                    [sys.executable, "-B", "-c", probe_script, str(directory), mode],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=8,
+                )
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                result = json.loads(done.stdout.strip().splitlines()[-1])
+                self.assertTrue(result["cancelled"], result)
+                self.assertTrue(result["signal_stopped"], result)
+                self.assertEqual(result["armed"], 1, result)
+
+    def test_hard_stop_later_wait_for_process_dynamically_kills_late_spawned_backend(self):
+        from covey.app.clicks import task_controls
+
+        job = BridgeReplyJob(job_id=905, user_text="late", chat_id="chat", message_id="m-905", timeout=0, topic_id="t-905")
+        job.backend_process = None
+        logs: list[str] = []
+        timer = task_controls.hard_stop_later(job, logs.append, after=0.15, kill_after=0.5, wait_for_process=True)
+        self.assertIsNotNone(timer)
+        self.addCleanup(timer.cancel)
+        time.sleep(0.04)
+        proc = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(30)"], start_new_session=True)
+        self.addCleanup(lambda: (proc.poll() is None and proc.kill(), proc.wait()))
+        job.backend_process = proc
+        wait_for(self, lambda: proc.poll() is not None, 3.0)
+        self.assertEqual(proc.returncode, -signal.SIGTERM)
+        self.assertTrue(any("SIGTERM job=#905" in line for line in logs), logs)
 
 
 if __name__ == "__main__":

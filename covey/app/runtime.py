@@ -268,6 +268,7 @@ class Runtime:
         self.card_queues: list = []
         self.stops_sent = set()
         self.stop_watches: dict = {}
+        self.stop_watches_lock = threading.Lock()
         self.sources = SourceBook()
 
     @property

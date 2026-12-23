@@ -1478,6 +1478,94 @@ class CustodyAndAutoTriageTest(WebCase):
         })
         self.assertTrue(project_loop.has_armed_revisit(self.state, proj_rec))
 
+    def test_forwarded_stop_custody_takeover_across_unadopted_card_auto_advance_and_stop_ended(self):
+        from covey.app import access as app_access
+        from covey.app.clicks import card_routing, task_controls
+        from covey.app.project import topic_stop
+
+        def _reset_delegated():
+            desk_state.set_initial(self.state, T_DEL, desk_state=desk_state.STATE_OPEN,
+                                   custody=desk_state.CUSTODY_DELEGATED, custody_by="lead_open", now=T0)
+            self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_DELEGATED)
+
+        bridge_rt = SimpleNamespace(
+            state_dir=self.state, owner_open_id="ou_owner", owner_chat_id=CHAT,
+            in_runner=False, log=lambda _m: None, stops_sent=set(),
+            stop_watches={}, stop_watches_lock=threading.Lock(),
+            jobs=SimpleNamespace(open_in_topic=lambda *a, **k: [], find=lambda *a, **k: None),
+        )
+        bridge_rt.access = app_access.Access(bridge_rt, SimpleNamespace(allow_team_spaces=False, personal_groups=frozenset()))
+        ctx = Ctx(topic_id=T_DEL, state_dir=self.state)
+
+        router = object.__new__(card_routing.CardRouting)
+        router.runtime = bridge_rt
+        router.butler_env = self.env
+        router.extension_features = ()
+        router.EARLY = ()
+        router.PANELS = ()
+        router.topics = SimpleNamespace(
+            refuse_retired=lambda _c, _e, _t: False,
+            route_or_refuse=lambda c, _e: (self.app, dataclasses.replace(c, topic_id=T_DEL)),
+        )
+        router.job_route = lambda app, target, _ev, _raw: (app, target)
+        router.count_others = lambda *_a: None
+
+        stop_event = {
+            "operator_id": "ou_owner", "chat_id": CHAT, "message_id": "om_card_91", "event_id": "ev-unadopted",
+            "action_value": {"kind": "bridge_job_stop", "job_id": "91", "message_id": "om_job91"},
+        }
+
+        from covey.core.topics import remember_topic_message
+        remember_topic_message(self.state, T_DEL, CHAT, "om_card_91")
+
+        # 1a. Forwarded stop to unadopted live runner (stops_topic returns False, outcome == 'forwarded') still takes over custody.
+        _reset_delegated()
+        callbacks: list = []
+        with mock.patch.object(card_routing, "after_ack", side_effect=callbacks.append), \
+                mock.patch.object(topic_stop, "stops_topic", return_value=False), \
+                mock.patch.object(runner_ipc, "forward_card_action", return_value=True):
+            self.assertEqual(router._handle_card_action_event(stop_event, ctx), "forwarded")
+        self.assertEqual(len(callbacks), 1)
+        callbacks[0]()
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_OWNER)
+
+        # 1b. If topic_stop.clear raises inside after_ack, try/finally still executes custody.on_owner_engage.
+        _reset_delegated()
+        callbacks.clear()
+        with mock.patch.object(card_routing, "after_ack", side_effect=callbacks.append), \
+                mock.patch.object(topic_stop, "stops_topic", return_value=True), \
+                mock.patch.object(topic_stop, "clear", side_effect=RuntimeError("clear boom")), \
+                mock.patch.object(runner_ipc, "forward_card_action", return_value=True):
+            self.assertEqual(router._handle_card_action_event(stop_event, ctx), "forwarded")
+            self.assertEqual(len(callbacks), 1)
+            with self.assertRaises(RuntimeError):
+                callbacks[0]()
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_OWNER)
+
+        # 2. Night auto-advance stop/override (both card by="" and web by="web") forwarded to runner takes over custody.
+        tc = object.__new__(task_controls.TaskControls)
+        tc.runtime = bridge_rt
+        for by_val in ("", "web"):
+            with self.subTest(auto_by=by_val):
+                _reset_delegated()
+                with mock.patch.object(runner_ipc, "forward_card_action", return_value=True):
+                    self.assertTrue(tc.stop_auto_continuation(
+                        ctx, CHAT, {"token": "tok123", "continuation_job_id": 92}, f"ev-auto-{by_val}", "ou_owner", by=by_val,
+                    ))
+                self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_OWNER)
+
+        # 3. covey-hub direct stop while Bridge was down + later queued turn already running -> Ops.stop_ended early return
+        # still switches custody to owner_driven.
+        _reset_delegated()
+        write_job(self.state, "k-stopped-10", topic_id=T_DEL, chat_id=CHAT, job_id=10,
+                  status="cancelled", cancel_requested_by="web", model="opus")
+        write_job(self.state, "k-later-11", topic_id=T_DEL, chat_id=CHAT, job_id=11,
+                  status="running", model="opus")
+        row = {"op_id": "op-hub-10", "topic_key": T_DEL}
+        receipt = self.sync.ops.stop_ended(self.app, ctx, CHAT, row, 10, [], lambda _j: "running")
+        self.assertEqual(receipt, "#10 已经停下")
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_OWNER)
+
 
 if __name__ == "__main__":
     unittest.main()
