@@ -315,15 +315,29 @@ def _resolve_connection_auth(
         return "none", ""
     provider = manifest.auth.connection_provider
     conns = plugin_store.read_connections(paths) if connections is None else connections
-    for entry in conns.values():
+    matches: list[tuple[str, dict[str, Any]]] = []
+    for cid, entry in conns.items():
         if entry.get("provider") != provider:
             continue
         if entry.get("owner_plugin_id") == plugin_id or plugin_id in (entry.get("shared_with") or ()):
-            state = str(entry.get("auth_state", "signed_out"))
-            display = str(entry.get("display_name", ""))
-            account = display if display else str(entry.get("account_id", ""))
-            return (state if state in plugin_manifest.AUTH_STATES else "unknown"), account
-    return "signed_out", ""
+            matches.append((str(cid), entry))
+    if not matches:
+        return "signed_out", ""
+    chosen = matches[0][1]
+    if manifest.auth.tracks:
+        primary_id = next(
+            (spec.id for spec in manifest.auth.tracks if (spec.connection_provider or provider) == provider),
+            manifest.auth.tracks[0].id,
+        )
+        primary_cid = f"{provider}:{primary_id}"
+        for cid, entry in matches:
+            if cid == primary_cid or str(entry.get("id") or "") == primary_cid:
+                chosen = entry
+                break
+    state = str(chosen.get("auth_state", "signed_out"))
+    display = str(chosen.get("display_name", ""))
+    account = display if display else str(chosen.get("account_id", ""))
+    return (state if state in plugin_manifest.AUTH_STATES else "unknown"), account
 
 
 def project_installed_plugins(
@@ -392,7 +406,8 @@ def project_installed_plugins(
         else:
             conn_auth, auth_account = "none", ""
         rt_auth = str(rt.get("auth_state", ""))
-        auth_state = rt_auth if rt_auth in plugin_manifest.AUTH_STATES and rt_auth != "none" else conn_auth
+        has_auth = manifest is None or manifest.auth is not None
+        auth_state = rt_auth if (has_auth and rt_auth in plugin_manifest.AUTH_STATES and rt_auth != "none") else conn_auth
 
         report = rt.get("report") if isinstance(rt.get("report"), dict) else {}
         status_note = str(rt.get("last_error", "") or manifest_err or (report.get("summary") if enabled else "") or "")

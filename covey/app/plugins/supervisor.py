@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -26,7 +26,7 @@ from typing import Any
 from covey.core import plugin_logs, plugin_manifest, plugin_market, plugin_ops, plugin_rpc, plugin_secrets, plugin_store
 from covey.core.file_lock import file_lock
 from covey.core.process import is_owned, kill_group, process_identity
-from covey.core.state import ensure_private_dir, read_for_write, update_json, utc_now_iso
+from covey.core.state import ensure_private_dir, read_for_write, read_object, update_json, utc_now_iso
 
 LOG = logging.getLogger(__name__)
 
@@ -36,6 +36,8 @@ CRASH_WINDOW_SECONDS = 600.0
 CIRCUIT_BREAK_CRASHES = 5
 PING_INTERVAL_SECONDS = 30.0
 PING_TIMEOUT_SECONDS = 5.0
+ON_CALL_AUTH_PROBE_TIMEOUT = 8.0
+ON_CALL_AUTH_STATUS_WAIT = 3.0
 STRIKES_TO_KILL = 3
 SETTINGS_CHECK_WINDOW_SECONDS = 60.0
 SETTINGS_CHECK_MAX_PER_MIN = 6
@@ -149,6 +151,20 @@ def _track_provider(manifest: plugin_manifest.Manifest | None, track_id: str) ->
     return ""
 
 
+def _needs_on_call_auth_probe(
+    record: Mapping[str, Any] | None,
+    manifest: plugin_manifest.Manifest | None,
+) -> bool:
+    """Whether an enabled ``on_call`` plugin should run a short read-only auth probe on install or enable."""
+    if record is None or manifest is None:
+        return False
+    if not record.get("enabled") or record.get("runtime_kind") == "declarative":
+        return False
+    if manifest.runtime is None or manifest.runtime.activation != "on_call":
+        return False
+    return manifest.auth is not None and not manifest.auth.requires_login_after_install
+
+
 def build_plugin_argv(paths: plugin_store.PluginPaths, plugin_id: str, record: dict[str, Any],
                       manifest: plugin_manifest.Manifest) -> tuple[list[str], Path]:
     """Resolve the executable argv and working directory for a subprocess plugin."""
@@ -204,6 +220,7 @@ class ManagedPlugin:
         self.status: str = "stopped"
         self.auth_state: str = "none"
         self.auth_tracks: dict[str, str] = {}
+        self.auth_track_accounts: dict[str, str] = {}
         self.capabilities: dict[str, Any] = {}
         self.degraded: bool = False
         self.circuit_open: bool = False
@@ -221,6 +238,9 @@ class ManagedPlugin:
         self.crash_times: collections.deque[float] = collections.deque()
         self.settings_check_times: collections.deque[float] = collections.deque()
         self.stopping_intentionally: bool = False
+        self.probing: bool = False
+        self.auth_status_seq: int = 0
+        self.auth_status_cond = threading.Condition(self.lock)
         self.client: plugin_rpc.PluginRpcClient | None = None
         # One start at a time: while ``starting`` the spawn and handshake run outside ``lock`` and other callers wait
         # on ``start_done`` for its result instead of spawning a second process. Every stop moves ``run_epoch`` on
@@ -606,6 +626,16 @@ class PluginSupervisor:
     def start_plugin(self, plugin_id: str, allow_disabled: bool = False) -> dict[str, Any]:
         """Spawn and handshake one subprocess plugin; updates its 8-state runtime machine. One start per plugin runs at
         a time: a caller that finds one going waits for it and shares its result."""
+        snap, _ = self._start_plugin(plugin_id, allow_disabled=allow_disabled)
+        return snap
+
+    def _start_plugin(
+        self,
+        plugin_id: str,
+        allow_disabled: bool = False,
+        ready_timeout: float | None = None,
+        probe: bool = False,
+    ) -> tuple[dict[str, Any], int]:
         self._check_startable_before_managed(plugin_id)
         managed = self.get_managed(plugin_id)
         persist = False
@@ -618,7 +648,7 @@ class PluginSupervisor:
                     waited_epoch = managed.start_epoch
                     managed.start_done.wait()
                 if managed.client is not None and managed.client.is_alive and managed.client.initialized:
-                    return managed.snapshot()
+                    return managed.snapshot(), managed.run_epoch
                 if waited_epoch is not None and managed.run_epoch == waited_epoch:
                     # The start waited on failed by itself: its outcome stands, no second spawn behind it. One a stop
                     # overtook says nothing about this call, which goes on to the checks below like any other.
@@ -629,8 +659,9 @@ class PluginSupervisor:
                 try:
                     record, manifest = self._load_plugin_meta(plugin_id)
                 except (KeyError, plugin_manifest.ManifestError, OSError) as exc:
-                    managed.status = "error"
-                    managed.last_error = managed.log_ring.sanitize(str(exc))
+                    if not probe:
+                        managed.status = "error"
+                        managed.last_error = managed.log_ring.sanitize(str(exc))
                     raise
 
                 managed.record = record
@@ -639,8 +670,9 @@ class PluginSupervisor:
                     self._cleared_plugins.discard(plugin_id)
                 compat = plugin_manifest.check_compatibility(manifest, covey_version=self.covey_version)
                 if compat:
-                    managed.status = "incompatible"
-                    managed.last_error = compat[0]
+                    if not probe:
+                        managed.status = "incompatible"
+                        managed.last_error = compat[0]
                     raise RuntimeError(compat[0])
                 if not allow_disabled and not record.get("enabled", False):
                     managed.status = "disabled"
@@ -649,22 +681,27 @@ class PluginSupervisor:
                     managed.status = "running"
                     managed.auth_state = "none"
                     managed.auth_tracks = {}
+                    managed.auth_track_accounts = {}
                     managed.capabilities = {}
                     managed.last_error = ""
-                    return managed.snapshot()
+                    return managed.snapshot(), managed.run_epoch
                 if managed.circuit_open:
-                    managed.status = "error_paused"
+                    if not probe:
+                        managed.status = "error_paused"
                     raise RuntimeError(f"插件 {plugin_id} 处于连续崩溃熔断暂停态，请先恢复或修复配置")
 
                 managed.status = "starting"
                 managed.auth_tracks = {}
+                managed.auth_track_accounts = {}
                 managed.capabilities = {}
                 managed.stopping_intentionally = False
+                managed.probing = probe
                 managed.last_error = ""
                 managed.strikes = 0
                 managed.starting = True
                 epoch = managed.run_epoch
                 managed.start_epoch = epoch
+                auth_seq_before = managed.auth_status_seq
         finally:
             if persist:
                 self._persist_runtime()
@@ -738,11 +775,15 @@ class PluginSupervisor:
                 init_params["data_home"] = str(Path(self.paths.data_home).resolve())
                 if self.paths.state_dir is not None:
                     init_params["state_dir"] = str(Path(self.paths.state_dir).resolve())
-            init_resp = client.initialize(init_params, timeout=float(rt.ready_timeout_seconds))
+            init_timeout = float(rt.ready_timeout_seconds)
+            if ready_timeout is not None:
+                init_timeout = min(init_timeout, max(0.2, float(ready_timeout)))
+            init_resp = client.initialize(init_params, timeout=init_timeout)
         except BaseException as exc:
+            grace = 0.5 if probe else 1.0
             try:
                 if client is not None:
-                    client.close(shutdown_grace=1.0, term_grace=1.0)
+                    client.close(shutdown_grace=grace, term_grace=grace)
             except Exception as close_exc:  # noqa: BLE001 - the start's own error is the one that propagates
                 LOG.warning("plugin %s: closing a failed start raised %s: %s", plugin_id, type(close_exc).__name__,
                             close_exc)
@@ -750,14 +791,26 @@ class PluginSupervisor:
             with managed.lock:
                 managed.starting = False
                 managed.pending_client = None
+                if probe:
+                    managed.probing = False
                 # A stop during the handshake killed it on purpose: that is not a crash to back off from.
                 if managed.run_epoch == epoch:
                     managed.client = None
                     managed.capabilities = {}
                     managed.started_at = 0.0
-                    managed.last_error = sanitized
-                    self._record_crash_locked(managed, sanitized)
+                    if probe:
+                        managed.status = "stopped"
+                        managed.auth_state = "signed_out"
+                        managed.auth_tracks = {}
+                        managed.auth_track_accounts = {}
+                        managed.last_error = ""
+                        managed.strikes = 0
+                        managed._touch()
+                    else:
+                        managed.last_error = sanitized
+                        self._record_crash_locked(managed, sanitized)
                 managed.start_done.notify_all()
+                managed.auth_status_cond.notify_all()
             self._persist_runtime()
             raise
 
@@ -783,16 +836,23 @@ class PluginSupervisor:
                     # down until a re-login, like a running plugin that says so.
                     managed.status = "needs_setup"
                 else:
-                    managed.auth_state = auth_state
-                    if init_tracks:
-                        managed.auth_tracks = {**managed.auth_tracks, **init_tracks}
+                    if managed.auth_status_seq == auth_seq_before:
+                        managed.auth_state = auth_state
+                        if init_tracks:
+                            managed.auth_tracks = {**managed.auth_tracks, **init_tracks}
+                    elif init_tracks:
+                        managed.auth_tracks = {**init_tracks, **managed.auth_tracks}
                     managed.status = "running"
                     managed.last_error = ""
                 if not client.is_alive:
                     # Gone between the handshake and here: its exit handler found no client of ours and stood aside.
                     managed.client = None
                     managed.capabilities = {}
-                    self._record_crash_locked(managed, "插件握手后立即退出")
+                    if probe:
+                        managed.status = "stopped"
+                        managed.last_error = ""
+                    else:
+                        self._record_crash_locked(managed, "插件握手后立即退出")
                 managed._touch()
                 snap = managed.snapshot(now)
                 managed.start_done.notify_all()
@@ -804,14 +864,210 @@ class PluginSupervisor:
                 with managed.lock:
                     managed.starting = False
                     managed.pending_client = None
+                    if probe:
+                        managed.probing = False
                     managed.start_done.notify_all()
+                    managed.auth_status_cond.notify_all()
             raise _not_started(f"插件 {plugin_id} 在启动握手期间被停用、卸载或开始换版本，已关掉刚起的进程")
         with self._lock:
             self._recent_clients.append(client)
             if len(self._recent_clients) > 64:
                 self._recent_clients = self._recent_clients[-32:]
         self._persist_runtime()
-        return snap
+        return snap, epoch
+
+    def _sync_probed_connections(
+        self,
+        plugin_id: str,
+        manifest: plugin_manifest.Manifest,
+        auth_state: str,
+        auth_tracks: Mapping[str, str],
+        track_accounts: Mapping[str, str],
+    ) -> None:
+        """Persist probed login states into ``connections.json`` (without secrets or epoch bump) so restarts retain them."""
+        if manifest.auth is None:
+            return
+        try:
+            owned, _ = plugin_store.connections_for_plugin(self.paths, plugin_id)
+        except OSError as exc:
+            LOG.warning("plugin %s: failed reading connections during probe sync: %s", plugin_id, exc)
+            return
+        owned_by_id = {str(c.get("id") or ""): c for c in owned}
+        owned_by_provider: dict[str, list[dict[str, Any]]] = {}
+        for conn in owned:
+            prov = str(conn.get("provider") or "")
+            if prov:
+                owned_by_provider.setdefault(prov, []).append(conn)
+
+        updates: list[tuple[str, str, str, str]] = []
+        if manifest.auth.tracks:
+            primary_id, _ = _primary_auth_track(manifest)
+            by_prov: dict[str, list[plugin_manifest.AuthTrackSpec]] = {}
+            for spec in manifest.auth.tracks:
+                prov = spec.connection_provider or manifest.auth.connection_provider
+                if prov:
+                    by_prov.setdefault(prov, []).append(spec)
+            for prov, specs in by_prov.items():
+                resolved: list[tuple[plugin_manifest.AuthTrackSpec, str, str]] = []
+                for spec in specs:
+                    st = auth_tracks.get(spec.id)
+                    if st not in plugin_manifest.AUTH_STATES:
+                        st = auth_state if (spec.id == primary_id and auth_state in plugin_manifest.AUTH_STATES and auth_state != "none") else "signed_out"
+                    acc = track_accounts.get(spec.id, "") if st == "signed_in" else ""
+                    resolved.append((spec, st, acc))
+                has_signed_in = any(st == "signed_in" for _, st, _ in resolved)
+                existing_for_prov = owned_by_provider.get(prov) or []
+                if not has_signed_in and not existing_for_prov:
+                    continue
+                for spec, st, acc in resolved:
+                    preferred_cid = f"{prov}:{spec.id}"
+                    if preferred_cid in owned_by_id:
+                        cid = preferred_cid
+                    elif len(specs) == 1 and len(existing_for_prov) == 1:
+                        cid = str(existing_for_prov[0].get("id") or preferred_cid)
+                    else:
+                        cid = preferred_cid
+                    updates.append((cid, prov, st, acc))
+        else:
+            prov = manifest.auth.connection_provider
+            if prov and auth_state in plugin_manifest.AUTH_STATES and auth_state != "none":
+                existing_for_prov = owned_by_provider.get(prov) or []
+                if auth_state == "signed_in" or existing_for_prov:
+                    cid = str(existing_for_prov[0].get("id") or f"{prov}:default") if len(existing_for_prov) == 1 else f"{prov}:default"
+                    updates.append((cid, prov, auth_state, ""))
+
+        now_iso = utc_now_iso()
+        for cid, prov, st, acc in updates:
+            try:
+                existing = plugin_store.get_connection(self.paths, cid)
+                if existing is not None and existing.get("owner_plugin_id") not in ("", plugin_id):
+                    continue
+                payload: dict[str, Any] = {
+                    "provider": prov,
+                    "owner_plugin_id": plugin_id,
+                    "auth_state": st,
+                    "last_verified_at": now_iso,
+                }
+                if st == "signed_in" and acc:
+                    payload["display_name"] = acc
+                plugin_store.upsert_connection(self.paths, cid, payload)
+            except (OSError, ValueError) as exc:
+                LOG.warning("plugin %s: failed syncing connection %s after probe: %s", plugin_id, cid, exc)
+
+    def probe_on_call_auth(
+        self,
+        plugin_id: str,
+        timeout: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Run a short non-fatal read-only auth probe for an enabled ``on_call`` plugin with ``auth`` and stop it after."""
+        with self._lock:
+            if self._closed or plugin_id in self._held_stopped:
+                return None
+        try:
+            record, manifest = self._load_plugin_meta(plugin_id)
+        except (KeyError, plugin_manifest.ManifestError, OSError) as exc:
+            LOG.debug("skipping on_call auth probe for %s: %s", plugin_id, exc)
+            return None
+        if not _needs_on_call_auth_probe(record, manifest):
+            return None
+        if plugin_manifest.check_compatibility(manifest, covey_version=self.covey_version):
+            return None
+
+        managed = self.get_managed(plugin_id)
+        with managed.lock:
+            if managed.client is not None and managed.client.is_alive and managed.client.initialized:
+                return managed.snapshot()
+            if managed.circuit_open:
+                return None
+            before_epoch = managed.run_epoch
+            auth_seq_before = managed.auth_status_seq
+
+        effective_timeout = ON_CALL_AUTH_PROBE_TIMEOUT if timeout is None else float(timeout)
+        deadline = time.monotonic() + max(0.5, effective_timeout)
+        probe_epoch = before_epoch
+        try:
+            _, probe_epoch = self._start_plugin(plugin_id, ready_timeout=deadline - time.monotonic(), probe=True)
+            with managed.lock:
+                if managed.run_epoch != probe_epoch:
+                    return managed.snapshot()
+                client = managed.client
+            if client is None or not client.is_alive:
+                raise RuntimeError("插件握手后退出")
+
+            ping_left = deadline - time.monotonic()
+            if ping_left <= 0:
+                raise plugin_rpc.RpcTimeoutError(plugin_rpc.ERR_INTERNAL, "首次启用短探测超时", kind="timeout")
+            try:
+                client.call("ping", {}, timeout=ping_left)
+            except plugin_rpc.PluginRpcError as exc:
+                if exc.code != plugin_rpc.ERR_METHOD_NOT_FOUND:
+                    raise
+
+            if manifest.auth is not None and manifest.auth.tracks:
+                with managed.lock:
+                    if not managed.auth_tracks and managed.auth_status_seq == auth_seq_before:
+                        wait_cap = min(max(0.0, deadline - time.monotonic()), ON_CALL_AUTH_STATUS_WAIT)
+                        wait_end = time.monotonic() + wait_cap
+                        while (
+                            managed.auth_status_seq == auth_seq_before
+                            and managed.run_epoch == probe_epoch
+                            and managed.client is client
+                            and client.is_alive
+                        ):
+                            left = wait_end - time.monotonic()
+                            if left <= 0:
+                                break
+                            managed.auth_status_cond.wait(timeout=left)
+
+            with managed.lock:
+                still_ours = managed.run_epoch == probe_epoch
+                managed.probing = False
+                if still_ours:
+                    probed_auth = managed.auth_state
+                    probed_tracks = dict(managed.auth_tracks)
+                    probed_accounts = dict(managed.auth_track_accounts)
+                    should_stop = managed.in_flight == 0
+                else:
+                    probed_auth = ""
+                    probed_tracks = {}
+                    probed_accounts = {}
+                    should_stop = False
+
+            if still_ours:
+                self._sync_probed_connections(plugin_id, manifest, probed_auth, probed_tracks, probed_accounts)
+                if should_stop:
+                    self.stop_plugin(plugin_id, shutdown_grace=1.0, term_grace=1.0)
+                else:
+                    self._persist_runtime()
+            return managed.snapshot()
+        except Exception as exc:  # noqa: BLE001 - short auth probe is strictly non-fatal on install/enable
+            sanitized = managed.log_ring.sanitize(str(exc))
+            managed.log_ring.append(
+                f"首次启用短探测未完成，已静默保持待命（未登录）: {sanitized}",
+                source="host",
+                level="info",
+            )
+            with managed.lock:
+                still_ours = managed.run_epoch == probe_epoch
+                has_client = managed.client is not None or managed.pending_client is not None
+                managed.probing = False
+            if still_ours:
+                if has_client:
+                    self.stop_plugin(plugin_id, shutdown_grace=0.5, term_grace=0.5)
+                with managed.lock:
+                    if managed.status != "disabled":
+                        managed.status = "stopped"
+                        managed.auth_state = "signed_out"
+                        managed.auth_tracks = {}
+                        managed.auth_track_accounts = {}
+                        managed.last_error = ""
+                        managed.strikes = 0
+                        managed._touch()
+                self._persist_runtime()
+            return managed.snapshot()
+        finally:
+            with managed.lock:
+                managed.probing = False
 
     def stop_plugin(self, plugin_id: str, *, mark_disabled: bool = False,
                     shutdown_grace: float = plugin_rpc.SHUTDOWN_GRACE_SECONDS,
@@ -821,6 +1077,7 @@ class PluginSupervisor:
         with managed.lock:
             managed.run_epoch += 1
             managed.stopping_intentionally = True
+            managed.probing = False
             client = managed.client
             pending = managed.pending_client
             managed.client = None
@@ -830,6 +1087,7 @@ class PluginSupervisor:
             managed.strikes = 0
             managed.status = "disabled" if mark_disabled else "stopped"
             managed._touch()
+            managed.auth_status_cond.notify_all()
         if client is not None:
             client.close(shutdown_grace=shutdown_grace, term_grace=term_grace)
         if pending is not None:
@@ -1037,9 +1295,14 @@ class PluginSupervisor:
             managed.capabilities = {}
             managed.started_at = 0.0
             intentional = managed.stopping_intentionally
+            probing = managed.probing
             managed.stopping_intentionally = False
+            if probing:
+                managed.status = "stopped"
+                managed.last_error = ""
             managed._touch()
-        if intentional:
+            managed.auth_status_cond.notify_all()
+        if intentional or probing:
             self._persist_runtime()
             return
         if exit_code == plugin_rpc.EXIT_AUTH:
@@ -1076,13 +1339,38 @@ class PluginSupervisor:
         elif method == "auth.status":
             tracks = _parse_auth_tracks(params.get("tracks"))
             if tracks:
+                raw_tracks = params.get("tracks")
+                accounts: dict[str, str] = {}
+                if isinstance(raw_tracks, list):
+                    for item in raw_tracks[: plugin_manifest.MAX_AUTH_TRACKS]:
+                        if not isinstance(item, dict):
+                            continue
+                        tid = str(item.get("track_id") or "").strip()
+                        if tid in tracks:
+                            acc = str(item.get("account") or "").strip()
+                            accounts[tid] = (acc if len(acc) <= 60 else acc[:59] + "…") if acc else ""
                 with managed.lock:
                     managed.auth_tracks.update(tracks)
+                    for tid, acc in accounts.items():
+                        if tracks.get(tid) == "signed_in" and acc:
+                            managed.auth_track_accounts[tid] = acc
+                        elif tracks.get(tid) != "signed_in":
+                            managed.auth_track_accounts.pop(tid, None)
                     primary_id, _ = _primary_auth_track(managed.manifest)
-                    if primary_id and tracks.get(primary_id) == "signed_in" and managed.status == "needs_setup":
+                    if primary_id and primary_id in tracks:
+                        primary_state: str | None = tracks[primary_id]
+                    elif not primary_id and len(tracks) == 1:
+                        primary_state = next(iter(tracks.values()))
+                    else:
+                        primary_state = None
+                    if primary_state is not None:
+                        managed.auth_state = primary_state
+                    if primary_state == "signed_in" and managed.status == "needs_setup":
                         managed.stopping_intentionally = False
                         alive = managed.client is not None and managed.client.is_alive and managed.client.initialized
                         managed.status = "running" if alive else "stopped"
+                    managed.auth_status_seq += 1
+                    managed.auth_status_cond.notify_all()
                     managed._touch()
                 self._persist_runtime_later()
         elif method == "plugin.status":
@@ -1490,10 +1778,12 @@ class PluginSupervisor:
                 except Exception as exc:  # noqa: BLE001 - isolate broken external install
                     LOG.warning("registry reconcile failed to start plugin %s: %s", pid, exc)
             else:
-                managed = self.get_managed(pid)
-                with managed.lock:
-                    managed.status = "stopped"
-                    managed._touch()
+                probed = self.probe_on_call_auth(pid)
+                if probed is None:
+                    managed = self.get_managed(pid)
+                    with managed.lock:
+                        managed.status = "stopped"
+                        managed._touch()
             known[pid] = new
             events.append(("enabled", pid))
             changed_runtime = True
@@ -1590,9 +1880,42 @@ class PluginSupervisor:
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("plugin supervisor tick failed: %s", exc)
 
+    def _restore_persisted_runtime_auth(self, registry: Mapping[str, dict[str, Any]]) -> None:
+        """Restore persisted ``auth_state`` / ``auth_tracks`` from ``runtime.json`` so restarts keep probed logins."""
+        raw = read_object(self.paths.runtime_file).get("plugins")
+        if not isinstance(raw, dict):
+            return
+        for plugin_id, record in registry.items():
+            if record.get("runtime_kind") == "declarative":
+                continue
+            saved = raw.get(plugin_id)
+            if not isinstance(saved, dict):
+                continue
+            saved_auth = str(saved.get("auth_state") or "").strip()
+            valid_auth = saved_auth if (saved_auth in plugin_manifest.AUTH_STATES and saved_auth != "none") else ""
+            raw_tracks = saved.get("auth_tracks")
+            valid_tracks = (
+                {
+                    str(tid): str(st)
+                    for tid, st in raw_tracks.items()
+                    if isinstance(tid, str) and tid and isinstance(st, str) and st in plugin_manifest.AUTH_STATES
+                }
+                if isinstance(raw_tracks, dict)
+                else {}
+            )
+            if not valid_auth and not valid_tracks:
+                continue
+            managed = self.get_managed(plugin_id)
+            with managed.lock:
+                if valid_auth and managed.auth_state == "none":
+                    managed.auth_state = valid_auth
+                if valid_tracks and not managed.auth_tracks:
+                    managed.auth_tracks = valid_tracks
+
     def start_all_on_startup(self, background: bool = True) -> None:
         """Start all enabled ``on_startup`` plugins asynchronously so Bridge startup is never blocked."""
         self._snapshot_registry_baseline()
+        self._restore_persisted_runtime_auth(plugin_store.read_registry(self.paths))
         self.start_background_monitor()
 
         def launch_all() -> None:

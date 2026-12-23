@@ -75,6 +75,8 @@ FAKE_PLUGIN_SCRIPT = textwrap.dedent(
             continue
 
         if method == "initialize":
+            if mode == "hang_init":
+                time.sleep(30)
             if mode == "fail_init":
                 send({"jsonrpc": "2.0", "id": rid, "result": {"ok": False}})
                 continue
@@ -92,6 +94,14 @@ FAKE_PLUGIN_SCRIPT = textwrap.dedent(
             if "init_auth_tracks" in behavior:
                 init_result["auth_tracks"] = behavior["init_auth_tracks"]
             send({"jsonrpc": "2.0", "id": rid, "result": init_result})
+            async_tracks = behavior.get("async_auth_tracks")
+            if isinstance(async_tracks, list):
+                import threading as _th
+                delay_s = float(behavior.get("async_auth_delay", 0.05))
+                def _push_async():
+                    time.sleep(delay_s)
+                    send({"jsonrpc": "2.0", "method": "auth.status", "params": {"tracks": async_tracks}})
+                _th.Thread(target=_push_async, daemon=True).start()
             if mode == "crash_after_init":
                 time.sleep(0.15)
                 sys.exit(int(behavior.get("exit_code", 2)))
@@ -1324,6 +1334,387 @@ class PluginLifecycleRaceTests(unittest.TestCase):
             supervisor_mod._parse_capabilities([" outbound_upload_in_cache_dir ", ""]),
             {"outbound_upload_in_cache_dir": True},
         )
+
+
+class OnCallAuthProbeTests(unittest.TestCase):
+    """Short non-fatal auth probe on first install/enable for ``on_call`` plugins, ``auth.status`` sync and restart retention."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.paths = plugin_store.resolve_paths(data_home=self.root / "data", state_dir=self.root / "state")
+        plugin_store.ensure_layout(self.paths)
+
+    def _manager(self) -> manager.PluginManager:
+        mgr = manager.PluginManager(self.paths)
+        self.addCleanup(mgr.close)
+        return mgr
+
+    def _make_package_dir(
+        self,
+        plugin_id: str,
+        version: str = "1.0.0",
+        *,
+        behavior: dict | None = None,
+        with_auth: bool = True,
+        requires_login: bool = False,
+        tracks: list[dict] | None = None,
+        provider: str = "demo_proto",
+    ) -> Path:
+        src = self.root / f"pkg-{plugin_id}-{version}-{time.monotonic_ns()}"
+        src.mkdir(parents=True, exist_ok=True)
+        header = f"import os; os.environ['FAKE_BEHAVIOR_JSON'] = {json.dumps(json.dumps(behavior or {}))}\n"
+        (src / "plugin_main.py").write_text(header + FAKE_PLUGIN_SCRIPT, encoding="utf-8")
+        manifest_data: dict = {
+            "manifest_version": 1,
+            "id": plugin_id,
+            "name": f"按需插件 {plugin_id}",
+            "version": version,
+            "description": "按需认证探测测试插件",
+            "publisher": "covey-test",
+            "homepage": "https://example.com/plugins/" + plugin_id,
+            "license": "MIT",
+            "official_protocol": True,
+            "risk_notice": "",
+            "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+            "runtime": {
+                "kind": "python_venv",
+                "entry": ["python", "-I", "plugin_main.py"],
+                "activation": "on_call",
+                "idle_timeout_seconds": 600,
+                "ready_timeout_seconds": 15,
+                "rpc_timeout_seconds": 15,
+            },
+            "contributes": {
+                "connector": {"id": f"{plugin_id}-conn", "capabilities": ["status", "auth"], "connection_provider": provider},
+                "declarative": {"skills": [], "prompts": []},
+                "mcp_servers": [],
+            },
+            "permissions": {
+                "network_hosts": ["api.example.com"],
+                "local_data": True,
+                "connections": [provider] if with_auth else [],
+                "write_confirmation": "none",
+                "risk_level": "low",
+                "summary": ["按需插件探测测试"],
+            },
+        }
+        if with_auth:
+            auth_obj: dict = {
+                "connection_provider": provider,
+                "mode": "multi_step",
+                "supported_steps": ["external_verify"],
+                "requires_login_after_install": requires_login,
+            }
+            if tracks is not None:
+                auth_obj["tracks"] = tracks
+            manifest_data["auth"] = auth_obj
+        (src / plugin_manifest.MANIFEST_FILENAME).write_text(json.dumps(manifest_data), encoding="utf-8")
+        return src
+
+    def _install_direct(
+        self,
+        plugin_id: str,
+        *,
+        behavior: dict | None = None,
+        enabled: bool = True,
+        with_auth: bool = True,
+        requires_login: bool = False,
+        tracks: list[dict] | None = None,
+        provider: str = "demo_proto",
+    ) -> Path:
+        src = self._make_package_dir(
+            plugin_id,
+            behavior=behavior,
+            with_auth=with_auth,
+            requires_login=requires_login,
+            tracks=tracks,
+            provider=provider,
+        )
+        plan = plugin_market.preview_install(self.paths, str(src))
+        plugin_market.commit_install(
+            self.paths,
+            plan["plan_id"],
+            plan["plan_hash"],
+            risk_acknowledged=True,
+            enable_after=enabled,
+            install_deps=False,
+        )
+        return self.paths.plugin_version_dir(plugin_id, "1.0.0")
+
+    def test_three_entries_probe_on_call_auth_and_stop_after(self):
+        # 1) commit_install entry: async auth.status updates primary track -> signed_in, then process stops.
+        mgr = self._manager()
+        src_install = self._make_package_dir(
+            "relay-install",
+            provider="relay_prov",
+            tracks=[
+                {"id": "api_key", "label": "主轨", "optional": False},
+                {"id": "cli_token", "label": "副轨", "optional": True},
+            ],
+            behavior={
+                "init_auth_state": "signed_out",
+                "async_auth_delay": 0.05,
+                "async_auth_tracks": [
+                    {"track_id": "api_key", "state": "signed_in", "account": "alice（本机令牌）"},
+                    {"track_id": "cli_token", "state": "signed_out"},
+                ],
+            },
+        )
+        plan = mgr.preview_install(str(src_install))
+        done = mgr.commit_install(plan["plan_id"], plan["plan_hash"], risk_acknowledged=True, install_deps=False)
+        self.assertTrue(done["ok"])
+        snap1 = mgr.supervisor.get_managed("relay-install").snapshot()
+        self.assertEqual(snap1["status"], "stopped")
+        self.assertFalse(snap1["pid_alive"])
+        self.assertEqual(snap1["auth_state"], "signed_in")
+        self.assertEqual(snap1["auth_tracks"], {"api_key": "signed_in", "cli_token": "signed_out"})
+        self.assertEqual(snap1["crash_count_10m"], 0)
+        self.assertEqual(snap1["last_error"], "")
+
+        # 2) enable_plugin entry: disabled on_call plugin with auth probes on hot-enable and stops after.
+        self._install_direct(
+            "plan-enable",
+            enabled=False,
+            provider="plan_prov",
+            tracks=[{"id": "sso", "label": "SSO 账号"}],
+            behavior={
+                "init_auth_state": "signed_in",
+                "async_auth_delay": 0.03,
+                "async_auth_tracks": [{"track_id": "sso", "state": "signed_in", "account": "bob（Pro）"}],
+            },
+        )
+        enabled_res = mgr.enable_plugin("plan-enable")
+        self.assertTrue(enabled_res["ok"])
+        snap2 = enabled_res["runtime"]
+        self.assertEqual(snap2["status"], "stopped")
+        self.assertFalse(snap2["pid_alive"])
+        self.assertEqual(snap2["auth_state"], "signed_in")
+        self.assertEqual(snap2["auth_tracks"], {"sso": "signed_in"})
+
+        # 3) External CLI / preinstall registry reconcile entry via tick_once().
+        events: list[tuple[str, str]] = []
+        mgr.add_lifecycle_listener(lambda ev, pid: events.append((ev, pid)))
+        self._install_direct(
+            "cli-oncall",
+            enabled=True,
+            provider="cli_prov",
+            behavior={"init_auth_state": "signed_in"},
+        )
+        mgr.supervisor.tick_once()
+        snap3 = mgr.supervisor.get_managed("cli-oncall").snapshot()
+        self.assertEqual(snap3["status"], "stopped")
+        self.assertFalse(snap3["pid_alive"])
+        self.assertEqual(snap3["auth_state"], "signed_in")
+        self.assertIn(("enabled", "cli-oncall"), events)
+        self.assertEqual(supervisor.list_active_pids(mgr.supervisor), [])
+
+        # Subsequent tick_once must not re-probe unchanged registry entries.
+        with mock.patch.object(mgr.supervisor, "probe_on_call_auth") as probe_mock:
+            mgr.supervisor.tick_once()
+        probe_mock.assert_not_called()
+
+    def test_skips_probe_for_no_auth_and_requires_login_after_install(self):
+        mgr = self._manager()
+        src_no_auth = self._make_package_dir("tool-no-auth", with_auth=False)
+        src_req_login = self._make_package_dir("tool-req-login", with_auth=True, requires_login=True, provider="req_prov")
+
+        with mock.patch.object(plugin_rpc.PluginRpcClient, "start", side_effect=AssertionError("must not spawn")):
+            for src in (src_no_auth, src_req_login):
+                plan = mgr.preview_install(str(src))
+                res = mgr.commit_install(plan["plan_id"], plan["plan_hash"], risk_acknowledged=True, install_deps=False)
+                self.assertTrue(res["ok"])
+            mgr.disable_plugin("tool-no-auth")
+            mgr.enable_plugin("tool-no-auth")
+            mgr.disable_plugin("tool-req-login")
+            mgr.enable_plugin("tool-req-login")
+            self._install_direct("cli-no-auth", with_auth=False, enabled=True)
+            self._install_direct("cli-req-login", with_auth=True, requires_login=True, provider="req_cli", enabled=True)
+            mgr.supervisor.tick_once()
+
+    def test_probe_failure_and_timeout_degrade_silently_without_error_or_crash_count(self):
+        mgr = self._manager()
+
+        # 1) Immediate exit (simulates missing external CLI tool) via commit_install.
+        src_exit = self._make_package_dir(
+            "missing-cli",
+            provider="miss_prov",
+            behavior={"mode": "exit_immediately", "exit_code": 1},
+        )
+        plan = mgr.preview_install(str(src_exit))
+        res = mgr.commit_install(plan["plan_id"], plan["plan_hash"], risk_acknowledged=True, install_deps=False)
+        self.assertTrue(res["ok"])
+        snap_exit = mgr.supervisor.get_managed("missing-cli").snapshot()
+        self.assertEqual(snap_exit["status"], "stopped")
+        self.assertEqual(snap_exit["auth_state"], "signed_out")
+        self.assertEqual(snap_exit["last_error"], "")
+        self.assertEqual(snap_exit["crash_count_10m"], 0)
+        self.assertFalse(snap_exit["circuit_open"])
+        self.assertFalse(snap_exit["pid_alive"])
+        logs_exit = "\n".join(line["text"] for line in mgr.tail_logs("missing-cli")["lines"])
+        self.assertIn("首次启用短探测未完成", logs_exit)
+
+        # 2) Timeout on initialize via enable_plugin (short bounded timeout).
+        self._install_direct(
+            "slow-init",
+            enabled=False,
+            provider="slow_prov",
+            behavior={"mode": "hang_init"},
+        )
+        t0 = time.monotonic()
+        with mock.patch.object(supervisor, "ON_CALL_AUTH_PROBE_TIMEOUT", 0.6):
+            en = mgr.enable_plugin("slow-init")
+        elapsed = time.monotonic() - t0
+        self.assertTrue(en["ok"])
+        self.assertLess(elapsed, 5.0)
+        snap_to = en["runtime"]
+        self.assertEqual(snap_to["status"], "stopped")
+        self.assertEqual(snap_to["auth_state"], "signed_out")
+        self.assertEqual(snap_to["last_error"], "")
+        self.assertEqual(snap_to["crash_count_10m"], 0)
+        self.assertFalse(snap_to["circuit_open"])
+        self.assertFalse(snap_to["pid_alive"])
+
+        # 3) Timeout on ping via external registry reconcile.
+        self._install_direct(
+            "slow-ping",
+            enabled=True,
+            provider="ping_prov",
+            behavior={"mode": "hang_ping"},
+        )
+        with mock.patch.object(supervisor, "ON_CALL_AUTH_PROBE_TIMEOUT", 0.6):
+            mgr.supervisor.tick_once()
+        snap_ping = mgr.supervisor.get_managed("slow-ping").snapshot()
+        self.assertEqual(snap_ping["status"], "stopped")
+        self.assertEqual(snap_ping["auth_state"], "signed_out")
+        self.assertEqual(snap_ping["last_error"], "")
+        self.assertEqual(snap_ping["crash_count_10m"], 0)
+        self.assertFalse(snap_ping["pid_alive"])
+
+        # Catalog reports zero attention / red-dot across all failed probes.
+        catalog = mgr.list_plugins(include_official=False)
+        by_id = {item["id"]: item for item in catalog["items"]}
+        for pid in ("missing-cli", "slow-init", "slow-ping"):
+            self.assertEqual(by_id[pid]["status"], "stopped", pid)
+            self.assertEqual(by_id[pid]["auth_state"], "signed_out", pid)
+            self.assertFalse(by_id[pid]["attention"], pid)
+            self.assertEqual(by_id[pid]["status_note"], "", pid)
+        self.assertEqual(supervisor.list_active_pids(mgr.supervisor), [])
+
+    def test_auth_status_syncs_primary_track_only_to_managed_auth_state(self):
+        vdir = install_fake_plugin(
+            self.paths,
+            "sync-track",
+            "1.0.0",
+            activation="on_startup",
+            behavior={"init_auth_state": "signed_out"},
+        )
+        mpath = vdir / plugin_manifest.MANIFEST_FILENAME
+        mf = json.loads(mpath.read_text(encoding="utf-8"))
+        mf["auth"]["tracks"] = [
+            {"id": "primary", "label": "主轨", "connection_provider": "demo_proto"},
+            {"id": "secondary", "label": "副轨", "connection_provider": "demo_sec", "optional": True},
+        ]
+        mf["permissions"]["connections"] = ["demo_proto", "demo_sec"]
+        mpath.write_text(json.dumps(mf), encoding="utf-8")
+
+        sup = supervisor.PluginSupervisor(self.paths, tick_interval=60.0)
+        self.addCleanup(lambda: sup.stop_all(total_timeout=3.0))
+        sup.start_plugin("sync-track")
+        self.assertEqual(sup.get_managed("sync-track").snapshot()["auth_state"], "signed_out")
+
+        # Secondary-only auth.status must not overwrite managed.auth_state.
+        sup.call("sync-track", "emit_auth_status", {"tracks": [{"track_id": "secondary", "state": "expired"}]})
+        self.assertTrue(_wait_until(lambda: sup.get_managed("sync-track").snapshot()["auth_tracks"].get("secondary") == "expired"))
+        self.assertEqual(sup.get_managed("sync-track").snapshot()["auth_state"], "signed_out")
+
+        # Primary track auth.status syncs straight to managed.auth_state.
+        sup.call(
+            "sync-track",
+            "emit_auth_status",
+            {"tracks": [{"track_id": "primary", "state": "signed_in"}, {"track_id": "secondary", "state": "signed_out"}]},
+        )
+        self.assertTrue(_wait_until(lambda: sup.get_managed("sync-track").snapshot()["auth_state"] == "signed_in"))
+        self.assertEqual(sup.get_managed("sync-track").snapshot()["auth_tracks"]["primary"], "signed_in")
+
+    def test_probed_on_call_auth_survives_bridge_restart(self):
+        # First Bridge instance: install & probe both single-track and multi-track on_call plugins.
+        mgr1 = manager.PluginManager(self.paths)
+        src_multi = self._make_package_dir(
+            "restart-relay",
+            provider="relay_restart",
+            tracks=[
+                {"id": "api_key", "label": "个人 API Key", "optional": False},
+                {"id": "cli_token", "label": "本机工具登录", "optional": True},
+            ],
+            behavior={
+                "init_auth_state": "signed_out",
+                "async_auth_delay": 0.04,
+                "async_auth_tracks": [
+                    {"track_id": "api_key", "state": "signed_in", "account": "alice（API Key）"},
+                    {"track_id": "cli_token", "state": "signed_out"},
+                ],
+            },
+        )
+        p1 = mgr1.preview_install(str(src_multi))
+        mgr1.commit_install(p1["plan_id"], p1["plan_hash"], risk_acknowledged=True, install_deps=False)
+
+        src_single = self._make_package_dir(
+            "restart-plan",
+            provider="plan_restart",
+            tracks=[{"id": "sso", "label": "SSO 账号", "optional": False}],
+            behavior={
+                "init_auth_state": "signed_in",
+                "async_auth_delay": 0.04,
+                "async_auth_tracks": [{"track_id": "sso", "state": "signed_in", "account": "bob（Demo Plan）"}],
+            },
+        )
+        p2 = mgr1.preview_install(str(src_single))
+        mgr1.commit_install(p2["plan_id"], p2["plan_hash"], risk_acknowledged=True, install_deps=False)
+        mgr1.close()
+
+        # Simulate Bridge process restart: brand-new PluginManager with empty in-memory supervisor.
+        mgr2 = self._manager()
+        mgr2.start(background=False)
+
+        snap_multi = mgr2.supervisor.get_managed("restart-relay").snapshot()
+        self.assertEqual(snap_multi["status"], "stopped")
+        self.assertFalse(snap_multi["pid_alive"])
+        self.assertEqual(snap_multi["auth_state"], "signed_in")
+        self.assertEqual(snap_multi["auth_tracks"], {"api_key": "signed_in", "cli_token": "signed_out"})
+
+        snap_single = mgr2.supervisor.get_managed("restart-plan").snapshot()
+        self.assertEqual(snap_single["status"], "stopped")
+        self.assertFalse(snap_single["pid_alive"])
+        self.assertEqual(snap_single["auth_state"], "signed_in")
+        self.assertEqual(snap_single["auth_tracks"], {"sso": "signed_in"})
+
+        # Persisted runtime.json must NOT have been overwritten back to auth_state="none".
+        persisted = json.loads(self.paths.runtime_file.read_text(encoding="utf-8"))["plugins"]
+        self.assertEqual(persisted["restart-relay"]["auth_state"], "signed_in")
+        self.assertEqual(persisted["restart-plan"]["auth_state"], "signed_in")
+
+        # Unified catalog stays signed_in with account names and zero attention, and no on_call process spawned.
+        catalog = mgr2.list_plugins(include_official=False)
+        by_id = {item["id"]: item for item in catalog["items"]}
+        self.assertEqual(by_id["restart-relay"]["auth_state"], "signed_in")
+        self.assertEqual(by_id["restart-relay"]["auth_account"], "alice（API Key）")
+        self.assertFalse(by_id["restart-relay"]["attention"])
+        self.assertEqual(by_id["restart-plan"]["auth_state"], "signed_in")
+        self.assertEqual(by_id["restart-plan"]["auth_account"], "bob（Demo Plan）")
+        self.assertFalse(by_id["restart-plan"]["attention"])
+
+        # Even if runtime_states is absent, catalog resolves primary track connection (signed_in) over optional signed_out.
+        from covey.core import plugin_catalog
+        fallback = {
+            item["id"]: item
+            for item in plugin_catalog.project_installed_plugins(self.paths, runtime_states={})
+        }
+        self.assertEqual(fallback["restart-relay"]["auth_state"], "signed_in")
+        self.assertEqual(fallback["restart-relay"]["auth_account"], "alice（API Key）")
+        self.assertEqual(fallback["restart-plan"]["auth_state"], "signed_in")
+        self.assertEqual(supervisor.list_active_pids(mgr2.supervisor), [])
 
 
 tearDownModule = local_dirs.check

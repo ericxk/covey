@@ -245,6 +245,8 @@ class PluginManager:
                             managed.status = "running"
                             managed.auth_state = "none"
                             managed.last_error = ""
+                    elif bool(record.get("enabled")) and not needs_login and activation == "on_call":
+                        self.supervisor.probe_on_call_auth(plugin_id)
                     plugin_ops.update_step(self.paths, op_id, "start", "skipped")
                     self.supervisor.record_registry_state(plugin_id)
                     if record.get("enabled"):
@@ -542,11 +544,22 @@ class PluginManager:
             self.supervisor.reset_circuit(plugin_id)
             if record.get("runtime_kind") != "declarative" and record.get("activation") == "on_startup":
                 snap = self.supervisor.start_plugin(plugin_id)
-            else:
+            elif record.get("runtime_kind") == "declarative":
                 managed = self.supervisor.get_managed(plugin_id)
                 with managed.lock:
-                    managed.status = "running" if record.get("runtime_kind") == "declarative" else "stopped"
+                    managed.status = "running"
                 snap = managed.snapshot()
+            else:
+                probed = self.supervisor.probe_on_call_auth(plugin_id)
+                if probed is not None:
+                    snap = probed
+                else:
+                    managed = self.supervisor.get_managed(plugin_id)
+                    with managed.lock:
+                        managed.status = "stopped"
+                        managed._touch()
+                    self.supervisor._persist_runtime()
+                    snap = managed.snapshot()
             self.supervisor.record_registry_state(plugin_id)
             self._emit_lifecycle("enabled", plugin_id)
             return {"ok": True, "plugin_id": plugin_id, "enabled": True, "runtime": snap}
