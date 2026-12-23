@@ -1,0 +1,132 @@
+{
+ "body": {
+  "cursor": {
+   "$now": "now_iso"
+  },
+  "has_more": false,
+  "outbox": [],
+  "question": null,
+  "topic": {
+   "board": "running",
+   "caps": {
+    "allow_question_aside": false,
+    "can_collab": false,
+    "question_blocks_input": true,
+    "readonly_reason": "群里开的话题只读",
+    "requires_bridge_tools": false,
+    "supports_work_mode": false,
+    "switch_mode": "none"
+   },
+   "chat": {
+    "key": "c_0a1b2c3d",
+    "left": true,
+    "name": "示例评审群",
+    "open_url": "https://example.com/chat/1",
+    "space": "external"
+   },
+   "context": null,
+   "desk_state": "open",
+   "harness": "claude",
+   "key": "c1000000000000000000000000000021",
+   "kind": "topic",
+   "latest": "那怎么调大",
+   "latest_job_id": "212",
+   "latest_key": "c1000000000000000000000000000021:3",
+   "latest_role": "owner",
+   "latest_status": "queued",
+   "model": "claude-opus-5",
+   "number": 21,
+   "project_key": null,
+   "project_title": null,
+   "round": 1,
+   "running": null,
+   "started_at": {
+    "$t": -1100
+   },
+   "started_by": {
+    "by": "member",
+    "name": "示例成员"
+   },
+   "state": "在做",
+   "title": "评审群里的问题",
+   "tone": "queued",
+   "unseen": false,
+   "updated_at": {
+    "$t": -500
+   },
+   "ver": {
+    "$ms": 0
+   },
+   "view": {
+    "group": "running",
+    "live": true,
+    "pressing": false,
+    "sort_key": 4,
+    "tone": "queued",
+    "unread_result": false
+   },
+   "workspace": "covey"
+  },
+  "turns": [
+   {
+    "artifacts": [],
+    "body": "这个接口为什么返回 409",
+    "by": "member",
+    "by_name": "示例成员",
+    "ended_at": {
+     "$t": -1500
+    },
+    "job_id": null,
+    "key": "c1000000000000000000000000000021:1",
+    "message_id": "om_demo_g1",
+    "role": "owner",
+    "seq": 1,
+    "started_at": {
+     "$t": -1500
+    },
+    "status": "done",
+    "ver": {
+     "$ms": 0
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "因为连接数满了。",
+    "ended_at": {
+     "$t": -1400
+    },
+    "job_id": "211",
+    "key": "c1000000000000000000000000000021:2",
+    "role": "agent",
+    "seq": 2,
+    "started_at": {
+     "$t": -1490
+    },
+    "status": "done",
+    "ver": {
+     "$ms": 0
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "那怎么调大",
+    "by": "member",
+    "by_name": "示例成员二",
+    "ended_at": null,
+    "job_id": "212",
+    "key": "c1000000000000000000000000000021:3",
+    "message_id": "om_demo_g3",
+    "role": "owner",
+    "seq": 3,
+    "source": "relay",
+    "started_at": null,
+    "status": "queued",
+    "ver": {
+     "$ms": 0
+    }
+   }
+  ]
+ },
+ "status": 200,
+ "type": "application/json"
+}

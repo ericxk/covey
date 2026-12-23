@@ -1,0 +1,14 @@
+{
+ "body": {
+  "error": {
+   "code": "BAD_REQUEST",
+   "details": "{\"message\":\"段号不对\",\"error\":\"Bad Request\",\"statusCode\":400}",
+   "message": "段号不对",
+   "timestamp": {
+    "$now": "now_ms"
+   }
+  }
+ },
+ "status": 400,
+ "type": "application/json"
+}

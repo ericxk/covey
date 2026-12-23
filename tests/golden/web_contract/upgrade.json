@@ -1,0 +1,147 @@
+{
+ "body": {
+  "at": {
+   "$now": "now_iso"
+  },
+  "data": {
+   "available": true,
+   "blocked": "",
+   "blockers": [
+    {
+     "action": "等它跑完",
+     "code": "busy",
+     "detail": "T11",
+     "title": "有话题在跑"
+    }
+   ],
+   "bridge": true,
+   "changes": [
+    {
+     "at": {
+      "$t": -9000
+     },
+     "repo": "covey",
+     "sha": "5678ef90",
+     "subject": "缩略图先到"
+    }
+   ],
+   "channel": "stable",
+   "checked_at": {
+    "$t": -300
+   },
+   "checking": false,
+   "core_count": 1,
+   "count": 2,
+   "error": "",
+   "ext_count": 1,
+   "last": {
+    "at": {
+     "$t": -90000
+    },
+    "blockers": [
+     {
+      "code": "dirty",
+      "title": "目录里有没提交的改动"
+     }
+    ],
+    "log": "ok",
+    "message": "已更新",
+    "release": "r1",
+    "state": "done",
+    "tail": [
+     "装好了"
+    ],
+    "version": "2.0.0"
+   },
+   "latest": "5678ef90",
+   "latest_version": "2.1.0",
+   "live": "1234abcd",
+   "live_version": "2.0.0",
+   "pipeline": {
+    "align": {
+     "bridge": "2.0.0",
+     "detail": "等发布",
+     "label": "网页旧一版",
+     "stale_tabs": 1,
+     "state": "web_behind",
+     "web": "1.9.0"
+    },
+    "landed": [
+     {
+      "commit": "1234abcd",
+      "handed": "10:00",
+      "name": "T13",
+      "state": "done"
+     }
+    ],
+    "landed_more": 0,
+    "live": {
+     "core": "1234abcd",
+     "ext": "",
+     "release": "2.0.0"
+    },
+    "queue": [
+     {
+      "at": "10:21",
+      "batch": "b1",
+      "commit": "5678ef90"
+     }
+    ],
+    "queue_more": 0,
+    "role": "maintainer",
+    "stages": [
+     {
+      "batch": [
+       "T11"
+      ],
+      "detail": "跑到一半",
+      "key": "test",
+      "label": "检查",
+      "since": {
+       "$t": -200
+      },
+      "state": "doing",
+      "steps": [
+       {
+        "detail": "过了",
+        "key": "unit",
+        "label": "单元测试",
+        "state": "done"
+       }
+      ]
+     }
+    ],
+    "v": 1
+   },
+   "releases": [
+    {
+     "breaking": [
+      "旧设置要重存"
+     ],
+     "date": "2026-12-01",
+     "highlights": [
+      "缩略图先到"
+     ],
+     "title": "看图更快",
+     "version": "2.1.0"
+    }
+   ],
+   "running": {
+    "log": "正在下载",
+    "op_id": "up-1",
+    "started_at": {
+     "$t": -50
+    }
+   },
+   "web": {
+    "current": false,
+    "kind": "selfhost",
+    "manual": false
+   },
+   "web_count": 0
+  },
+  "rev": "3d351e67a562"
+ },
+ "status": 200,
+ "type": "application/json"
+}

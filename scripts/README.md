@@ -47,6 +47,7 @@
 | `web_shots.py` | 用演示数据起一个自托管网页，用无头 Chromium 重拍 README 里的网页截图 |
 | `export_look.py` | 把 `covey/core/look.py` 导出成网页读的 `look.json` |
 | `bridge_timing.py` | 从 Bridge 的毫秒计时日志与网页同步日志看各条流程和网页操作的时间花在哪，支持 `--json` 与前后基线 `--compare` |
+| `web_contract.py` | 网页接口约定对照台：同一批样本喂给现用的网页服务端和直连服务，逐个接口比回答；`record` 重录标准答案（[测试与验收](../docs/testing.md#网页接口约定对照台)） |
 | `page_e2e.py` | Covey 2.0 任务线验收台与高负载压测检查：在隔离本机目录起真实进程与无头浏览器（需 `browser_env.playwright_python()`）量测点停、发话、答题、跑完显示、换版黑窗 5 项基线，并跑 1.87 万条高负载网页推送与本地盘页面库对账压测，支持 `compare` 与 `cleanup` |
 | `question_stats.py` | 按时间窗统计问题卡、选推荐率和类别，比较改提问规则前后（[运维](../docs/operations.md#问题卡问得多不多)） |
 | `owner_metrics.py` | 按时间窗算一次收下率、改主意比例和主动问进度，比较话题优先前后（[运维](../docs/operations.md#用户那头的三个数)） |

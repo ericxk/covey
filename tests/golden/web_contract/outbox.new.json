@@ -1,0 +1,13 @@
+{
+ "body": {
+  "created_at": {
+   "$now": "now_iso"
+  },
+  "kind": "say",
+  "message": "",
+  "op_id": "op-say-00000001",
+  "state": "new"
+ },
+ "status": 200,
+ "type": "application/json"
+}

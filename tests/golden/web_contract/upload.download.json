@@ -1,0 +1,10 @@
+{
+ "body": {
+  "bytes": 13,
+  "sha256": "93864822ab5572047238c98a35ff335742e13bd21c2d22d12ac4c00594a6e91e"
+ },
+ "cache-control": "private, max-age=3600, no-transform",
+ "content-disposition": "attachment; filename=\"____.txt\"; filename*=UTF-8''%E9%BB%98%E8%AE%A4%E5%86%85%E5%AE%B9.txt",
+ "status": 200,
+ "type": "application/octet-stream"
+}

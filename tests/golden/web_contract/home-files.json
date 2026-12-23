@@ -1,0 +1,76 @@
+{
+ "body": {
+  "at": {
+   "$now": "now_iso"
+  },
+  "data": {
+   "agents": {
+    "own": "- 先看现状",
+    "sha": "aaaaaaaaaaaa",
+    "text": "# 主目录\n- 先看现状\n"
+   },
+   "history": [
+    {
+     "added": 2,
+     "at": {
+      "$t": -80000
+     },
+     "by": "web",
+     "claude": "symlink",
+     "file": "AGENTS.md",
+     "from_sha": "bbbbbbbbbbbb",
+     "op": "save",
+     "removed": 1,
+     "snapshot": "s1",
+     "to_sha": "aaaaaaaaaaaa"
+    }
+   ],
+   "roles": {
+    "butler": {
+     "added": {
+      "chars": 0,
+      "head": 0,
+      "said": 0,
+      "sha": "",
+      "text": ""
+     },
+     "default": {
+      "chars": 4,
+      "text": "默认规矩"
+     },
+     "history": []
+    },
+    "lead": {
+     "added": {
+      "chars": 0,
+      "head": 0,
+      "said": 0,
+      "sha": "",
+      "text": ""
+     },
+     "default": {
+      "chars": 4,
+      "text": "默认规矩"
+     },
+     "history": []
+    },
+    "limit": 4000,
+    "turns": []
+   },
+   "snapshots": {
+    "AGENTS.md": [
+     {
+      "at": {
+       "$t": -90000
+      },
+      "name": "s1",
+      "size": 120
+     }
+    ]
+   }
+  },
+  "rev": "ef72b8be12a6"
+ },
+ "status": 200,
+ "type": "application/json"
+}

@@ -1,0 +1,69 @@
+{
+ "body": {
+  "at": {
+   "$now": "now_iso"
+  },
+  "data": {
+   "candidates": [],
+   "default": "global",
+   "groups": [
+    {
+     "entries": [
+      {
+       "at": {
+        "$t": -100000
+       },
+       "by": "owner",
+       "carried": true,
+       "chars": 8,
+       "editable": true,
+       "edited": "",
+       "key": "R1",
+       "kind": "principle",
+       "origin": "T11",
+       "pinnable": true,
+       "pinned": true,
+       "text": "结论写在第一句。"
+      }
+     ],
+     "left": 2880,
+     "limit": 3000,
+     "scope": "global",
+     "title": "全局",
+     "used": 120,
+     "workspace": ""
+    }
+   ],
+   "kinds": [
+    {
+     "text": "规矩",
+     "value": "principle"
+    }
+   ],
+   "knowledge": true,
+   "learn": true,
+   "limits": {
+    "global": 3000,
+    "group": 2000,
+    "pinned": 10,
+    "text": 200,
+    "workspace": 2000
+   },
+   "on": true,
+   "previews": {
+    "covey": {
+     "chars": 8,
+     "count": 1,
+     "left": 2992,
+     "text": "结论写在第一句。"
+    }
+   },
+   "workspaces": [
+    "covey"
+   ]
+  },
+  "rev": "cf5387c16222"
+ },
+ "status": 200,
+ "type": "application/json"
+}

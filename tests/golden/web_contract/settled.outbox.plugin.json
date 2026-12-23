@@ -1,0 +1,36 @@
+{
+ "body": {
+  "created_at": {
+   "$now": "now_iso"
+  },
+  "data": {
+   "checked_at": {
+    "$t": -10
+   },
+   "ok": true,
+   "op_run_id": "run-demo-1",
+   "status": "running",
+   "status_note": "刚重启",
+   "warnings": [
+    "有新版本"
+   ]
+  },
+  "kind": "plugin_op",
+  "message": "已重启",
+  "op_id": "op-plugin-00001",
+  "patched": {
+   "data_rev": {
+    "$id": "[0-9A-Za-z_.-]{1,64}"
+   },
+   "items": [
+    {
+     "key": "a3000000000000000000000000000013",
+     "type": "topic"
+    }
+   ]
+  },
+  "state": "done"
+ },
+ "status": 200,
+ "type": "application/json"
+}

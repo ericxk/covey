@@ -1,0 +1,167 @@
+{
+ "body": {
+  "archived": [
+   {
+    "at": {
+     "$t": -3456000
+    },
+    "chat": "示例评审群",
+    "essence": "对比过 WebP 和 AVIF 的缩略图",
+    "key": "d8000000000000000000000000000008",
+    "number": 8,
+    "project": "图片体验",
+    "project_key": "p1a2b3c4d5e6",
+    "title": "老图片格式调研"
+   }
+  ],
+  "groups": [
+   {
+    "artifacts": [
+     "压测曲线.png"
+    ],
+    "at": {
+     "$t": -30
+    },
+    "chat": "",
+    "commits": [
+     "1234abcd"
+    ],
+    "count": 1,
+    "fields": [
+     "gist"
+    ],
+    "hits": [
+     {
+      "at": {
+       "$t": -88000
+      },
+      "by": null,
+      "role": "agent",
+      "seq": 2,
+      "snippet": "先发缩略图，再补原图。**弱网首屏 0.9 秒**。"
+     }
+    ],
+    "kind": "topic",
+    "number": 11,
+    "project_key": "p1a2b3c4d5e6",
+    "repos": [
+     "covey",
+     "docs"
+    ],
+    "title": "图片加载提速",
+    "tone": "running",
+    "topic_key": "a1000000000000000000000000000011"
+   },
+   {
+    "at": {
+     "$t": -1200
+    },
+    "chat": "",
+    "count": 1,
+    "fields": [
+     "title"
+    ],
+    "hits": [
+     {
+      "at": {
+       "$t": -9000
+      },
+      "by": "butler",
+      "role": "owner",
+      "seq": 1,
+      "snippet": "缩略图到底怎么发"
+     }
+    ],
+    "kind": "topic",
+    "number": 12,
+    "project_key": "p1a2b3c4d5e6",
+    "repos": [
+     "covey"
+    ],
+    "title": "缩略图方案定稿",
+    "tone": "waiting",
+    "topic_key": "a2000000000000000000000000000012"
+   },
+   {
+    "at": {
+     "$t": -6000
+    },
+    "chat": "",
+    "commits": [
+     "1234abcd",
+     "5678ef90"
+    ],
+    "count": 1,
+    "delivery_label": "待上线",
+    "fields": [
+     "title"
+    ],
+    "hits": [
+     {
+      "at": {
+       "$t": -6000
+      },
+      "by": null,
+      "role": "agent",
+      "seq": 2,
+      "snippet": "缩略图 240 像素够用。"
+     }
+    ],
+    "kind": "topic",
+    "number": 13,
+    "project_key": "p1a2b3c4d5e6",
+    "repos": [
+     "covey"
+    ],
+    "title": "缩略图尺寸调研",
+    "tone": "done",
+    "topic_key": "a3000000000000000000000000000013"
+   },
+   {
+    "at": {
+     "$t": -5000
+    },
+    "chat": "",
+    "count": 2,
+    "fields": [],
+    "hits": [
+     {
+      "at": {
+       "$t": -5000
+      },
+      "by": null,
+      "role": "agent",
+      "seq": 3,
+      "snippet": "两条线都在推进，缩略图等拍板。"
+     },
+     {
+      "at": {
+       "$t": -5500
+      },
+      "by": "owner",
+      "role": "owner",
+      "seq": 2,
+      "snippet": "先看缩略图"
+     }
+    ],
+    "kind": "lead",
+    "number": null,
+    "project_key": "p1a2b3c4d5e6",
+    "title": "图片专项负责人",
+    "tone": "idle",
+    "topic_key": "1ead0000000000000000000000000002"
+   }
+  ],
+  "limit": 40,
+  "more": false,
+  "next_offset": null,
+  "offset": 0,
+  "projects": [],
+  "terms": [
+   "缩略图"
+  ],
+  "total_groups": 4
+ },
+ "status": 200,
+ "type": "application/json"
+}

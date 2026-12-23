@@ -1,0 +1,132 @@
+{
+ "body": {
+  "butler_key": "b0000000000000000000000000000001",
+  "cursor": {
+   "$now": "now_iso"
+  },
+  "floor": {
+   "$t": -7200
+  },
+  "has_more": false,
+  "last_seq": 2,
+  "last_seqs": {
+   "b0000000000000000000000000000001": 2
+  },
+  "outbox": [
+   {
+    "created_at": {
+     "$now": "now_iso"
+    },
+    "kind": "say",
+    "message": "",
+    "op_id": "op-say-00000002",
+    "payload": {
+     "text": "图片专项到哪了"
+    },
+    "project_key": null,
+    "seq": {
+     "$n": "[1-9]\\d*"
+    },
+    "state": "new",
+    "topic_key": "b0000000000000000000000000000001"
+   }
+  ],
+  "room_read": {
+   "at": {
+    "$t": -300
+   },
+   "key": "b0000000000000000000000000000001:2"
+  },
+  "turns": [
+   {
+    "artifacts": [],
+    "body": "已经派给 T11。",
+    "ended_at": {
+     "$t": -7000
+    },
+    "feed_scopes": [
+     "butler",
+     "activity"
+    ],
+    "handed": [
+     {
+      "how": "dispatch",
+      "key": "a1000000000000000000000000000011",
+      "kind": "topic",
+      "number": 11,
+      "project_key": "p1a2b3c4d5e6",
+      "title": "图片加载提速"
+     },
+     {
+      "anchor": "/projects/p1a2b3c4d5e6/chat?turn=3",
+      "how": "ask_lead",
+      "key": "1ead0000000000000000000000000002",
+      "kind": "lead",
+      "number": 0,
+      "project_key": "p1a2b3c4d5e6",
+      "state": "处理中",
+      "summary": "两条线都在推进",
+      "title": "图片专项负责人",
+      "turn_job_id": "33",
+      "turn_job_key": "1ead0000000000000000000000000002:3",
+      "turn_state": "running"
+     }
+    ],
+    "home_room": "butler",
+    "job_id": "21",
+    "key": "b0000000000000000000000000000001:2",
+    "role": "agent",
+    "room_at": {
+     "$t": -7000
+    },
+    "seconds": 190,
+    "seq": 2,
+    "started_at": {
+     "$t": -7190
+    },
+    "started_topics": [
+     {
+      "harness": "claude",
+      "key": "a1000000000000000000000000000011",
+      "number": 11,
+      "title": "图片加载提速"
+     }
+    ],
+    "status": "done",
+    "topic_key": "b0000000000000000000000000000001",
+    "usage": {
+     "cache_read": 9000,
+     "input": 1200,
+     "output": 300,
+     "total": 10500
+    },
+    "ver": {
+     "$ms": 0
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "帮我看看图片为什么慢",
+    "by": "owner",
+    "ended_at": {
+     "$t": -7200
+    },
+    "job_id": null,
+    "key": "b0000000000000000000000000000001:1",
+    "message_id": "om_demo_b1",
+    "role": "owner",
+    "seq": 1,
+    "started_at": {
+     "$t": -7200
+    },
+    "status": "done",
+    "topic_key": "b0000000000000000000000000000001",
+    "ver": {
+     "$ms": 0
+    }
+   }
+  ]
+ },
+ "status": 200,
+ "type": "application/json"
+}

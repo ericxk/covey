@@ -1,0 +1,14 @@
+{
+ "body": {
+  "error": {
+   "code": "BAD_REQUEST",
+   "details": "{\"message\":\"kind 不合法\",\"error\":\"Bad Request\",\"statusCode\":400}",
+   "message": "kind 不合法",
+   "timestamp": {
+    "$now": "now_ms"
+   }
+  }
+ },
+ "status": 400,
+ "type": "application/json"
+}

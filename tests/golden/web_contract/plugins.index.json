@@ -1,0 +1,80 @@
+{
+ "body": {
+  "at": {
+   "$now": "now_iso"
+  },
+  "data": {
+   "active_ops": [],
+   "attention_count": 1,
+   "global_auto_upgrade": false,
+   "items": [
+    {
+     "attention": true,
+     "attention_note": "有 2 条没看",
+     "auth_account": "demo",
+     "auth_state": "signed_in",
+     "capabilities": [
+      "workbench"
+     ],
+     "enabled": true,
+     "id": "demo-tool",
+     "market_id": "official",
+     "name": "示例插件",
+     "previous_version": "1.1.0",
+     "source": "official",
+     "status": "running",
+     "summary": "压测面板",
+     "upgradable_to": "1.3.0",
+     "upgrade_state": "available",
+     "version": "1.2.0",
+     "workbench": [
+      {
+       "badge": {
+        "text": "2",
+        "tone": "wait"
+       },
+       "badge_mode": "count",
+       "badge_rev": 2,
+       "capabilities": {
+        "read": true
+       },
+       "dirty_log": [
+        {
+         "chats": [
+          "oc_demo_1"
+         ],
+         "rev": 4
+        },
+        {
+         "chats": [
+          "oc_demo_2",
+          "oc_demo_1"
+         ],
+         "rev": 5
+        }
+       ],
+       "dirty_rev": 5,
+       "entry_id": "inbox",
+       "icon": "inbox",
+       "short_title": "压测",
+       "template": "inbox_source",
+       "title": "压测收件箱"
+      }
+     ]
+    }
+   ],
+   "markets": [
+    {
+     "id": "official",
+     "state": "ok",
+     "title": "官方"
+    }
+   ],
+   "rev": "pi-7",
+   "v": 81
+  },
+  "rev": "f282ff295b9d"
+ },
+ "status": 200,
+ "type": "application/json"
+}

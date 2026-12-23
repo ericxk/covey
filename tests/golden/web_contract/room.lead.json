@@ -1,0 +1,171 @@
+{
+ "body": {
+  "butler_key": "b0000000000000000000000000000001",
+  "collabs": [
+   {
+    "asks": [
+     {
+      "from": "a1000000000000000000000000000011",
+      "id": "ask1",
+      "number": 1,
+      "reason": "",
+      "reply": {
+       "at": {
+        "$t": -6000
+       },
+       "evidence": [
+        {
+         "link": "https://example.com/doc/1",
+         "seq": 2,
+         "text": "调研报告",
+         "topic_key": "a3000000000000000000000000000013"
+        }
+       ],
+       "seq": 2,
+       "text": "240 像素",
+       "topic_key": "a3000000000000000000000000000013"
+      },
+      "state": "replied",
+      "text": "缩略图多大合适？",
+      "to": "a3000000000000000000000000000013",
+      "words": "已回复"
+     },
+     {
+      "from": "a1000000000000000000000000000011",
+      "id": "ask2",
+      "late": {
+       "at": {
+        "$t": -5900
+       },
+       "text": "动图先不支持"
+      },
+      "number": 2,
+      "reason": "超时没回",
+      "reply": null,
+      "state": "timeout",
+      "text": "动图呢？",
+      "to": "a3000000000000000000000000000013",
+      "words": "超时"
+     }
+    ],
+    "created_at": {
+     "$t": -7000
+    },
+    "goal_rev": "g1",
+    "helpers": [
+     "a3000000000000000000000000000013"
+    ],
+    "integrator": "a1000000000000000000000000000011",
+    "key": "col-demo-1",
+    "root": {
+     "job": "102",
+     "message_id": "om_demo_run_0"
+    },
+    "state": "done",
+    "updated_at": {
+     "$t": -6000
+    }
+   }
+  ],
+  "cursor": {
+   "$now": "now_iso"
+  },
+  "deleted": [
+   {
+    "key": "1ead0000000000000000000000000002:1",
+    "topic_key": "1ead0000000000000000000000000002",
+    "type": "turn",
+    "ver": {
+     "$ms": 0
+    }
+   }
+  ],
+  "floor": {
+   "$t": -5500
+  },
+  "has_more": false,
+  "last_seq": 3,
+  "last_seqs": {
+   "1ead0000000000000000000000000002": 3
+  },
+  "outbox": [],
+  "room_read": null,
+  "turns": [
+   {
+    "artifacts": [],
+    "body": "两条线都在推进，缩略图等拍板。",
+    "cross_project": {
+     "internal": false,
+     "kind": "ask",
+     "owner_present": true,
+     "returned": true,
+     "source_project_id": "g1b2c3d4e5f6",
+     "source_project_name": "日常杂事"
+    },
+    "ended_at": {
+     "$t": -5000
+    },
+    "feed_scopes": [
+     "lead:p1a2b3c4d5e6",
+     "activity"
+    ],
+    "handoff_ref": {
+     "from_job_key": "b0000000000000000000000000000001:2",
+     "from_room": "butler",
+     "kind": "ask_lead",
+     "source_message_id": "om_demo_b1",
+     "to_room": "lead:p1a2b3c4d5e6"
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "33",
+    "key": "1ead0000000000000000000000000002:3",
+    "relayed_at": {
+     "$t": -4900
+    },
+    "role": "agent",
+    "room_at": {
+     "$t": -5000
+    },
+    "seq": 3,
+    "started_at": {
+     "$t": -5400
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 0
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "先看缩略图",
+    "by": "owner",
+    "ended_at": {
+     "$t": -5500
+    },
+    "handover": {
+     "phase": "done",
+     "target": "lead"
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": null,
+    "key": "1ead0000000000000000000000000002:2",
+    "message_id": "om_demo_l2",
+    "role": "owner",
+    "seq": 2,
+    "started_at": {
+     "$t": -5500
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 0
+    }
+   }
+  ]
+ },
+ "status": 200,
+ "type": "application/json"
+}

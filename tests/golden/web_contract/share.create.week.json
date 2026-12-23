@@ -1,0 +1,22 @@
+{
+ "body": {
+  "created_at": {
+   "$now": "now_s"
+  },
+  "expires_at": {
+   "$now": "now_s+7d"
+  },
+  "title": "只留一周",
+  "token": {
+   "$id": "[0-9a-f]{32}"
+  },
+  "url": {
+   "$id": "/share/[0-9a-f]{32}"
+  }
+ },
+ "status": 201,
+ "type": "application/json",
+ "versus": {
+  "$.token 比 share.create 的 $.token": "变了"
+ }
+}

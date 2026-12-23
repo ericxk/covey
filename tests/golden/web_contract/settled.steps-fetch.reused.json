@@ -1,0 +1,65 @@
+{
+ "body": {
+  "data": {
+   "complete": true,
+   "progress_notes": [
+    {
+     "at": {
+      "$t": -6500
+     },
+     "id": "p1",
+     "text": "覆盖了九成机型"
+    }
+   ],
+   "steps": [
+    {
+     "detail": "devices.csv",
+     "ended_at": {
+      "$t": -6790
+     },
+     "id": "s1",
+     "kind": "read",
+     "label": "读机型表",
+     "started_at": {
+      "$t": -6800
+     },
+     "status": "done"
+    },
+    {
+     "ended_at": {
+      "$t": -6600
+     },
+     "kind": "bash",
+     "label": "算覆盖率",
+     "started_at": {
+      "$t": -6700
+     },
+     "status": "done"
+    }
+   ],
+   "total_steps": 2
+  },
+  "message": "",
+  "op_id": "op-steps-000001",
+  "patched": {
+   "data_rev": {
+    "$id": "[0-9A-Za-z_.-]{1,64}"
+   },
+   "items": [
+    {
+     "key": "a3000000000000000000000000000013",
+     "type": "topic"
+    }
+   ]
+  },
+  "seq": {
+   "$n": "[1-9]\\d*"
+  },
+  "state": "done"
+ },
+ "status": 201,
+ "type": "application/json",
+ "versus": {
+  "$.seq 比 op.steps-fetch 的 $.seq": "没变"
+ }
+}

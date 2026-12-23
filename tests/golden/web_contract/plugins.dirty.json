@@ -1,0 +1,24 @@
+{
+ "body": {
+  "at": {
+   "$now": "now_iso"
+  },
+  "badge_changed": false,
+  "badge_revs": {
+   "demo-tool/inbox": 2
+  },
+  "changed": false,
+  "chat_ids": [],
+  "chat_ids_by_entry": {},
+  "degraded": false,
+  "dirty_revs": {
+   "demo-tool/inbox": 5
+  },
+  "full_refresh": false,
+  "index_rev": "f282ff295b9d",
+  "rev": "d:demo-tool/inbox=5|b:demo-tool/inbox=2:2:wait",
+  "waited": false
+ },
+ "status": 200,
+ "type": "application/json"
+}

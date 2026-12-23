@@ -1,0 +1,14 @@
+{
+ "body": {
+  "error": {
+   "code": "NOT_FOUND",
+   "details": "{\"message\":\"这个话题没有这个面板\",\"error\":\"Not Found\",\"statusCode\":404}",
+   "message": "这个话题没有这个面板",
+   "timestamp": {
+    "$now": "now_ms"
+   }
+  }
+ },
+ "status": 404,
+ "type": "application/json"
+}

@@ -1,0 +1,27 @@
+{
+ "body": {
+  "created_at": {
+   "$now": "now_iso"
+  },
+  "kind": "topic_pin",
+  "message": "已置顶",
+  "op_id": "op-pin-00000001",
+  "patched": {
+   "data_rev": {
+    "$id": "[0-9A-Za-z_.-]{1,64}"
+   },
+   "items": [
+    {
+     "key": "a3000000000000000000000000000013",
+     "type": "topic"
+    }
+   ]
+  },
+  "state": "done"
+ },
+ "status": 200,
+ "type": "application/json",
+ "versus": {
+  "$.patched.data_rev 比 hot.outbox.done 的 $.patched.data_rev": "变了"
+ }
+}

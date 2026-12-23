@@ -1,0 +1,12 @@
+{
+ "body": {
+  "bytes": 59,
+  "html": "<!doctype html><title>压测面板</title><p>P95 820 ms</p>",
+  "panel_id": "main",
+  "plugin_id": "demo-tool",
+  "sha256": "1ad40878034a0d5ee1293f46c2065d816fc0a8651f9208a5a5c2b93c9f4d4dae",
+  "version": "1.2.0"
+ },
+ "status": 200,
+ "type": "application/json"
+}

@@ -1,0 +1,72 @@
+{
+ "body": {
+  "at": {
+   "$t": -400
+  },
+  "days": [
+   {
+    "cache": 15000,
+    "date": "2026-12-22",
+    "input": 30000,
+    "m": [
+     [
+      0,
+      5,
+      50000,
+      30000,
+      15000
+     ]
+    ],
+    "output": 5000,
+    "t": [
+     [
+      0,
+      4,
+      40000
+     ],
+     [
+      1,
+      1,
+      10000
+     ]
+    ],
+    "tasks": 5,
+    "tokens": 50000,
+    "topics": 5,
+    "untracked": 0
+   }
+  ],
+  "first": "2026-11-01",
+  "models": [
+   {
+    "harness": "claude",
+    "harness_title": "Claude Code",
+    "name": "claude-opus-5"
+   }
+  ],
+  "projects": [
+   {
+    "id": "p1a2b3c4d5e6",
+    "title": "图片体验"
+   }
+  ],
+  "topics": [
+   {
+    "key": "a1000000000000000000000000000011",
+    "kind": "topic",
+    "label": "T11",
+    "project": "p1a2b3c4d5e6",
+    "title": "图片加载提速"
+   },
+   {
+    "key": "b0000000000000000000000000000001",
+    "kind": "butler",
+    "label": "管家",
+    "project": "",
+    "title": "管家"
+   }
+  ]
+ },
+ "status": 200,
+ "type": "application/json"
+}

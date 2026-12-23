@@ -1,0 +1,164 @@
+{
+ "body": {
+  "cursor": {
+   "$now": "now_iso"
+  },
+  "has_more": false,
+  "outbox": [],
+  "question": null,
+  "topic": {
+   "context": {
+    "limit": 200000,
+    "used": 61000
+   },
+   "harness": "claude",
+   "key": "1ead0000000000000000000000000002",
+   "kind": "lead",
+   "latest": "两条线都在推进，缩略图等拍板。",
+   "latest_job_id": "33",
+   "latest_key": "1ead0000000000000000000000000002:3",
+   "latest_role": "agent",
+   "latest_status": "done",
+   "model": "claude-opus-5",
+   "number": null,
+   "pending_branch_notes": [
+    {
+     "at": {
+      "$t": -1900
+     },
+     "id": "n3",
+     "kind": "discard_reason",
+     "preview": "这周不写图片",
+     "source_key": "a9000000000000000000000000000019",
+     "source_number": 19,
+     "source_title": "周报素材",
+     "text": "废弃原因：图片这周没有能写的，下周再说。"
+    }
+   ],
+   "project_key": "p1a2b3c4d5e6",
+   "project_title": "图片体验",
+   "round": 3,
+   "running": null,
+   "started_at": {
+    "$t": -80000
+   },
+   "state": "空闲",
+   "title": "图片专项负责人",
+   "tone": "idle",
+   "unseen": false,
+   "updated_at": {
+    "$t": -5000
+   },
+   "ver": {
+    "$ms": 0
+   },
+   "view": {
+    "group": "calm",
+    "live": false,
+    "pressing": false,
+    "sort_key": 8,
+    "tone": "idle",
+    "unread_result": false
+   },
+   "workspace": "covey"
+  },
+  "turns": [
+   {
+    "artifacts": [],
+    "body": "T13 交回了结论",
+    "ended_at": {
+     "$t": -5900
+    },
+    "event": "member_end",
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": null,
+    "key": "1ead0000000000000000000000000002:1",
+    "role": "event",
+    "seq": 1,
+    "started_at": {
+     "$t": -5900
+    },
+    "status": "done",
+    "track": 1,
+    "track_seq": 1,
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 0
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "先看缩略图",
+    "by": "owner",
+    "ended_at": {
+     "$t": -5500
+    },
+    "handover": {
+     "phase": "done",
+     "target": "lead"
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": null,
+    "key": "1ead0000000000000000000000000002:2",
+    "message_id": "om_demo_l2",
+    "role": "owner",
+    "seq": 2,
+    "started_at": {
+     "$t": -5500
+    },
+    "status": "done",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 0
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "两条线都在推进，缩略图等拍板。",
+    "cross_project": {
+     "internal": false,
+     "kind": "ask",
+     "owner_present": true,
+     "returned": true,
+     "source_project_id": "g1b2c3d4e5f6",
+     "source_project_name": "日常杂事"
+    },
+    "ended_at": {
+     "$t": -5000
+    },
+    "feed_scopes": [
+     "lead:p1a2b3c4d5e6",
+     "activity"
+    ],
+    "handoff_ref": {
+     "from_job_key": "b0000000000000000000000000000001:2",
+     "from_room": "butler",
+     "kind": "ask_lead",
+     "source_message_id": "om_demo_b1",
+     "to_room": "lead:p1a2b3c4d5e6"
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "33",
+    "key": "1ead0000000000000000000000000002:3",
+    "relayed_at": {
+     "$t": -4900
+    },
+    "role": "agent",
+    "room_at": {
+     "$t": -5000
+    },
+    "seq": 3,
+    "started_at": {
+     "$t": -5400
+    },
+    "status": "done",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 0
+    }
+   }
+  ]
+ },
+ "status": 200,
+ "type": "application/json"
+}

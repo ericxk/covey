@@ -1,0 +1,14 @@
+{
+ "body": {
+  "error": {
+   "code": "CONFLICT",
+   "details": "{\"message\":\"这个操作已经发过了\",\"error\":\"Conflict\",\"statusCode\":409}",
+   "message": "这个操作已经发过了",
+   "timestamp": {
+    "$now": "now_ms"
+   }
+  }
+ },
+ "status": 409,
+ "type": "application/json"
+}

@@ -1,0 +1,67 @@
+{
+ "body": {
+  "at": {
+   "$now": "now_iso"
+  },
+  "data": {
+   "asks": {
+    "at": {
+     "$t": -20
+    },
+    "stopped": 1,
+    "stuck": 1,
+    "waiting": 1
+   },
+   "config": {
+    "locked": "",
+    "more": [],
+    "more_note": "",
+    "summary": "Claude Opus 5 · 高",
+    "topic": {
+     "rows": []
+    }
+   },
+   "contract": 111,
+   "feishu": "飞书应用已连上",
+   "feishu_enabled": true,
+   "home": {
+    "error": "主目录读不到"
+   },
+   "launch": {
+    "branch_sources": [
+     "topic",
+     "butler",
+     "lead"
+    ],
+    "models": [
+     {
+      "label": "Claude Opus 5",
+      "value": "claude-opus-5"
+     }
+    ],
+    "preselect": {
+     "effort": "high",
+     "model": "claude-opus-5",
+     "work_mode": "default",
+     "workspace": "covey"
+    }
+   },
+   "ops": [
+    "config_set"
+   ],
+   "tabs": [
+    {
+     "key": "config",
+     "label": "配置"
+    },
+    {
+     "key": "about",
+     "label": "关于"
+    }
+   ]
+  },
+  "rev": "c69c0db43ed7"
+ },
+ "status": 200,
+ "type": "application/json"
+}

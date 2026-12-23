@@ -1,0 +1,22 @@
+{
+ "body": {
+  "items": [
+   {
+    "read_at": {
+     "$t": -300
+    },
+    "room_key": "butler",
+    "turn_key": "b0000000000000000000000000000001:2"
+   },
+   {
+    "read_at": {
+     "$t": -5500
+    },
+    "room_key": "lead:p1a2b3c4d5e6",
+    "turn_key": "1ead0000000000000000000000000002:2"
+   }
+  ]
+ },
+ "status": 200,
+ "type": "application/json"
+}

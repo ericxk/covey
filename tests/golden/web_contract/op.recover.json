@@ -1,0 +1,11 @@
+{
+ "body": {
+  "op_id": "op-recover-0001",
+  "seq": {
+   "$n": "[1-9]\\d*"
+  },
+  "state": "new"
+ },
+ "status": 201,
+ "type": "application/json"
+}

@@ -1,0 +1,430 @@
+{
+ "body": {
+  "generated_at": {
+   "$t": -400
+  },
+  "periods": {
+   "30d": {
+    "edition": null,
+    "pick": null,
+    "snap": {
+     "busy_hours": 3,
+     "cutoff": "10:21",
+     "days": [
+      {
+       "date": "2026-12-22",
+       "done": 4,
+       "hours": 6.5,
+       "night": 1,
+       "peak": 3,
+       "tasks": 5,
+       "weekend": false
+      }
+     ],
+     "generated_at": {
+      "$t": -400
+     },
+     "hourly": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2
+     ],
+     "hours": 6.5,
+     "parallel_hours": 2,
+     "partial": false,
+     "peak": 3,
+     "peak_at": "15:00",
+     "period": "30d",
+     "quarter": [
+      1,
+      0,
+      2,
+      0
+     ],
+     "since": "2026-12-22",
+     "tasks": {
+      "created": 5,
+      "done": 4
+     },
+     "tz": "Asia/Shanghai",
+     "until": "2026-12-22",
+     "v": 2
+    }
+   },
+   "7d": {
+    "edition": null,
+    "pick": null,
+    "snap": {
+     "busy_hours": 3,
+     "cutoff": "10:21",
+     "days": [
+      {
+       "date": "2026-12-22",
+       "done": 4,
+       "hours": 6.5,
+       "night": 1,
+       "peak": 3,
+       "tasks": 5,
+       "weekend": false
+      }
+     ],
+     "generated_at": {
+      "$t": -400
+     },
+     "hourly": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2
+     ],
+     "hours": 6.5,
+     "parallel_hours": 2,
+     "partial": false,
+     "peak": 3,
+     "peak_at": "15:00",
+     "period": "7d",
+     "quarter": [
+      1,
+      0,
+      2,
+      0
+     ],
+     "since": "2026-12-22",
+     "tasks": {
+      "created": 5,
+      "done": 4
+     },
+     "tz": "Asia/Shanghai",
+     "until": "2026-12-22",
+     "v": 2
+    }
+   },
+   "last_week": {
+    "edition": null,
+    "pick": null,
+    "snap": {
+     "busy_hours": 3,
+     "cutoff": "10:21",
+     "days": [
+      {
+       "date": "2026-12-22",
+       "done": 4,
+       "hours": 6.5,
+       "night": 1,
+       "peak": 3,
+       "tasks": 5,
+       "weekend": false
+      }
+     ],
+     "generated_at": {
+      "$t": -400
+     },
+     "hourly": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2
+     ],
+     "hours": 6.5,
+     "parallel_hours": 2,
+     "partial": false,
+     "peak": 3,
+     "peak_at": "15:00",
+     "period": "last_week",
+     "quarter": [
+      1,
+      0,
+      2,
+      0
+     ],
+     "since": "2026-12-22",
+     "tasks": {
+      "created": 5,
+      "done": 4
+     },
+     "tz": "Asia/Shanghai",
+     "until": "2026-12-22",
+     "v": 2
+    }
+   },
+   "today": {
+    "edition": null,
+    "pick": null,
+    "snap": {
+     "busy_hours": 3,
+     "cutoff": "10:21",
+     "days": [
+      {
+       "date": "2026-12-22",
+       "done": 4,
+       "hours": 6.5,
+       "night": 1,
+       "peak": 3,
+       "tasks": 5,
+       "weekend": false
+      }
+     ],
+     "generated_at": {
+      "$t": -400
+     },
+     "hourly": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2
+     ],
+     "hours": 6.5,
+     "parallel_hours": 2,
+     "partial": true,
+     "peak": 3,
+     "peak_at": "15:00",
+     "period": "today",
+     "quarter": [
+      1,
+      0,
+      2,
+      0
+     ],
+     "since": "2026-12-22",
+     "tasks": {
+      "created": 5,
+      "done": 4
+     },
+     "tz": "Asia/Shanghai",
+     "until": "2026-12-22",
+     "v": 2
+    }
+   },
+   "week": {
+    "edition": null,
+    "pick": null,
+    "snap": {
+     "busy_hours": 3,
+     "cutoff": "10:21",
+     "days": [
+      {
+       "date": "2026-12-22",
+       "done": 4,
+       "hours": 6.5,
+       "night": 1,
+       "peak": 3,
+       "tasks": 5,
+       "weekend": false
+      }
+     ],
+     "generated_at": {
+      "$t": -400
+     },
+     "hourly": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2
+     ],
+     "hours": 6.5,
+     "parallel_hours": 2,
+     "partial": false,
+     "peak": 3,
+     "peak_at": "15:00",
+     "period": "week",
+     "quarter": [
+      1,
+      0,
+      2,
+      0
+     ],
+     "since": "2026-12-22",
+     "tasks": {
+      "created": 5,
+      "done": 4
+     },
+     "tz": "Asia/Shanghai",
+     "until": "2026-12-22",
+     "v": 2
+    }
+   },
+   "yesterday": {
+    "edition": null,
+    "pick": null,
+    "snap": {
+     "busy_hours": 3,
+     "cutoff": "10:21",
+     "days": [
+      {
+       "date": "2026-12-22",
+       "done": 4,
+       "hours": 6.5,
+       "night": 1,
+       "peak": 3,
+       "tasks": 5,
+       "weekend": false
+      }
+     ],
+     "generated_at": {
+      "$t": -400
+     },
+     "hourly": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2
+     ],
+     "hours": 6.5,
+     "parallel_hours": 2,
+     "partial": false,
+     "peak": 3,
+     "peak_at": "15:00",
+     "period": "yesterday",
+     "quarter": [
+      1,
+      0,
+      2,
+      0
+     ],
+     "since": "2026-12-22",
+     "tasks": {
+      "created": 5,
+      "done": 4
+     },
+     "tz": "Asia/Shanghai",
+     "until": "2026-12-22",
+     "v": 2
+    }
+   }
+  },
+  "v": 2,
+  "views": {
+   "day": {
+    "label": "今天",
+    "period": "daily",
+    "since": "2026-12-22",
+    "stories": [],
+    "titles": [],
+    "until": "2026-12-22"
+   }
+  }
+ },
+ "status": 200,
+ "type": "application/json"
+}

@@ -1,0 +1,25 @@
+{
+ "body": [
+  {
+   "created_at": {
+    "$now": "now_s"
+   },
+   "expires_at": null,
+   "subtitle": "2 条对话",
+   "title": "缩略图方案",
+   "token": {
+    "$id": "[0-9a-f]{32}"
+   },
+   "turns_count": 2,
+   "url": {
+    "$id": "/share/[0-9a-f]{32}"
+   }
+  }
+ ],
+ "status": 200,
+ "type": "application/json",
+ "versus": {
+  "$[0].token 比 share.create 的 $.token": "没变",
+  "$[0].url 比 share.create 的 $.url": "没变"
+ }
+}

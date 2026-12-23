@@ -1,0 +1,11 @@
+{
+ "body": {
+  "id": {
+   "$id": "[0-9a-f]{32}"
+  },
+  "part_bytes": 4194304,
+  "parts": 1
+ },
+ "status": 201,
+ "type": "application/json"
+}

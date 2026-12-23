@@ -1,0 +1,18 @@
+{
+ "body": {
+  "butler_key": "b0000000000000000000000000000001",
+  "cursor": {
+   "$now": "now_iso"
+  },
+  "last_seq": 2,
+  "last_seqs": {
+   "1ead0000000000000000000000000002": 3,
+   "b0000000000000000000000000000001": 2
+  },
+  "outbox": [],
+  "room_read": null,
+  "turns": []
+ },
+ "status": 200,
+ "type": "application/json"
+}

@@ -1,0 +1,75 @@
+{
+ "body": {
+  "events": [
+   {
+    "auto_open": true,
+    "call_id": "call-1",
+    "job_id": "103",
+    "kind": "tool_result",
+    "panel_id": "main",
+    "payload": {
+     "at": {
+      "$t": -290
+     },
+     "p95": 820
+    },
+    "plugin_id": "demo-tool",
+    "seq": 2,
+    "summary": {
+     "attention": true,
+     "kpis": [
+      {
+       "k": "P95",
+       "tone": "warn",
+       "v": "820 ms"
+      }
+     ],
+     "text": "P95 820 ms"
+    },
+    "tool": "read_metrics",
+    "topic_key": "a1000000000000000000000000000011",
+    "ts": {
+     "$ms": -290000
+    },
+    "turn_key": "a1000000000000000000000000000011:3"
+   },
+   {
+    "kind": "panel_state",
+    "panel_id": "main",
+    "payload": {
+     "tab": "weak"
+    },
+    "plugin_id": "demo-tool",
+    "seq": 3,
+    "topic_key": "a1000000000000000000000000000011",
+    "ts": {
+     "$ms": -40000
+    },
+    "turn_key": "a1000000000000000000000000000011:3"
+   },
+   {
+    "call_id": "call-2",
+    "kind": "tool_result",
+    "panel_id": "main",
+    "payload_ref": {
+     "bytes": 4096,
+     "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "upload_id": "22222222222222222222222222222222"
+    },
+    "plugin_id": "demo-tool",
+    "seq": 4,
+    "tool": "read_metrics",
+    "topic_key": "a1000000000000000000000000000011",
+    "truncated": true,
+    "ts": {
+     "$ms": -35000
+    },
+    "turn_key": "a1000000000000000000000000000011:3"
+   }
+  ],
+  "last_seq": 4,
+  "waited": true
+ },
+ "status": 200,
+ "type": "application/json"
+}

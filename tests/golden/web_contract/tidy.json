@@ -1,0 +1,55 @@
+{
+ "body": {
+  "last_run": {
+   "at": {
+    "$t": -7100
+   },
+   "model": "claude-opus-5",
+   "origin": "schedule",
+   "progress": {
+    "current": "",
+    "done": 3,
+    "total": 3
+   },
+   "retry": false,
+   "run": "r1",
+   "state": "done",
+   "via": "claude"
+  },
+  "proposals": [
+   {
+    "at": {
+     "$t": -7000
+    },
+    "from": "日常杂事",
+    "goal": "",
+    "headline": "T19 归入图片体验",
+    "id": "td1",
+    "kind": "join",
+    "note": "",
+    "project": "p1a2b3c4d5e6",
+    "run": "r1",
+    "state": "open",
+    "tag": "归入",
+    "topics": [
+     {
+      "key": "a9000000000000000000000000000019",
+      "label": "T19",
+      "title": "周报素材"
+     }
+    ],
+    "verb": "归入专项",
+    "why": "讲的是同一件事"
+   }
+  ],
+  "running": {
+   "done": 1,
+   "total": 3
+  },
+  "updated_at": {
+   "$t": -7000
+  }
+ },
+ "status": 200,
+ "type": "application/json"
+}

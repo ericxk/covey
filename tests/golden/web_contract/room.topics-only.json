@@ -1,0 +1,95 @@
+{
+ "body": {
+  "butler_key": "b0000000000000000000000000000001",
+  "collabs": [
+   {
+    "asks": [
+     {
+      "from": "a1000000000000000000000000000011",
+      "id": "ask1",
+      "number": 1,
+      "reason": "",
+      "reply": {
+       "at": {
+        "$t": -6000
+       },
+       "evidence": [
+        {
+         "link": "https://example.com/doc/1",
+         "seq": 2,
+         "text": "调研报告",
+         "topic_key": "a3000000000000000000000000000013"
+        }
+       ],
+       "seq": 2,
+       "text": "240 像素",
+       "topic_key": "a3000000000000000000000000000013"
+      },
+      "state": "replied",
+      "text": "缩略图多大合适？",
+      "to": "a3000000000000000000000000000013",
+      "words": "已回复"
+     },
+     {
+      "from": "a1000000000000000000000000000011",
+      "id": "ask2",
+      "late": {
+       "at": {
+        "$t": -5900
+       },
+       "text": "动图先不支持"
+      },
+      "number": 2,
+      "reason": "超时没回",
+      "reply": null,
+      "state": "timeout",
+      "text": "动图呢？",
+      "to": "a3000000000000000000000000000013",
+      "words": "超时"
+     }
+    ],
+    "created_at": {
+     "$t": -7000
+    },
+    "goal_rev": "g1",
+    "helpers": [
+     "a3000000000000000000000000000013"
+    ],
+    "integrator": "a1000000000000000000000000000011",
+    "key": "col-demo-1",
+    "root": {
+     "job": "102",
+     "message_id": "om_demo_run_0"
+    },
+    "state": "done",
+    "updated_at": {
+     "$t": -6000
+    }
+   }
+  ],
+  "cursor": {
+   "$now": "now_iso"
+  },
+  "deleted": [
+   {
+    "key": "1ead0000000000000000000000000002:1",
+    "topic_key": "1ead0000000000000000000000000002",
+    "type": "turn",
+    "ver": {
+     "$ms": 0
+    }
+   }
+  ],
+  "has_more": false,
+  "last_seq": 2,
+  "last_seqs": {
+   "1ead0000000000000000000000000002": 3,
+   "b0000000000000000000000000000001": 2
+  },
+  "outbox": [],
+  "room_read": null,
+  "turns": []
+ },
+ "status": 200,
+ "type": "application/json"
+}

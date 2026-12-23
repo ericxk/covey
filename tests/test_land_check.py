@@ -112,13 +112,13 @@ class CheckTest(CheckCase):
                            "  assert.ok(!fs.existsSync(new URL('../BROKEN', import.meta.url)));\n});\n")
         self.main_with(**{"web__scripts__undeclared.test.mjs": once})
         self.assertEqual(self.check(self.topic("bridge", **{"covey__x.py": "X = 1\n"}))[0], 0)
-        self.assertEqual(self.web_runs(runs), {"look": 0, "test": 0, "lint": 0})  # web/ is as it was.
+        self.assertEqual(self.web_runs(runs), {"look": 0, "test": 0, "lint": 0, "api": 0})  # web/ is as it was.
         page = self.topic("page", web__ONCE="", **{"web__page.ts": "1\n"})
         code, out = self.check(page)
         self.assertEqual(code, 0, out)
         self.assertIn("failed once and passed when run again: web_core_tests", out)
         # Only the failed file ran again; the sibling file that passed did not.
-        self.assertEqual(self.web_runs(runs), {"look": 1, "test": 1, "lint": 1})
+        self.assertEqual(self.web_runs(runs), {"look": 1, "test": 1, "lint": 1, "api": 0})
         self.assertEqual(runs.read_text().split().count("undeclared"), 2)
         self.hand_in(page)  # Its web checks go along, so the driver does not run them again either.
         self.assertEqual(land.queued(land.home(self.clone))[0]["web_checks"]["passed"],

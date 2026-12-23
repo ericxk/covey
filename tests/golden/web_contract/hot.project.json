@@ -1,0 +1,345 @@
+{
+ "body": {
+  "actions": [
+   {
+    "at": {
+     "$t": -90000
+    },
+    "id": "a1",
+    "items": [
+     "c1"
+    ],
+    "mainline": {
+     "last_at": {
+      "$t": -30
+     },
+     "leftovers": [
+      {
+       "at": {
+        "$t": -6000
+       },
+       "kind": "undeployed",
+       "topic": "a3000000000000000000000000000013"
+      }
+     ],
+     "running": 1,
+     "stall_at": {
+      "$t": 7000
+     }
+    },
+    "next_step": "定缩略图方案",
+    "note": "主线",
+    "paused_reason": "等拍板",
+    "state": "open",
+    "title": "首屏提速",
+    "topics": [
+     "a1000000000000000000000000000011"
+    ],
+    "track": "mainline"
+   },
+   {
+    "at": {
+     "$t": -70000
+    },
+    "done_at": {
+     "$t": -60000
+    },
+    "id": "a2",
+    "items": [],
+    "note": "",
+    "state": "dropped",
+    "title": "动图支持",
+    "topics": []
+   }
+  ],
+  "background": "图片占首屏流量的六成。",
+  "checklist": [
+   {
+    "at": {
+     "$t": -90000
+    },
+    "criterion": "弱网首屏 1 秒内出图",
+    "evidence": "",
+    "gap": "还差弱网数据",
+    "id": "c1",
+    "needs": [
+     "c2"
+    ],
+    "state": "open",
+    "title": "首屏提速",
+    "topic": "a1000000000000000000000000000011",
+    "topics": [
+     "a1000000000000000000000000000011",
+     "a2000000000000000000000000000012"
+    ],
+    "waiting_on": "owner",
+    "waiting_since": {
+     "$t": -1200
+    }
+   },
+   {
+    "at": {
+     "$t": -90000
+    },
+    "criterion": "缩略图尺寸有依据",
+    "done_at": {
+     "$t": -6000
+    },
+    "evidence": "调研报告",
+    "gap": "",
+    "id": "c2",
+    "needs": [],
+    "state": "done",
+    "topic": "a3000000000000000000000000000013"
+   },
+   {
+    "at": {
+     "$t": -70000
+    },
+    "criterion": "老图批量转码",
+    "evidence": "",
+    "gap": "磁盘不够",
+    "id": "c3",
+    "needs": [],
+    "state": "blocked",
+    "topic": ""
+   },
+   {
+    "at": {
+     "$t": -70000
+    },
+    "criterion": "支持动图",
+    "evidence": "",
+    "gap": "",
+    "id": "c4",
+    "needs": [],
+    "state": "dropped",
+    "topic": ""
+   }
+  ],
+  "decisions": [
+   {
+    "at": {
+     "$t": -8000
+    },
+    "id": "d1",
+    "kind": "decision",
+    "text": "缩略图统一用 WebP"
+   }
+  ],
+  "delegated_count": 3,
+  "gaps": [
+   {
+    "at": {
+     "$t": -3000
+    },
+    "id": "g1",
+    "text": "还没有低端机数据",
+    "thread": "a1"
+   }
+  ],
+  "goal": "弱网下 1 秒看到图",
+  "key": "p1a2b3c4d5e6",
+  "lead_attention": null,
+  "lead_topic_key": "1ead0000000000000000000000000002",
+  "library": [
+   {
+    "at": {
+     "$t": -6000
+    },
+    "id": "l1",
+    "kind": "doc",
+    "link": "https://example.com/doc/1",
+    "name": "尺寸调研.md",
+    "size": 2048,
+    "topic_number": 13
+   }
+  ],
+  "memory": [
+   {
+    "applies": {
+     "except": "动图",
+     "scope": "project",
+     "when": "生成缩略图时"
+    },
+    "asserted_by": "owner",
+    "at": {
+     "$t": -8000
+    },
+    "by": "owner",
+    "carried": false,
+    "id": "m1",
+    "kind": "decision",
+    "layer": "decision",
+    "level": "owner",
+    "origin": {
+     "at": {
+      "$t": -8000
+     },
+     "chat": "oc_demo_1",
+     "index": 0,
+     "item": "m1",
+     "job": "120",
+     "message_id": "om_demo_m1",
+     "question": "用什么格式",
+     "quote": "就用 WebP",
+     "seq": 1,
+     "topic": "a2000000000000000000000000000012",
+     "topic_number": 12
+    },
+    "part": "decision",
+    "recorded_by": "lead",
+    "ref": "R1",
+    "said_by": "owner",
+    "source": "T12",
+    "text": "缩略图统一用 WebP。",
+    "valid": "active"
+   },
+   {
+    "at": {
+     "$t": -20000
+    },
+    "id": "m0",
+    "layer": "history",
+    "superseded_by": "m1",
+    "text": "缩略图用 JPEG。",
+    "valid": "superseded"
+   }
+  ],
+  "milestones": [
+   {
+    "at": {
+     "$t": -6000
+    },
+    "id": "ms1",
+    "kind": "done",
+    "text": "尺寸定了 240 像素"
+   },
+   {
+    "at": {
+     "$t": 0
+    },
+    "id": "ms2",
+    "kind": "done",
+    "text": "缩略图方案定了"
+   }
+  ],
+  "mode": "project",
+  "outbox": [],
+  "owner_driven_count": 1,
+  "status": "在做",
+  "status_reason": "",
+  "synced_at": {
+   "$now": "now_iso"
+  },
+  "title": "图片体验",
+  "topic_keys": [
+   "a1000000000000000000000000000011",
+   "a2000000000000000000000000000012",
+   "a3000000000000000000000000000013",
+   "a8000000000000000000000000000018"
+  ],
+  "topics": [
+   {
+    "harness": "claude",
+    "key": "a1000000000000000000000000000011",
+    "latest": "跑完顺便出一张图",
+    "latest_role": "owner",
+    "latest_status": "queued",
+    "model": "claude-opus-5",
+    "model_name": "Claude Opus 5",
+    "number": 11,
+    "project_key": "p1a2b3c4d5e6",
+    "repos": [
+     {
+      "branch": "topic/T11-demo",
+      "mode": "write",
+      "name": "covey",
+      "rules_read": true,
+      "worktree_tail": "covey"
+     },
+     {
+      "mode": "read",
+      "name": "docs",
+      "rules_read": false
+     }
+    ],
+    "state": "做完",
+    "title": "图片加载提速",
+    "unseen": false,
+    "updated_at": {
+     "$t": 0
+    }
+   },
+   {
+    "harness": "claude",
+    "key": "a2000000000000000000000000000012",
+    "latest": "两种方案差在流量，等拍板。",
+    "latest_role": "agent",
+    "latest_status": "waiting_user",
+    "model": "claude-opus-5",
+    "number": 12,
+    "project_key": "p1a2b3c4d5e6",
+    "state": "在做",
+    "title": "缩略图方案定稿",
+    "unseen": false,
+    "updated_at": {
+     "$t": 0
+    }
+   },
+   {
+    "harness": "codex",
+    "key": "a3000000000000000000000000000013",
+    "latest": "缩略图 240 像素够用。",
+    "latest_role": "agent",
+    "latest_status": "done",
+    "model": "gpt-demo",
+    "number": 13,
+    "project_key": "p1a2b3c4d5e6",
+    "state": "做完",
+    "title": "缩略图尺寸调研",
+    "unseen": false,
+    "updated_at": {
+     "$t": -6000
+    }
+   },
+   {
+    "harness": "claude",
+    "key": "a8000000000000000000000000000018",
+    "latest": "命中率 92%。",
+    "latest_role": "agent",
+    "latest_status": "done",
+    "model": "claude-opus-5",
+    "number": 18,
+    "project_key": "p1a2b3c4d5e6",
+    "state": "做完",
+    "title": "缓存命中率报告",
+    "unseen": true,
+    "updated_at": {
+     "$t": -4500
+    }
+   },
+   {
+    "harness": "claude",
+    "key": "1ead0000000000000000000000000002",
+    "latest": "两条线都在推进，缩略图等拍板。",
+    "latest_role": "agent",
+    "latest_status": "done",
+    "model": "claude-opus-5",
+    "number": null,
+    "project_key": "p1a2b3c4d5e6",
+    "state": "空闲",
+    "title": "图片专项负责人",
+    "unseen": false,
+    "updated_at": {
+     "$t": -5000
+    }
+   }
+  ],
+  "updated_at": {
+   "$t": 0
+  }
+ },
+ "status": 200,
+ "type": "application/json"
+}

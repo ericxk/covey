@@ -1,0 +1,17 @@
+{
+ "body": {
+  "created_at": {
+   "$now": "now_s"
+  },
+  "expires_at": null,
+  "title": "缩略图方案",
+  "token": {
+   "$id": "[0-9a-f]{32}"
+  },
+  "url": {
+   "$id": "/share/[0-9a-f]{32}"
+  }
+ },
+ "status": 201,
+ "type": "application/json"
+}

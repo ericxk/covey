@@ -1,0 +1,293 @@
+{
+ "body": {
+  "project_key": "p1a2b3c4d5e6",
+  "questions": [
+   {
+    "answered_at": null,
+    "asked_at": {
+     "$t": -1200
+    },
+    "closed_at": null,
+    "closed_by": "",
+    "number": 12,
+    "state": "open",
+    "topic_key": "a2000000000000000000000000000012"
+   },
+   {
+    "answered_at": null,
+    "asked_at": {
+     "$t": -6500
+    },
+    "closed_at": {
+     "$t": -6400
+    },
+    "closed_by": "owner",
+    "number": 13,
+    "state": "answered",
+    "topic_key": "a3000000000000000000000000000013"
+   },
+   {
+    "answered_at": null,
+    "asked_at": {
+     "$t": -88000
+    },
+    "closed_at": {
+     "$t": -87000
+    },
+    "closed_by": "owner",
+    "number": 11,
+    "state": "set_aside",
+    "topic_key": "a1000000000000000000000000000011"
+   }
+  ],
+  "turns": [
+   {
+    "artifact": null,
+    "artifacts": 0,
+    "ended_at": {
+     "$t": -90000
+    },
+    "estimate_seconds": null,
+    "harness": "claude",
+    "head": null,
+    "kind": "topic",
+    "number": 11,
+    "role": "owner",
+    "seconds": 0,
+    "seq": 1,
+    "started_at": {
+     "$t": -90000
+    },
+    "status": "done",
+    "title": "图片加载提速",
+    "topic_key": "a1000000000000000000000000000011",
+    "usage": null
+   },
+   {
+    "artifact": "压测曲线.png",
+    "artifacts": 3,
+    "ended_at": {
+     "$t": -88000
+    },
+    "estimate_seconds": null,
+    "harness": "claude",
+    "head": null,
+    "kind": "topic",
+    "number": 11,
+    "role": "agent",
+    "seconds": 1000,
+    "seq": 2,
+    "started_at": {
+     "$t": -89000
+    },
+    "status": "done",
+    "title": "图片加载提速",
+    "topic_key": "a1000000000000000000000000000011",
+    "usage": {
+     "cache_read": 250000,
+     "input": 30000,
+     "output": 2000,
+     "total": 282000
+    }
+   },
+   {
+    "artifact": null,
+    "artifacts": 0,
+    "ended_at": {
+     "$t": -9000
+    },
+    "estimate_seconds": null,
+    "harness": "claude",
+    "head": null,
+    "kind": "topic",
+    "number": 12,
+    "role": "owner",
+    "seconds": 0,
+    "seq": 1,
+    "started_at": {
+     "$t": -9000
+    },
+    "status": "done",
+    "title": "缩略图方案定稿",
+    "topic_key": "a2000000000000000000000000000012",
+    "usage": null
+   },
+   {
+    "artifact": null,
+    "artifacts": 0,
+    "ended_at": {
+     "$t": -1200
+    },
+    "estimate_seconds": null,
+    "harness": "claude",
+    "head": null,
+    "kind": "topic",
+    "number": 12,
+    "role": "agent",
+    "seconds": 0,
+    "seq": 2,
+    "started_at": {
+     "$t": -8900
+    },
+    "status": "waiting_user",
+    "title": "缩略图方案定稿",
+    "topic_key": "a2000000000000000000000000000012",
+    "usage": null
+   },
+   {
+    "artifact": null,
+    "artifacts": 0,
+    "ended_at": {
+     "$t": -7000
+    },
+    "estimate_seconds": null,
+    "harness": "codex",
+    "head": null,
+    "kind": "topic",
+    "number": 13,
+    "role": "owner",
+    "seconds": 0,
+    "seq": 1,
+    "started_at": {
+     "$t": -7000
+    },
+    "status": "done",
+    "title": "缩略图尺寸调研",
+    "topic_key": "a3000000000000000000000000000013",
+    "usage": null
+   },
+   {
+    "artifact": null,
+    "artifacts": 0,
+    "ended_at": {
+     "$t": -6000
+    },
+    "estimate_seconds": null,
+    "harness": "codex",
+    "head": null,
+    "kind": "topic",
+    "number": 13,
+    "role": "agent",
+    "seconds": 0,
+    "seq": 2,
+    "started_at": {
+     "$t": -6900
+    },
+    "status": "done",
+    "title": "缩略图尺寸调研",
+    "topic_key": "a3000000000000000000000000000013",
+    "usage": null
+   },
+   {
+    "artifact": null,
+    "artifacts": 0,
+    "ended_at": {
+     "$t": -5500
+    },
+    "estimate_seconds": null,
+    "harness": "claude",
+    "head": null,
+    "kind": "lead",
+    "number": null,
+    "role": "owner",
+    "seconds": 0,
+    "seq": 2,
+    "started_at": {
+     "$t": -5500
+    },
+    "status": "done",
+    "title": "图片专项负责人",
+    "topic_key": "1ead0000000000000000000000000002",
+    "usage": null
+   },
+   {
+    "artifact": null,
+    "artifacts": 0,
+    "ended_at": {
+     "$t": -5000
+    },
+    "estimate_seconds": null,
+    "harness": "claude",
+    "head": null,
+    "kind": "lead",
+    "number": null,
+    "role": "agent",
+    "seconds": 0,
+    "seq": 3,
+    "started_at": {
+     "$t": -5400
+    },
+    "status": "done",
+    "title": "图片专项负责人",
+    "topic_key": "1ead0000000000000000000000000002",
+    "usage": null
+   },
+   {
+    "artifact": null,
+    "artifacts": 0,
+    "ended_at": {
+     "$t": -5000
+    },
+    "estimate_seconds": null,
+    "harness": "claude",
+    "head": null,
+    "kind": "topic",
+    "number": 18,
+    "role": "owner",
+    "seconds": 0,
+    "seq": 1,
+    "started_at": {
+     "$t": -5000
+    },
+    "status": "done",
+    "title": "缓存命中率报告",
+    "topic_key": "a8000000000000000000000000000018",
+    "usage": null
+   },
+   {
+    "artifact": null,
+    "artifacts": 0,
+    "ended_at": {
+     "$t": -4500
+    },
+    "estimate_seconds": null,
+    "harness": "claude",
+    "head": null,
+    "kind": "topic",
+    "number": 18,
+    "role": "agent",
+    "seconds": 0,
+    "seq": 2,
+    "started_at": {
+     "$t": -4900
+    },
+    "status": "done",
+    "title": "缓存命中率报告",
+    "topic_key": "a8000000000000000000000000000018",
+    "usage": null
+   },
+   {
+    "artifact": null,
+    "artifacts": 0,
+    "ended_at": null,
+    "estimate_seconds": null,
+    "harness": "claude",
+    "head": null,
+    "kind": "topic",
+    "number": 11,
+    "role": "agent",
+    "seconds": 0,
+    "seq": 3,
+    "started_at": {
+     "$t": -900
+    },
+    "status": "running",
+    "title": "图片加载提速",
+    "topic_key": "a1000000000000000000000000000011",
+    "usage": null
+   }
+  ]
+ },
+ "status": 200,
+ "type": "application/json"
+}

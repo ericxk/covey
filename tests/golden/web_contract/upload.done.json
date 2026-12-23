@@ -1,0 +1,15 @@
+{
+ "body": {
+  "id": {
+   "$id": "[0-9a-f]{32}"
+  },
+  "mime": "text/plain",
+  "name": "默认内容.txt",
+  "size": 13
+ },
+ "status": 201,
+ "type": "application/json",
+ "versus": {
+  "$.id 比 upload.start 的 $.id": "没变"
+ }
+}

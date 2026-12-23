@@ -1,0 +1,59 @@
+{
+ "body": {
+  "at": {
+   "$now": "now_iso"
+  },
+  "data": {
+   "live": {
+    "host": "localhost",
+    "on": true,
+    "origins": [
+     "http://localhost:18080"
+    ],
+    "port": 18080,
+    "ssh": "ssh -L 18080:localhost:18080 demo"
+   },
+   "on": true,
+   "sessions": [
+    {
+     "control": "need_human",
+     "drive": "harness",
+     "frame": {
+      "at": {
+       "$t": -10
+      },
+      "h": 800,
+      "image_id": "0123456789abcdef0123456789abcdef",
+      "w": 1200
+     },
+     "request": {
+      "id": "r1",
+      "kind": "handoff",
+      "reason": "要扫码"
+     },
+     "requests": [
+      {
+       "id": "r1",
+       "kind": "handoff",
+       "reason": "要扫码"
+      }
+     ],
+     "returns_in": null,
+     "ticket": "demo-ticket-not-real",
+     "ticket_expires_at": {
+      "$t": 600
+     },
+     "title": "示例页面",
+     "topic_key": "a1000000000000000000000000000011",
+     "url": "https://example.com/",
+     "viewers": 1,
+     "warned": false,
+     "watched": true
+    }
+   ]
+  },
+  "rev": "2dab3811f69a"
+ },
+ "status": 200,
+ "type": "application/json"
+}

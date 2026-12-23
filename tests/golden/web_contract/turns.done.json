@@ -1,0 +1,196 @@
+{
+ "body": {
+  "collabs": [
+   {
+    "asks": [
+     {
+      "from": "a1000000000000000000000000000011",
+      "id": "ask1",
+      "number": 1,
+      "reason": "",
+      "reply": {
+       "at": {
+        "$t": -6000
+       },
+       "evidence": [
+        {
+         "link": "https://example.com/doc/1",
+         "seq": 2,
+         "text": "调研报告",
+         "topic_key": "a3000000000000000000000000000013"
+        }
+       ],
+       "seq": 2,
+       "text": "240 像素",
+       "topic_key": "a3000000000000000000000000000013"
+      },
+      "state": "replied",
+      "text": "缩略图多大合适？",
+      "to": "a3000000000000000000000000000013",
+      "words": "已回复"
+     },
+     {
+      "from": "a1000000000000000000000000000011",
+      "id": "ask2",
+      "late": {
+       "at": {
+        "$t": -5900
+       },
+       "text": "动图先不支持"
+      },
+      "number": 2,
+      "reason": "超时没回",
+      "reply": null,
+      "state": "timeout",
+      "text": "动图呢？",
+      "to": "a3000000000000000000000000000013",
+      "words": "超时"
+     }
+    ],
+    "created_at": {
+     "$t": -7000
+    },
+    "goal_rev": "g1",
+    "helpers": [
+     "a3000000000000000000000000000013"
+    ],
+    "integrator": "a1000000000000000000000000000011",
+    "key": "col-demo-1",
+    "root": {
+     "job": "102",
+     "message_id": "om_demo_run_0"
+    },
+    "state": "done",
+    "updated_at": {
+     "$t": -6000
+    }
+   }
+  ],
+  "cursor": {
+   "$now": "now_iso"
+  },
+  "has_more": false,
+  "outbox": [],
+  "question": null,
+  "topic": {
+   "board": "done",
+   "context": null,
+   "custody": "delegated",
+   "delivery_state": {
+    "commits": [
+     "1234abcd",
+     "5678ef90"
+    ],
+    "commits_more": 1,
+    "detail": "检查都过了，等合入主干",
+    "held": true,
+    "kind": "code",
+    "label": "待上线",
+    "layer": "shipping",
+    "measured": true,
+    "phase": "等合入",
+    "stage": "land"
+   },
+   "desk_closed_at": {
+    "$t": -5900
+   },
+   "desk_closed_by": "auto",
+   "desk_state": "closed",
+   "harness": "codex",
+   "key": "a3000000000000000000000000000013",
+   "kind": "topic",
+   "latest": "缩略图 240 像素够用。",
+   "latest_job_id": "131",
+   "latest_key": "a3000000000000000000000000000013:2",
+   "latest_role": "agent",
+   "latest_status": "done",
+   "model": "gpt-demo",
+   "number": 13,
+   "project_key": "p1a2b3c4d5e6",
+   "project_title": "图片体验",
+   "round": 1,
+   "running": null,
+   "started_at": {
+    "$t": -6600
+   },
+   "state": "做完",
+   "title": "缩略图尺寸调研",
+   "tone": "done",
+   "unseen": false,
+   "updated_at": {
+    "$t": -6000
+   },
+   "ver": {
+    "$ms": 0
+   },
+   "view": {
+    "group": "calm",
+    "live": false,
+    "pressing": false,
+    "sort_key": 6,
+    "tone": "done",
+    "unread_result": false
+   },
+   "workspace": "covey"
+  },
+  "turns": [
+   {
+    "artifacts": [],
+    "body": "缩略图多大合适",
+    "by": "auto",
+    "ended_at": {
+     "$t": -7000
+    },
+    "job_id": null,
+    "key": "a3000000000000000000000000000013:1",
+    "merged": true,
+    "role": "owner",
+    "seq": 1,
+    "source": "schedule",
+    "started_at": {
+     "$t": -7000
+    },
+    "status": "done",
+    "ver": {
+     "$ms": 0
+    }
+   },
+   {
+    "answers": [
+     {
+      "choice": "主流机型",
+      "question": "看哪些机型"
+     }
+    ],
+    "artifacts": [],
+    "body": "缩略图 240 像素够用。",
+    "collab": {
+     "key": "col-demo-1",
+     "role": "helper"
+    },
+    "delivery": {
+     "commit": "1234abcd"
+    },
+    "ended_at": {
+     "$t": -6000
+    },
+    "feishu_deduped": true,
+    "has_steps": true,
+    "job_id": "131",
+    "key": "a3000000000000000000000000000013:2",
+    "role": "agent",
+    "seq": 2,
+    "started_at": {
+     "$t": -6900
+    },
+    "status": "done",
+    "steps_count": 5,
+    "ver": {
+     "$ms": 0
+    }
+   }
+  ]
+ },
+ "status": 200,
+ "type": "application/json"
+}

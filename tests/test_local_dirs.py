@@ -105,6 +105,25 @@ class LocalDirsTest(unittest.TestCase):
                 self.assertFalse(path.is_relative_to(task), path)
                 self.assertFalse(f"{path}/".startswith(local_dirs.real), path)
 
+    def test_a_temporary_directory_in_the_real_place_is_replaced_for_the_process_and_those_it_starts(self):
+        """A Covey topic's shell has its TMPDIR in ``~/.cache/covey/tmp``: a test run there by hand makes temporary files too."""
+        with tempfile.TemporaryDirectory(dir=self.own.parent.parent) as home:
+            temp = Path(home) / ".cache" / "covey" / "tmp" / "topic"
+            temp.mkdir(parents=True)
+            made = "import subprocess, sys, tempfile; print(tempfile.mkdtemp())"
+            done = subprocess.run([sys.executable, "-B", "-c", (
+                f"import support\nfrom support import local_dirs\nprint(local_dirs.real[1], flush=True)\n{made}\n"
+                f"subprocess.run([sys.executable, '-c', {made!r}], check=True)\n")], cwd=TESTS, capture_output=True, text=True,
+                env={**os.environ, "PYTHONPATH": str(TESTS.parent), "HOME": home, "TMPDIR": str(temp), "XDG_STATE_HOME": "",
+                     "XDG_CACHE_HOME": ""})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            real, *places = done.stdout.split()
+            self.assertTrue(str(temp).startswith(real), "the temporary directory given was not in the real place")
+            for place in places:
+                self.assertIn(f"/{local_dirs.PREFIX}", place)
+                self.assertFalse(Path(place).exists(), "left behind when it ended")
+            self.assertEqual((len(places), list(temp.iterdir())), (2, []))
+
     def test_a_write_into_the_real_place_raises_and_makes_nothing(self):
         for write in (self.target().mkdir, self.target().touch, lambda: self.target().write_text("x")):
             with self.assertRaises(local_dirs.RealDirectoryWritten):

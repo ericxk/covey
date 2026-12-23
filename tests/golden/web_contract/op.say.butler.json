@@ -1,0 +1,15 @@
+{
+ "body": {
+  "op_id": "op-say-00000002",
+  "seq": {
+   "$n": "[1-9]\\d*"
+  },
+  "state": "new"
+ },
+ "status": 201,
+ "type": "application/json",
+ "versus": {
+  "$.seq 比 op.say 的 $.seq": "变大"
+ },
+ "x-covey-web-build": "1796116736631"
+}

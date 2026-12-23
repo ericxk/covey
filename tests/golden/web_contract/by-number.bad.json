@@ -1,0 +1,14 @@
+{
+ "body": {
+  "error": {
+   "code": "BAD_REQUEST",
+   "details": "{\"message\":\"话题号要是 1 到 999999 的整数\",\"error\":\"Bad Request\",\"statusCode\":400}",
+   "message": "话题号要是 1 到 999999 的整数",
+   "timestamp": {
+    "$now": "now_ms"
+   }
+  }
+ },
+ "status": 400,
+ "type": "application/json"
+}

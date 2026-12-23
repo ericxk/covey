@@ -165,15 +165,17 @@ class LandCase(unittest.TestCase):
         return land.read(land.home(self.clone) / "results" / f"topic-{name}.json")
 
     def web_skeleton(self, lock=None):
-        """main with a web/ whose checks each add a line to $FAKE_WEB_RUNS (look, test, lint) and whose page test wants
+        """main with a web/ whose checks each add a line to $FAKE_WEB_RUNS (look, test, lint, api) and whose page test wants
         node_modules/fake-dep; with ``lock``, a package-lock.json of that text -> the runs file."""
         runs = self.root / "web-runs.log"
         append = "import fs from 'node:fs';\nfs.appendFileSync(process.env.FAKE_WEB_RUNS, '{}\\n');\n"
         files = {
             "web__.gitignore": "node_modules/\n",
-            "web__package.json": '{"name":"w","type":"module","scripts":{"lint":"node scripts/lint.mjs"}}\n',
+            "web__package.json": '{"name":"w","type":"module","scripts":{"lint":"node scripts/lint.mjs",'
+                                 '"test:selfhost-api":"node scripts/api.mjs"}}\n',
             "web__scripts__gen-look.mjs": append.format("look"),
             "web__scripts__lint.mjs": append.format("lint"),
+            "web__scripts__api.mjs": append.format("api"),
             "web__scripts__sensitivity.test.mjs": (
                 "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\n"
                 "test('has dep', () => {\n  fs.appendFileSync(process.env.FAKE_WEB_RUNS, 'test\\n');\n"
@@ -188,7 +190,7 @@ class LandCase(unittest.TestCase):
 
     def web_runs(self, runs):
         lines = runs.read_text().split() if runs.exists() else []
-        return {name: lines.count(name) for name in ("look", "test", "lint")}
+        return {name: lines.count(name) for name in ("look", "test", "lint", "api")}
 
 
 class LandTest(LandCase):
@@ -595,7 +597,8 @@ class LandTest(LandCase):
 
     def test_a_batch_that_touches_the_web_server_also_runs_the_self_hosted_api_test(self):
         """Two branches can each pass alone and still break a server query together: a batch that touches web/server or
-        web/shared runs ``npm run test:selfhost-api`` (a fresh self-hosted build) as well; one that only touches the page does not."""
+        web/shared runs ``npm run test:selfhost-api`` (a fresh self-hosted build) as well, and so does one that only changes the
+        recorded answers that script checks the server against; one that only touches the page does not."""
         self.commit(
             self.clone, "add web skeleton with a self-hosted api test",
             **{
@@ -613,6 +616,7 @@ class LandTest(LandCase):
         (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
         page_only = self.topic("page-only", **{"web__client__page.ts": "export const page = 1;\n"})
         server_ok = self.topic("server-ok", **{"web__server__main.ts": "export const ok = 2;\n"})
+        answers_only = self.topic("answers-only", **{"tests__golden__web_contract__me.json": "{}\n"})
         shared_bad = self.topic("shared-bad", **{"web__shared__api.ts": "export const v = 1;\n", "BREAK_SELFHOST": "1\n"})
         with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
             ran, failed, _, env_err, _, _, _ = land.run_web_checks(page_only, "origin/main")
@@ -620,6 +624,7 @@ class LandTest(LandCase):
             ran, failed, repro, env_err, _, _, _ = land.run_web_checks(server_ok, "origin/main")
             self.assertEqual((ran, failed, env_err), (["web_gen_look", "web_lint", "web_selfhost_api"], {}, ""))
             self.assertEqual(repro["web_selfhost_api"], "(cd web && npm run test:selfhost-api)")
+            self.assertEqual(land.gate(cwd=answers_only)["passed"], ["web_selfhost_api"])
             with self.assertRaises(land.LandError) as caught:
                 land.gate(cwd=shared_bad)
             self.assertIn("web_selfhost_api", str(caught.exception))
@@ -789,28 +794,65 @@ class LandTest(LandCase):
             (self.clone / "web" / "node_modules" / package / "ok").write_text("1\n")
         # 1. One branch on the current main: the batch's tree is the hand-in's, nothing in web/ runs again.
         self.hand_in(self.topic("page", **{"web__page.ts": "1\n"}))
-        self.assertEqual(self.web_runs(runs), {"look": 1, "test": 1, "lint": 1})
+        self.assertEqual(self.web_runs(runs), {"look": 1, "test": 1, "lint": 1, "api": 0})
         entry = land.queued(land.home(self.clone))[0]["web_checks"]
         self.assertEqual(entry["passed"], ["web_gen_look", "web_core_tests", "web_lint"])
         land.drive(cwd=self.clone)
-        self.assertEqual(self.web_runs(runs), {"look": 1, "test": 1, "lint": 1})
+        self.assertEqual(self.web_runs(runs), {"look": 1, "test": 1, "lint": 1, "api": 0})
         self.assertEqual(self.result("page")["web_reused"], ["web_gen_look", "web_core_tests", "web_lint"])
         # 2. With a branch that changes the bridge's side: web/ is the hand-in's, the whole tree is not. The checks
         # that read web/ only are reused; the page tests (which read the rest too) run again.
         self.hand_in(self.topic("page2", **{"web__page.ts": "2\n"}))
         self.hand_in(self.topic("bridge", **{"covey__x.py": "X = 1\n"}))
         land.drive(cwd=self.clone)
-        self.assertEqual(self.web_runs(runs), {"look": 2, "test": 3, "lint": 2})
+        self.assertEqual(self.web_runs(runs), {"look": 2, "test": 3, "lint": 2, "api": 0})
         self.assertEqual(self.result("page2")["web_reused"], ["web_gen_look", "web_lint"])
+
+    def test_the_self_hosted_api_result_holds_while_web_and_the_recorded_answers_stay_the_same(self):
+        """It takes minutes: a batch runs it again only where a branch changed what it reads (web/ or WEB_ANSWER_PATHS)."""
+        runs = self.web_skeleton()
+        dep = self.clone / "web" / "node_modules" / "fake-dep"
+        dep.mkdir(parents=True)
+        (dep / "ok").write_text("1\n")
+        # 1. With a branch that changes the bridge's side only, the hand-in's result holds.
+        self.hand_in(self.topic("server", **{"web__server__main.ts": "1\n"}))
+        self.hand_in(self.topic("bridge", **{"covey__x.py": "X = 1\n"}))
+        self.assertEqual(self.web_runs(runs)["api"], 1)
+        land.drive(cwd=self.clone)
+        self.assertEqual(self.web_runs(runs)["api"], 1)
+        self.assertIn("web_selfhost_api", self.result("server")["web_reused"])
+        # 2. With one that changes the recorded answers, neither's does: the two were not run together.
+        server = self.topic("server2", **{"web__server__main.ts": "2\n"})
+        self.hand_in(server)
+        entry = land.queued(land.home(self.clone))[0]
+        self.hand_in(self.topic("answers", **{"tests__golden__web_contract__me.json": "{}\n"}))
+        before = self.web_runs(runs)["api"]
+        land.drive(cwd=self.clone)
+        self.assertEqual(self.web_runs(runs)["api"], before + 1)
+        self.assertEqual((self.result("server2")["state"], self.result("answers")["state"]), ("merged", "merged"))
+        # 3. Any of the files it reads changes what is compared, another file does not; an entry queued by a land.py that
+        # did not record it is run again.
+        self.assertIn("web_selfhost_api", land.reusable_web_checks(server, [(entry, "")]))
+        del entry["web_checks"]["selfhost_api_tree"]
+        self.assertNotIn("web_selfhost_api", land.reusable_web_checks(server, [(entry, "")]))
+        seen = [land.web_record(server)["selfhost_api_tree"]]
+        self.commit(server, "another file", **{"covey__y.py": "Y = 1\n"})
+        self.assertEqual(land.web_record(server)["selfhost_api_tree"], seen[0])
+        for path in ("web/z.ts", "tests/golden/web_contract/z.json", "tests/fixtures/web_contract/z.json",
+                     "tests/support/web_contract/z.py", "scripts/web_contract.py"):
+            self.commit(server, path, **{path: "1\n"})
+            seen.append(land.web_record(server)["selfhost_api_tree"])
+        self.assertEqual(len(set(seen)), 6)
 
     def test_a_failing_quick_check_stops_the_hand_in_before_the_web_checks(self):
         runs = self.web_skeleton()
         (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
-        where = self.topic("taste", **{"web__page.ts": "1\n",
-                                       "scripts__code_taste_check.py": "import sys\nprint('TASTE001 bad')\nsys.exit(1)\n"})
-        with self.assertRaisesRegex(land.LandError, "the web checks did not run yet.*code_taste_check"):
-            land.submit("why", 0, cwd=where, spawn=False)
-        self.assertEqual(self.web_runs(runs), {"look": 0, "test": 0, "lint": 0})
+        for name, changed in (("page", "web__page.ts"), ("answers", "tests__golden__web_contract__me.json")):
+            where = self.topic(name, **{changed: "1\n",
+                                        "scripts__code_taste_check.py": "import sys\nprint('TASTE001 bad')\nsys.exit(1)\n"})
+            with self.assertRaisesRegex(land.LandError, "the web checks did not run yet.*code_taste_check"):
+                land.submit("why", 0, cwd=where, spawn=False)
+        self.assertEqual(self.web_runs(runs), {"look": 0, "test": 0, "lint": 0, "api": 0})
 
     def test_hand_ins_share_one_install_of_the_web_dependencies_per_lock_file_and_keep_one_older(self):
         if not shutil.which("npm"):

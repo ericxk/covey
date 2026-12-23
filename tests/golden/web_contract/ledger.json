@@ -1,0 +1,21 @@
+{
+ "body": {
+  "latest": 22,
+  "old_on_board": 1,
+  "outside": {
+   "answer_only": 1,
+   "group": 1
+  },
+  "rows": {
+   "archive": 6,
+   "board": 10,
+   "empty": 2,
+   "lead": 1,
+   "missing": 0,
+   "outside": 2,
+   "unlisted": 1
+  }
+ },
+ "status": 200,
+ "type": "application/json"
+}

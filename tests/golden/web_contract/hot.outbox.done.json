@@ -1,0 +1,27 @@
+{
+ "body": {
+  "created_at": {
+   "$now": "now_iso"
+  },
+  "kind": "stop",
+  "message": "已停下",
+  "op_id": "op-stop-0000001",
+  "patched": {
+   "data_rev": {
+    "$id": "[0-9A-Za-z_.-]{1,64}"
+   },
+   "items": [
+    {
+     "key": "a5000000000000000000000000000015",
+     "type": "topic"
+    }
+   ]
+  },
+  "state": "done"
+ },
+ "status": 200,
+ "type": "application/json",
+ "versus": {
+  "$.patched.data_rev 比 snapshot.compact 的 $.data_rev": "变了"
+ }
+}

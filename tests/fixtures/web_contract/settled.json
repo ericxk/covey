@@ -1,0 +1,140 @@
+{
+ "items": [],
+ "acks": [
+  {
+   "op_id": "op-pin-00000001",
+   "state": "done",
+   "message": "已置顶",
+   "kind": "topic_pin",
+   "data": null
+  },
+  {
+   "op_id": "op-steps-000001",
+   "state": "done",
+   "message": "",
+   "kind": "steps_fetch",
+   "data": {
+    "steps": [
+     {
+      "id": "s1",
+      "kind": "read",
+      "label": "读机型表",
+      "detail": "devices.csv",
+      "started_at": {
+       "$t": -6800
+      },
+      "ended_at": {
+       "$t": -6790
+      },
+      "status": "done"
+     },
+     {
+      "kind": "bash",
+      "label": "算覆盖率",
+      "started_at": {
+       "$t": -6700
+      },
+      "ended_at": {
+       "$t": -6600
+      },
+      "status": "done"
+     }
+    ],
+    "total_steps": 2,
+    "progress_notes": [
+     {
+      "id": "p1",
+      "at": {
+       "$t": -6500
+      },
+      "text": "覆盖了九成机型"
+     }
+    ],
+    "complete": true
+   }
+  },
+  {
+   "op_id": "op-plugin-00001",
+   "state": "done",
+   "message": "已重启",
+   "kind": "plugin_op",
+   "data": {
+    "ok": true,
+    "op_run_id": "run-demo-1",
+    "status": "running",
+    "status_note": "刚重启",
+    "checked_at": {
+     "$t": -10
+    },
+    "warnings": [
+     "有新版本"
+    ]
+   }
+  }
+ ],
+ "ack_items": [
+  {
+   "type": "topic",
+   "key": "a3000000000000000000000000000013",
+   "data": {
+    "number": 13,
+    "title": "缩略图尺寸调研",
+    "kind": "topic",
+    "project_key": "p1a2b3c4d5e6",
+    "state": "做完",
+    "unseen": false,
+    "updated_at": {
+     "$t": -6000
+    },
+    "harness": "codex",
+    "model": "gpt-demo",
+    "latest": "240 像素够用。",
+    "latest_role": "agent",
+    "round": 1,
+    "started_at": {
+     "$t": -6600
+    },
+    "context": null,
+    "running": null,
+    "tone": "done",
+    "board": "done",
+    "view": {
+     "tone": "done",
+     "group": "calm",
+     "pressing": false,
+     "live": false,
+     "unread_result": false,
+     "sort_key": 6
+    },
+    "workspace": "covey",
+    "desk_state": "closed",
+    "latest_status": "done",
+    "latest_key": "a3000000000000000000000000000013:2",
+    "latest_job_id": "131",
+    "custody": "delegated",
+    "delivery_state": {
+     "layer": "shipping",
+     "label": "待上线",
+     "kind": "code",
+     "stage": "land",
+     "phase": "等合入",
+     "detail": "检查都过了，等合入主干",
+     "measured": true,
+     "held": true,
+     "commits": [
+      "1234abcd",
+      "5678ef90"
+     ],
+     "commits_more": 1
+    },
+    "desk_closed_at": {
+     "$t": -5900
+    },
+    "desk_closed_by": "auto",
+    "pinned_at": {
+     "$t": 0
+    }
+   }
+  }
+ ]
+}

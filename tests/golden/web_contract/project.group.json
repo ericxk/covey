@@ -1,0 +1,44 @@
+{
+ "body": {
+  "goal": "",
+  "has_former_lead": true,
+  "key": "g1b2c3d4e5f6",
+  "lead_topic_key": null,
+  "library": [],
+  "memory": [],
+  "mode": "group",
+  "outbox": [],
+  "status": "在做",
+  "status_reason": "",
+  "synced_at": {
+   "$now": "now_iso"
+  },
+  "title": "日常杂事",
+  "topic_keys": [
+   "a9000000000000000000000000000019"
+  ],
+  "topics": [
+   {
+    "harness": "claude",
+    "key": "a9000000000000000000000000000019",
+    "latest": "素材整理好了。",
+    "latest_role": "agent",
+    "latest_status": "done",
+    "model": "claude-opus-5",
+    "number": 19,
+    "project_key": "g1b2c3d4e5f6",
+    "state": "做完",
+    "title": "周报素材",
+    "unseen": true,
+    "updated_at": {
+     "$t": -2000
+    }
+   }
+  ],
+  "updated_at": {
+   "$t": -2000
+  }
+ },
+ "status": 200,
+ "type": "application/json"
+}

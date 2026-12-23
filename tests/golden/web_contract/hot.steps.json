@@ -1,0 +1,56 @@
+{
+ "body": {
+  "complete": true,
+  "progress_notes": [
+   {
+    "at": {
+     "$t": -400
+    },
+    "id": "p1",
+    "text": "第一种策略命中率最高"
+   }
+  ],
+  "steps": [
+   {
+    "detail": "cache.json",
+    "ended_at": {
+     "$t": -860
+    },
+    "id": "s1",
+    "kind": "read",
+    "label": "读缓存配置",
+    "started_at": {
+     "$t": -870
+    },
+    "status": "done"
+   },
+   {
+    "ended_at": {
+     "$t": -5
+    },
+    "id": "s2",
+    "kind": "bash",
+    "label": "跑弱网对比脚本",
+    "started_at": {
+     "$t": -200
+    },
+    "status": "done"
+   },
+   {
+    "ended_at": {
+     "$t": -1
+    },
+    "id": "s3",
+    "kind": "write",
+    "label": "写结论",
+    "started_at": {
+     "$t": -4
+    },
+    "status": "done"
+   }
+  ],
+  "total_steps": 3
+ },
+ "status": 200,
+ "type": "application/json"
+}

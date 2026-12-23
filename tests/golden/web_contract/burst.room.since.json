@@ -1,0 +1,1334 @@
+{
+ "body": {
+  "butler_key": "b0000000000000000000000000000001",
+  "cursor": {
+   "$now": "now_iso"
+  },
+  "last_seq": 64,
+  "last_seqs": {
+   "1ead0000000000000000000000000002": 64
+  },
+  "outbox": [
+   {
+    "created_at": {
+     "$now": "now_iso"
+    },
+    "kind": "answer",
+    "message": "",
+    "op_id": "op-answer-00001",
+    "payload": {
+     "answers": {
+      "0": "只发缩略图（推荐）"
+     },
+     "token": "q-open-decision"
+    },
+    "project_key": null,
+    "seq": {
+     "$n": "[1-9]\\d*"
+    },
+    "state": "new",
+    "topic_key": "a2000000000000000000000000000012"
+   },
+   {
+    "created_at": {
+     "$now": "now_iso"
+    },
+    "kind": "stop",
+    "message": "已停下",
+    "op_id": "op-stop-0000001",
+    "payload": {
+     "job_id": "103"
+    },
+    "project_key": null,
+    "seq": {
+     "$n": "[1-9]\\d*"
+    },
+    "state": "done",
+    "topic_key": "a1000000000000000000000000000011"
+   },
+   {
+    "created_at": {
+     "$now": "now_iso"
+    },
+    "kind": "say",
+    "message": "",
+    "op_id": "op-say-00000001",
+    "payload": {
+     "text": "再补一组弱网数据"
+    },
+    "project_key": null,
+    "seq": {
+     "$n": "[1-9]\\d*"
+    },
+    "state": "new",
+    "topic_key": "a1000000000000000000000000000011"
+   }
+  ],
+  "room_read": null,
+  "truncated": true,
+  "turns": [
+   {
+    "artifacts": [],
+    "body": "第 61 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -1
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "364",
+    "key": "1ead0000000000000000000000000002:64",
+    "role": "agent",
+    "seq": 64,
+    "started_at": {
+     "$t": -1
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 60 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -2
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "363",
+    "key": "1ead0000000000000000000000000002:63",
+    "role": "agent",
+    "seq": 63,
+    "started_at": {
+     "$t": -2
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 59 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -3
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "362",
+    "key": "1ead0000000000000000000000000002:62",
+    "role": "agent",
+    "seq": 62,
+    "started_at": {
+     "$t": -3
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 58 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -4
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "361",
+    "key": "1ead0000000000000000000000000002:61",
+    "role": "agent",
+    "seq": 61,
+    "started_at": {
+     "$t": -4
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 57 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -5
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "360",
+    "key": "1ead0000000000000000000000000002:60",
+    "role": "agent",
+    "seq": 60,
+    "started_at": {
+     "$t": -5
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 56 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -6
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "359",
+    "key": "1ead0000000000000000000000000002:59",
+    "role": "agent",
+    "seq": 59,
+    "started_at": {
+     "$t": -6
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 55 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -7
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "358",
+    "key": "1ead0000000000000000000000000002:58",
+    "role": "agent",
+    "seq": 58,
+    "started_at": {
+     "$t": -7
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 54 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -8
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "357",
+    "key": "1ead0000000000000000000000000002:57",
+    "role": "agent",
+    "seq": 57,
+    "started_at": {
+     "$t": -8
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 53 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -9
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "356",
+    "key": "1ead0000000000000000000000000002:56",
+    "role": "agent",
+    "seq": 56,
+    "started_at": {
+     "$t": -9
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 52 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -10
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "355",
+    "key": "1ead0000000000000000000000000002:55",
+    "role": "agent",
+    "seq": 55,
+    "started_at": {
+     "$t": -10
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 51 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -11
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "354",
+    "key": "1ead0000000000000000000000000002:54",
+    "role": "agent",
+    "seq": 54,
+    "started_at": {
+     "$t": -11
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 50 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -12
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "353",
+    "key": "1ead0000000000000000000000000002:53",
+    "role": "agent",
+    "seq": 53,
+    "started_at": {
+     "$t": -12
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 49 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -13
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "352",
+    "key": "1ead0000000000000000000000000002:52",
+    "role": "agent",
+    "seq": 52,
+    "started_at": {
+     "$t": -13
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 48 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -14
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "351",
+    "key": "1ead0000000000000000000000000002:51",
+    "role": "agent",
+    "seq": 51,
+    "started_at": {
+     "$t": -14
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 47 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -15
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "350",
+    "key": "1ead0000000000000000000000000002:50",
+    "role": "agent",
+    "seq": 50,
+    "started_at": {
+     "$t": -15
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 46 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -16
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "349",
+    "key": "1ead0000000000000000000000000002:49",
+    "role": "agent",
+    "seq": 49,
+    "started_at": {
+     "$t": -16
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 45 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -17
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "348",
+    "key": "1ead0000000000000000000000000002:48",
+    "role": "agent",
+    "seq": 48,
+    "started_at": {
+     "$t": -17
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 44 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -18
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "347",
+    "key": "1ead0000000000000000000000000002:47",
+    "role": "agent",
+    "seq": 47,
+    "started_at": {
+     "$t": -18
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 43 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -19
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "346",
+    "key": "1ead0000000000000000000000000002:46",
+    "role": "agent",
+    "seq": 46,
+    "started_at": {
+     "$t": -19
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 42 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -20
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "345",
+    "key": "1ead0000000000000000000000000002:45",
+    "role": "agent",
+    "seq": 45,
+    "started_at": {
+     "$t": -20
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 41 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -21
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "344",
+    "key": "1ead0000000000000000000000000002:44",
+    "role": "agent",
+    "seq": 44,
+    "started_at": {
+     "$t": -21
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 40 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -22
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "343",
+    "key": "1ead0000000000000000000000000002:43",
+    "role": "agent",
+    "seq": 43,
+    "started_at": {
+     "$t": -22
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 39 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -23
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "342",
+    "key": "1ead0000000000000000000000000002:42",
+    "role": "agent",
+    "seq": 42,
+    "started_at": {
+     "$t": -23
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 38 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -24
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "341",
+    "key": "1ead0000000000000000000000000002:41",
+    "role": "agent",
+    "seq": 41,
+    "started_at": {
+     "$t": -24
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 37 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -25
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "340",
+    "key": "1ead0000000000000000000000000002:40",
+    "role": "agent",
+    "seq": 40,
+    "started_at": {
+     "$t": -25
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 36 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -26
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "339",
+    "key": "1ead0000000000000000000000000002:39",
+    "role": "agent",
+    "seq": 39,
+    "started_at": {
+     "$t": -26
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 35 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -27
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "338",
+    "key": "1ead0000000000000000000000000002:38",
+    "role": "agent",
+    "seq": 38,
+    "started_at": {
+     "$t": -27
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 34 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -28
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "337",
+    "key": "1ead0000000000000000000000000002:37",
+    "role": "agent",
+    "seq": 37,
+    "started_at": {
+     "$t": -28
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 33 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -29
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "336",
+    "key": "1ead0000000000000000000000000002:36",
+    "role": "agent",
+    "seq": 36,
+    "started_at": {
+     "$t": -29
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 32 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -30
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "335",
+    "key": "1ead0000000000000000000000000002:35",
+    "role": "agent",
+    "seq": 35,
+    "started_at": {
+     "$t": -30
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 31 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -31
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "334",
+    "key": "1ead0000000000000000000000000002:34",
+    "role": "agent",
+    "seq": 34,
+    "started_at": {
+     "$t": -31
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 30 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -32
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "333",
+    "key": "1ead0000000000000000000000000002:33",
+    "role": "agent",
+    "seq": 33,
+    "started_at": {
+     "$t": -32
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 29 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -33
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "332",
+    "key": "1ead0000000000000000000000000002:32",
+    "role": "agent",
+    "seq": 32,
+    "started_at": {
+     "$t": -33
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 28 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -34
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "331",
+    "key": "1ead0000000000000000000000000002:31",
+    "role": "agent",
+    "seq": 31,
+    "started_at": {
+     "$t": -34
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 27 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -35
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "330",
+    "key": "1ead0000000000000000000000000002:30",
+    "role": "agent",
+    "seq": 30,
+    "started_at": {
+     "$t": -35
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 26 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -36
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "329",
+    "key": "1ead0000000000000000000000000002:29",
+    "role": "agent",
+    "seq": 29,
+    "started_at": {
+     "$t": -36
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 25 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -37
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "328",
+    "key": "1ead0000000000000000000000000002:28",
+    "role": "agent",
+    "seq": 28,
+    "started_at": {
+     "$t": -37
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 24 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -38
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "327",
+    "key": "1ead0000000000000000000000000002:27",
+    "role": "agent",
+    "seq": 27,
+    "started_at": {
+     "$t": -38
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 23 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -39
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "326",
+    "key": "1ead0000000000000000000000000002:26",
+    "role": "agent",
+    "seq": 26,
+    "started_at": {
+     "$t": -39
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 22 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -40
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "325",
+    "key": "1ead0000000000000000000000000002:25",
+    "role": "agent",
+    "seq": 25,
+    "started_at": {
+     "$t": -40
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 21 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -41
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "324",
+    "key": "1ead0000000000000000000000000002:24",
+    "role": "agent",
+    "seq": 24,
+    "started_at": {
+     "$t": -41
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 20 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -42
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "323",
+    "key": "1ead0000000000000000000000000002:23",
+    "role": "agent",
+    "seq": 23,
+    "started_at": {
+     "$t": -42
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 19 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -43
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "322",
+    "key": "1ead0000000000000000000000000002:22",
+    "role": "agent",
+    "seq": 22,
+    "started_at": {
+     "$t": -43
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 18 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -44
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "321",
+    "key": "1ead0000000000000000000000000002:21",
+    "role": "agent",
+    "seq": 21,
+    "started_at": {
+     "$t": -44
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 17 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -45
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "320",
+    "key": "1ead0000000000000000000000000002:20",
+    "role": "agent",
+    "seq": 20,
+    "started_at": {
+     "$t": -45
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 16 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -46
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "319",
+    "key": "1ead0000000000000000000000000002:19",
+    "role": "agent",
+    "seq": 19,
+    "started_at": {
+     "$t": -46
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 15 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -47
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "318",
+    "key": "1ead0000000000000000000000000002:18",
+    "role": "agent",
+    "seq": 18,
+    "started_at": {
+     "$t": -47
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 14 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -48
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "317",
+    "key": "1ead0000000000000000000000000002:17",
+    "role": "agent",
+    "seq": 17,
+    "started_at": {
+     "$t": -48
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 13 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -49
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "316",
+    "key": "1ead0000000000000000000000000002:16",
+    "role": "agent",
+    "seq": 16,
+    "started_at": {
+     "$t": -49
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 12 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -50
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "315",
+    "key": "1ead0000000000000000000000000002:15",
+    "role": "agent",
+    "seq": 15,
+    "started_at": {
+     "$t": -50
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 11 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -51
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "314",
+    "key": "1ead0000000000000000000000000002:14",
+    "role": "agent",
+    "seq": 14,
+    "started_at": {
+     "$t": -51
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 10 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -52
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "313",
+    "key": "1ead0000000000000000000000000002:13",
+    "role": "agent",
+    "seq": 13,
+    "started_at": {
+     "$t": -52
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 9 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -53
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "312",
+    "key": "1ead0000000000000000000000000002:12",
+    "role": "agent",
+    "seq": 12,
+    "started_at": {
+     "$t": -53
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 8 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -54
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "311",
+    "key": "1ead0000000000000000000000000002:11",
+    "role": "agent",
+    "seq": 11,
+    "started_at": {
+     "$t": -54
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 7 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -55
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "310",
+    "key": "1ead0000000000000000000000000002:10",
+    "role": "agent",
+    "seq": 10,
+    "started_at": {
+     "$t": -55
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 6 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -56
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "309",
+    "key": "1ead0000000000000000000000000002:9",
+    "role": "agent",
+    "seq": 9,
+    "started_at": {
+     "$t": -56
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 5 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -57
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "308",
+    "key": "1ead0000000000000000000000000002:8",
+    "role": "agent",
+    "seq": 8,
+    "started_at": {
+     "$t": -57
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 4 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -58
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "307",
+    "key": "1ead0000000000000000000000000002:7",
+    "role": "agent",
+    "seq": 7,
+    "started_at": {
+     "$t": -58
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 3 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -59
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "306",
+    "key": "1ead0000000000000000000000000002:6",
+    "role": "agent",
+    "seq": 6,
+    "started_at": {
+     "$t": -59
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   },
+   {
+    "artifacts": [],
+    "body": "第 2 张图换成 WebP 了。",
+    "ended_at": {
+     "$t": -60
+    },
+    "home_room": "lead:p1a2b3c4d5e6",
+    "job_id": "305",
+    "key": "1ead0000000000000000000000000002:5",
+    "role": "agent",
+    "seq": 5,
+    "started_at": {
+     "$t": -60
+    },
+    "status": "done",
+    "topic_key": "1ead0000000000000000000000000002",
+    "turn_project_key": "p1a2b3c4d5e6",
+    "ver": {
+     "$ms": 2
+    }
+   }
+  ]
+ },
+ "status": 200,
+ "type": "application/json"
+}

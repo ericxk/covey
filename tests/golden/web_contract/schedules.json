@@ -1,0 +1,112 @@
+{
+ "body": {
+  "at": {
+   "$now": "now_iso"
+  },
+  "data": {
+   "items": [
+    {
+     "created_at": {
+      "$t": -500000
+     },
+     "created_by": "owner",
+     "enabled": true,
+     "id": "1a2b3c4d",
+     "next_at": {
+      "$t": 40000
+     },
+     "paused_why": "",
+     "prompt": "看昨天的图片错误率",
+     "quiet": false,
+     "rule": {
+      "at": "09:00",
+      "days": [],
+      "every": "day",
+      "hours": 0
+     },
+     "rule_text": "每天 09:00",
+     "running": false,
+     "runs": [
+      {
+       "at": {
+        "$t": -46000
+       },
+       "fired_at": {
+        "$t": -45999
+       },
+       "late": false,
+       "missed": 0,
+       "state": "done",
+       "topic_key": "a1000000000000000000000000000011",
+       "why": ""
+      }
+     ],
+     "target": {
+      "gone": true,
+      "key": "a1000000000000000000000000000011",
+      "label": "T11 图片加载提速"
+     },
+     "title": "每日图片巡检",
+     "updated_at": {
+      "$t": -400000
+     }
+    },
+    {
+     "check": {
+      "cwd": "covey",
+      "errors": 0,
+      "last": {
+       "at": {
+        "$t": -120
+       },
+       "found": "not",
+       "said": "文件还没有"
+      },
+      "run": [
+       "test",
+       "-f",
+       "report.json"
+      ],
+      "run_text": "test -f report.json",
+      "when": "ok"
+     },
+     "created_at": {
+      "$t": -300000
+     },
+     "created_by": "butler",
+     "enabled": false,
+     "id": "5e6f7a8b",
+     "next_at": null,
+     "paused_why": "连续失败 3 次",
+     "prompt": "看报告",
+     "quiet": false,
+     "rule": {
+      "at": "",
+      "days": [],
+      "every": "check",
+      "hours": 0,
+      "minutes": 10
+     },
+     "rule_text": "每 10 分钟查一次",
+     "running": false,
+     "runs": [],
+     "title": "压测出结果没有",
+     "updated_at": {
+      "$t": -200000
+     }
+    }
+   ],
+   "limits": {
+    "check": true,
+    "count": 20,
+    "hours_max": 168,
+    "prompt": 4000,
+    "title": 40
+   },
+   "on": true
+  },
+  "rev": "13904769afaa"
+ },
+ "status": 200,
+ "type": "application/json"
+}

@@ -1,0 +1,155 @@
+{
+ "body": {
+  "at": {
+   "$now": "now_iso"
+  },
+  "data": {
+   "at": {
+    "$t": -60
+   },
+   "read_at": {
+    "$t": -50
+   },
+   "refresh": {
+    "at": {
+     "$t": -60
+    },
+    "busy": false,
+    "cooldown": 300
+   },
+   "relogin": [
+    {
+     "name": "账号 C",
+     "source": "agy"
+    }
+   ],
+   "sources": [
+    {
+     "accounts": [
+      {
+       "available_at": {
+        "$t": 5000
+       },
+       "login": "a@example.com",
+       "name": "账号 A",
+       "pools": [
+        {
+         "active": false,
+         "available_at": {
+          "$t": 5000
+         },
+         "key": "main",
+         "label": "主池",
+         "state": "spent",
+         "windows": [
+          {
+           "ceiling": 1,
+           "checked_at": {
+            "$t": -60
+           },
+           "kind": "5h",
+           "label": "5 小时",
+           "left": 0,
+           "resets_at": {
+            "$t": 5000
+           }
+          }
+         ]
+        }
+       ],
+       "probed_at": {
+        "$t": -60
+       },
+       "state": "spent",
+       "topics": 0
+      },
+      {
+       "available_at": null,
+       "login": "b@example.com",
+       "name": "账号 B",
+       "pinned": true,
+       "pools": [
+        {
+         "active": true,
+         "available_at": null,
+         "key": "main",
+         "label": "主池",
+         "pinned": true,
+         "state": "ok",
+         "topics": 2,
+         "windows": [
+          {
+           "kind": "7d",
+           "label": "7 天",
+           "left": 1
+          }
+         ]
+        }
+       ],
+       "state": "ok",
+       "topics": 2
+      }
+     ],
+     "actions": [
+      "use",
+      "pause",
+      "only"
+     ],
+     "collected_at": {
+      "$t": -60
+     },
+     "dry": false,
+     "expand": true,
+     "failing": false,
+     "id": "agy",
+     "kind": "agy",
+     "link": "https://example.com/quota",
+     "low": true,
+     "manual": {
+      "main": {
+       "at": {
+        "$t": -4000
+       },
+       "move": true,
+       "to": "账号 A"
+      }
+     },
+     "mode": "locked",
+     "next_available_at": {
+      "$t": 5000
+     },
+     "only": "账号 B",
+     "pooled": true,
+     "read_at": {
+      "$t": -50
+     },
+     "relogin": [],
+     "rotates": true,
+     "stale": false,
+     "stale_after": 900,
+     "status": "ok",
+     "switch_rule": "reset",
+     "switched": {
+      "main": {
+       "at": {
+        "$t": -3000
+       },
+       "from": "账号 A",
+       "to": "账号 B",
+       "why": "额度用完"
+      }
+     },
+     "title": "官方账号",
+     "total": 2,
+     "ttl": 300,
+     "usable": 1,
+     "warning": "",
+     "why": ""
+    }
+   ]
+  },
+  "rev": "cef37d8078ca"
+ },
+ "status": 200,
+ "type": "application/json"
+}

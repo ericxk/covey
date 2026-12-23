@@ -142,7 +142,7 @@
     "test:perf": "node --import ./scripts/alias.mjs --test scripts/perf-server.test.mjs",
     "test:selfhost-logic": "node --import ./scripts/alias.mjs --test scripts/selfhost-logic.test.mjs",
     "test:selfhost-tls": "npm run build:selfhost:server && node --test scripts/selfhost-tls.test.mjs",
-    "test:selfhost-api": "npm run build:selfhost:server && node --test scripts/selfhost-api.test.mjs",
+    "test:selfhost-api": "npm run build:selfhost:server && node --test scripts/selfhost-api.test.mjs scripts/api-contract.test.mjs",
     "test:groups": "node --import ./scripts/alias.mjs --test scripts/groups.test.mjs",
     "test:harness": "node --import ./scripts/alias.mjs --test scripts/harness-actions.test.mjs",
     "test:provider-name": "node --import ./scripts/alias.mjs --test scripts/provider-name.test.mjs",

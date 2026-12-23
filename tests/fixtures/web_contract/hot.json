@@ -1,0 +1,1166 @@
+{
+ "items": [
+  {
+   "type": "topic",
+   "key": "a1000000000000000000000000000011",
+   "data": {
+    "number": 11,
+    "title": "图片加载提速",
+    "kind": "topic",
+    "project_key": "p1a2b3c4d5e6",
+    "state": "做完",
+    "unseen": false,
+    "updated_at": {
+     "$t": 0
+    },
+    "harness": "claude",
+    "model": "claude-opus-5",
+    "latest": "选第一种缓存策略。",
+    "latest_role": "agent",
+    "round": 3,
+    "started_at": {
+     "$t": -90000
+    },
+    "context": {
+     "used": 88000,
+     "limit": 200000
+    },
+    "running": null,
+    "tone": "done",
+    "board": "done",
+    "view": {
+     "tone": "done",
+     "group": "calm",
+     "pressing": false,
+     "live": false,
+     "unread_result": false,
+     "sort_key": 6
+    },
+    "workspace": "covey",
+    "desk_state": "open",
+    "latest_status": "done",
+    "latest_key": "a1000000000000000000000000000011:3",
+    "latest_job_id": "103",
+    "model_name": "Claude Opus 5",
+    "provider_name": "官方账号",
+    "harness_title": "Claude Code",
+    "gist": {
+     "essence": "把图片首屏加载压到 1 秒内",
+     "goal": "弱网下先看到缩略图",
+     "involves": "图片服务、网页缓存",
+     "related": [
+      12,
+      13
+     ],
+     "changed": "补了弱网数据",
+     "updated_at": {
+      "$t": -4000
+     }
+    },
+    "repos": [
+     {
+      "name": "covey",
+      "mode": "write",
+      "worktree_tail": "covey",
+      "branch": "topic/T11-demo",
+      "rules_read": true
+     },
+     {
+      "name": "docs",
+      "mode": "read",
+      "rules_read": false
+     }
+    ],
+    "branched_from": {
+     "key": "a3000000000000000000000000000013",
+     "number": 13,
+     "title": "缩略图尺寸调研"
+    },
+    "branch": {
+     "state": "exploring",
+     "updated_at": {
+      "$t": -3000
+     },
+     "mode": "next_turn"
+    },
+    "pending_branch_notes": [
+     {
+      "id": "n1",
+      "kind": "merge",
+      "source_key": "a3000000000000000000000000000013",
+      "source_number": 13,
+      "source_title": "缩略图尺寸调研",
+      "preview": "240 像素够用",
+      "text": "结论：240 像素够用，再大看不出差别。",
+      "at": {
+       "$t": -2500
+      }
+     }
+    ],
+    "config": {
+     "model": "claude-opus-5",
+     "effort": "high",
+     "work_mode": "default",
+     "workspace": "covey",
+     "run_mode": "worktree",
+     "pending_switch": {
+      "label": "Codex · gpt-demo",
+      "at": {
+       "$t": -60
+      },
+      "force": false
+     },
+     "source": "project"
+    },
+    "bg_commands": [
+     {
+      "id": "bg-0a1b2c",
+      "kind": "managed",
+      "label": "弱网压测",
+      "command": "python3 bench.py --slow",
+      "log_path": "runs/bench.log",
+      "log_activity": {
+       "exists": true,
+       "size_bytes": 20480,
+       "mtime": {
+        "$t": -40
+       }
+      },
+      "started_at": {
+       "$t": -1000
+      },
+      "state": "running",
+      "timeout_hook_seconds": 3600,
+      "hook_count": 1,
+      "last_hook_at": {
+       "$t": -500
+      },
+      "hook_due_at": {
+       "$t": 2600
+      },
+      "can_stop": true
+     },
+     {
+      "id": "bg-3d4e5f",
+      "kind": "watch",
+      "label": "看上传队列",
+      "command": "tail queue",
+      "log_path": "runs/queue.log",
+      "log_activity": {
+       "exists": false
+      },
+      "started_at": {
+       "$t": -5000
+      },
+      "ended_at": {
+       "$t": -4000
+      },
+      "state": "abnormal",
+      "rc": 1,
+      "end_reason": "进程自己退出",
+      "can_stop": false
+     }
+    ],
+    "bound_schedules": [
+     {
+      "id": "1a2b3c4d",
+      "title": "每日图片巡检",
+      "rule_text": "每天 09:00",
+      "enabled": true,
+      "next_at": {
+       "$t": 40000
+      },
+      "running": true
+     },
+     {
+      "id": "5e6f7a8b",
+      "title": "每周小结",
+      "rule_text": "每周五 18:00",
+      "enabled": false,
+      "next_at": null,
+      "paused_why": "连续失败 3 次"
+     }
+    ],
+    "owner_send": [
+     {
+      "id": "os1",
+      "to": "示例同事",
+      "state": "drafted",
+      "preview": "缩略图方案已经定了",
+      "created_at": {
+       "$t": -700
+      },
+      "link": "https://example.com/m/1",
+      "to_kind": "p2p",
+      "recipient": {
+       "name": "示例同事",
+       "department": "示例部门",
+       "email": "demo@example.com"
+      },
+      "why": "同步结论",
+      "text": "缩略图方案已经定了，240 像素。",
+      "digest": "0a1b2c3d4e5f",
+      "reason": "等确认",
+      "target_open_id": "ou_demo_1",
+      "updated_at": {
+       "$t": -650
+      }
+     },
+     {
+      "id": "os2",
+      "to": "示例群",
+      "state": "choose",
+      "preview": "发到哪个群",
+      "created_at": {
+       "$t": -600
+      },
+      "to_kind": "group",
+      "candidates": [
+       {
+        "index": 1,
+        "name": "示例群一",
+        "department": "示例部门",
+        "email": "group@example.com"
+       },
+       {
+        "index": 2,
+        "name": "示例群二"
+       }
+      ],
+      "placeholders": [
+       "日期"
+      ],
+      "target_chat_id": "oc_demo_1"
+     }
+    ],
+    "session": {
+     "mode": "compact",
+     "threshold": 0.8,
+     "turns": 6,
+     "started_at": {
+      "$t": -90000
+     },
+     "started_why": "新话题",
+     "compactions": 1,
+     "compacted_at": {
+      "$t": -20000
+     },
+     "tokens": 88000,
+     "ended_at": null,
+     "window": 200000,
+     "idle_reset": 86400,
+     "next": {
+      "code": "near_limit",
+      "what": "compact",
+      "when": "after_turn",
+      "before": "到 80% 前",
+      "after": "这一轮结束后"
+     },
+     "metrics": {
+      "cache_hit": 0.92,
+      "delta": 5400,
+      "session_total": 310000,
+      "memory_count": 3
+     },
+     "breakdown": {
+      "estimated": true,
+      "total": 88000,
+      "items": [
+       {
+        "key": "tools",
+        "tokens": 40000,
+        "pct": 45
+       },
+       {
+        "key": "chat",
+        "tokens": 30000,
+        "pct": 34
+       },
+       {
+        "key": "system",
+        "tokens": 8000,
+        "pct": 9
+       },
+       {
+        "key": "rules",
+        "tokens": 6000,
+        "pct": 7
+       },
+       {
+        "key": "thinking",
+        "tokens": 4000,
+        "pct": 5,
+        "residual": true
+       }
+      ]
+     }
+    },
+    "pinned_at": {
+     "$t": -50000
+    },
+    "title_custom": true,
+    "autonomy": "standard",
+    "effective_autonomy": {
+     "level": "standard",
+     "from": "topic",
+     "explicit": true,
+     "why": "话题单独设过",
+     "project_id": "p1a2b3c4d5e6",
+     "words": "标准自主"
+    },
+    "ops": [
+     "steer",
+     "compact"
+    ],
+    "caps": {
+     "switch_mode": "defer_or_force",
+     "requires_bridge_tools": true,
+     "supports_work_mode": true,
+     "allow_question_aside": true,
+     "question_blocks_input": false,
+     "can_collab": true,
+     "config_source": "project"
+    },
+    "actions": [
+     "steer",
+     "questions",
+     "rewind",
+     "compact",
+     "fork",
+     "consult",
+     "butler",
+     "lead",
+     "read_only",
+     "handoff",
+     "subagents",
+     "ask_once",
+     "images",
+     "stop_commands",
+     "policy",
+     "quota",
+     "retry_rate_limited"
+    ],
+    "note_meta": {
+     "rev": "0123456789abcdef",
+     "updated_at": {
+      "$t": -600
+     },
+     "item_count": 3,
+     "unsent_count": 1,
+     "encoding_error": true,
+     "feishu": {
+      "doc_token": "docx_demo_token",
+      "doc_url": "https://example.feishu.cn/docx/demoToken0001",
+      "doc_type": "docx",
+      "doc_title": "图片加载笔记",
+      "last_revision_id": 4,
+      "synced_at": {
+       "$t": -500
+      },
+      "pending_append": 1,
+      "diverged": false
+     }
+    },
+    "panel_refs": [
+     {
+      "plugin_id": "demo-tool",
+      "panel_id": "main",
+      "title": "压测面板",
+      "bundle_sha256": "1ad40878034a0d5ee1293f46c2065d816fc0a8651f9208a5a5c2b93c9f4d4dae",
+      "last_seq": 4,
+      "updated_at": {
+       "$t": -35
+      },
+      "turn_key": "a1000000000000000000000000000011:3",
+      "attention": true,
+      "summary": "P95 820 ms",
+      "read_tools": [
+       "read_metrics"
+      ]
+     }
+    ],
+    "search_artifacts": [
+     "压测曲线.png"
+    ],
+    "search_commits": [
+     "1234abcd"
+    ],
+    "search_repos": [
+     "covey"
+    ],
+    "last_seq": 4,
+    "memory": [
+     {
+      "id": "tm1",
+      "text": "弱网按 3G 算。",
+      "at": {
+       "$t": -80000
+      }
+     }
+    ],
+    "custody": "owner_driven",
+    "custody_at": {
+     "$t": -86000
+    },
+    "failover": {
+     "scope": "topic",
+     "from": "官方账号 A",
+     "to": "官方账号 B",
+     "reason": "rate_limited",
+     "reason_words": "额度用完",
+     "at": {
+      "$t": -3000
+     },
+     "reset_at": {
+      "$t": 9000
+     },
+     "restore_kind": "auto"
+    },
+    "worker_failover": {
+     "from": {
+      "harness": "claude",
+      "model": "claude-opus-5",
+      "effort": "high",
+      "label": "Claude · opus"
+     },
+     "to": {
+      "harness": "codex",
+      "model": "gpt-demo",
+      "effort": "high",
+      "label": "Codex · gpt-demo"
+     },
+     "reason": "server_fault",
+     "reason_words": "服务出错",
+     "auto": true,
+     "at": {
+      "$t": -2000
+     },
+     "job_id": 103
+    }
+   }
+  },
+  {
+   "type": "turn",
+   "key": "a1000000000000000000000000000011:3",
+   "data": {
+    "topic_key": "a1000000000000000000000000000011",
+    "seq": 3,
+    "role": "agent",
+    "status": "done",
+    "body": "选第一种缓存策略，命中率 92%。",
+    "job_id": "103",
+    "started_at": {
+     "$t": -900
+    },
+    "ended_at": {
+     "$t": 0
+    },
+    "artifacts": [],
+    "first_output": {
+     "$t": -880
+    },
+    "last_activity_at": {
+     "$t": 0
+    },
+    "has_steps": true,
+    "total_steps": 3,
+    "steps_count": 3,
+    "tool_steps": 2,
+    "think_steps": 0,
+    "source": "bridge_wake",
+    "auto": true,
+    "auto_wake": {
+     "kind": "bg_exit",
+     "summary": "弱网压测跑完",
+     "detail": "退出码 0"
+    },
+    "stopping": true,
+    "steps": [
+     {
+      "id": "s1",
+      "kind": "read",
+      "label": "读缓存配置",
+      "detail": "cache.json",
+      "started_at": {
+       "$t": -870
+      },
+      "ended_at": {
+       "$t": -860
+      },
+      "status": "done"
+     },
+     {
+      "id": "s2",
+      "kind": "bash",
+      "label": "跑弱网对比脚本",
+      "started_at": {
+       "$t": -200
+      },
+      "ended_at": {
+       "$t": -5
+      },
+      "status": "done"
+     },
+     {
+      "id": "s3",
+      "kind": "write",
+      "label": "写结论",
+      "started_at": {
+       "$t": -4
+      },
+      "ended_at": {
+       "$t": -1
+      },
+      "status": "done"
+     }
+    ],
+    "progress_notes": [
+     {
+      "id": "p1",
+      "at": {
+       "$t": -400
+      },
+      "text": "第一种策略命中率最高"
+     }
+    ],
+    "progress_notes_count": 1,
+    "plan": [
+     {
+      "title": "列候选",
+      "state": "done"
+     },
+     {
+      "title": "搭弱网环境",
+      "state": "done"
+     },
+     {
+      "title": "对比缓存策略",
+      "state": "done"
+     },
+     {
+      "title": "写结论",
+      "state": "done"
+     }
+    ],
+    "seconds": 900,
+    "usage": {
+     "input": 1000,
+     "output": 500,
+     "cache_read": 8000,
+     "total": 9500
+    }
+   }
+  },
+  {
+   "type": "turn",
+   "key": "a1000000000000000000000000000011:4",
+   "data": {
+    "topic_key": "a1000000000000000000000000000011",
+    "seq": 4,
+    "role": "owner",
+    "status": "queued",
+    "body": "跑完顺便出一张图",
+    "job_id": "104",
+    "started_at": null,
+    "ended_at": null,
+    "artifacts": [],
+    "message_id": "om_demo_queued"
+   }
+  },
+  {
+   "type": "topic",
+   "key": "a2000000000000000000000000000012",
+   "data": {
+    "number": 12,
+    "title": "缩略图方案定稿",
+    "kind": "topic",
+    "project_key": "p1a2b3c4d5e6",
+    "state": "在做",
+    "unseen": false,
+    "updated_at": {
+     "$t": 0
+    },
+    "harness": "claude",
+    "model": "claude-opus-5",
+    "latest": "按只发缩略图做",
+    "latest_role": "agent",
+    "round": 1,
+    "started_at": {
+     "$t": -1800
+    },
+    "context": null,
+    "running": null,
+    "tone": "running",
+    "board": "running",
+    "view": {
+     "tone": "running",
+     "group": "running",
+     "pressing": false,
+     "live": true,
+     "unread_result": false,
+     "sort_key": 3
+    },
+    "workspace": "covey",
+    "desk_state": "open",
+    "latest_status": "waiting_user",
+    "latest_key": "a2000000000000000000000000000012:2",
+    "latest_job_id": "121",
+    "custody": "delegated",
+    "custody_at": {
+     "$t": -9000
+    },
+    "joined_at": {
+     "$t": -9000
+    },
+    "progress": {
+     "phase": "等拍板",
+     "waiting": "等定缩略图方案"
+    },
+    "outside": {
+     "title": "会话里开的话题",
+     "chat_type": "p2p",
+     "can_reply_external": true
+    }
+   }
+  },
+  {
+   "type": "question",
+   "key": "q-open-decision",
+   "data": {
+    "topic_key": "a2000000000000000000000000000012",
+    "turn_key": "a2000000000000000000000000000012:2",
+    "state": "answered",
+    "answer": {
+     "0": "只发缩略图（推荐）"
+    },
+    "extras": true,
+    "delegatable": true,
+    "asked_at": {
+     "$t": -1200
+    },
+    "project_key": "p1a2b3c4d5e6",
+    "topic_number": 12,
+    "summary": "缩略图怎么发",
+    "questions": [
+     {
+      "id": "0",
+      "header": "方案",
+      "question": "缩略图怎么发？",
+      "context": "两种方案的流量差三成。",
+      "must_owner": false,
+      "kind": "decision",
+      "multiple": true,
+      "options": [
+       {
+        "label": "只发缩略图（推荐）",
+        "description": "流量最省；不选它首屏多 0.4 秒",
+        "sample": {
+         "kind": "image",
+         "image_id": "0123456789abcdef0123456789abcdef",
+         "w": 1200,
+         "h": 800,
+         "name": "缩略图样张",
+         "caption": "240 像素",
+         "source": "local"
+        }
+       },
+       {
+        "label": "缩略图和原图都发",
+        "description": "细节全",
+        "sample": {
+         "kind": "card",
+         "title": "对比",
+         "lines": [
+          "流量多三成"
+         ],
+         "elements_count": 3
+        }
+       },
+       {
+        "label": "先看样张",
+        "sample": {
+         "kind": "image",
+         "pending": true,
+         "note": "样张还在传",
+         "source": "device"
+        }
+       },
+       {
+        "label": "沿用旧图",
+        "sample": {
+         "kind": "image",
+         "gone": true
+        }
+       },
+       {
+        "label": "都不发",
+        "sample": {
+         "kind": "note",
+         "note": "只留文字"
+        }
+       }
+      ],
+      "decision_pack": {
+       "background": "首屏慢",
+       "expanded_background": "弱网占两成用户",
+       "evidence": "实测 0.9 秒",
+       "cost": "多存一份小图",
+       "plan_url": "https://example.com/plan/1",
+       "plan_title": "缩略图方案"
+      }
+     }
+    ],
+    "source_topic_key": "a2000000000000000000000000000012",
+    "source_topics": [
+     {
+      "topic_key": "a2000000000000000000000000000012",
+      "number": 12,
+      "title": "缩略图方案定稿",
+      "custody": "delegated",
+      "inferred": true,
+      "auto_linked": true
+     }
+    ],
+    "source_topics_omitted": 2,
+    "auto_control": {
+     "state": "stopped",
+     "state_label": "已停下",
+     "can_stop": false,
+     "can_override": true,
+     "override_token": "0a1b2c3d4e5f",
+     "stopped_at": {
+      "$t": -900
+     },
+     "overridden_at": {
+      "$t": -800
+     }
+    },
+    "inline_context": {
+     "custody": "delegated",
+     "project_mode": "project",
+     "topic_title": "缩略图方案定稿",
+     "topic_gist": "定缩略图怎么发",
+     "prev_summary": "尺寸定了 240 像素",
+     "recent_decisions": [
+      "统一用 WebP"
+     ],
+     "escalation": {
+      "by": "lead",
+      "why": "影响流量成本",
+      "context": "负责人倾向只发缩略图",
+      "recommend": "只发缩略图",
+      "if_not": "首屏多 0.4 秒"
+     },
+     "jump": {
+      "topic_key": "a2000000000000000000000000000012",
+      "topic_number": 12,
+      "turn_key": "a2000000000000000000000000000012:2"
+     }
+    },
+    "closed_at": {
+     "$t": 0
+    },
+    "closed_by": "owner"
+   }
+  },
+  {
+   "type": "project",
+   "key": "p1a2b3c4d5e6",
+   "data": {
+    "title": "图片体验",
+    "avatar": "bot-cobalt",
+    "goal": "弱网下 1 秒看到图",
+    "status": "在做",
+    "status_reason": "",
+    "lead_topic_key": "1ead0000000000000000000000000002",
+    "started_at": {
+     "$t": -90000
+    },
+    "topic_keys": [
+     "a1000000000000000000000000000011",
+     "a2000000000000000000000000000012",
+     "a3000000000000000000000000000013",
+     "a8000000000000000000000000000018"
+    ],
+    "updated_at": {
+     "$t": 0
+    },
+    "mode": "project",
+    "memory": [
+     {
+      "id": "m1",
+      "text": "缩略图统一用 WebP。",
+      "kind": "decision",
+      "layer": "decision",
+      "said_by": "owner",
+      "asserted_by": "owner",
+      "recorded_by": "lead",
+      "level": "owner",
+      "applies": {
+       "scope": "project",
+       "when": "生成缩略图时",
+       "except": "动图"
+      },
+      "valid": "active",
+      "by": "owner",
+      "part": "decision",
+      "ref": "R1",
+      "carried": false,
+      "source": "T12",
+      "at": {
+       "$t": -8000
+      },
+      "origin": {
+       "topic_number": 12,
+       "at": {
+        "$t": -8000
+       },
+       "message_id": "om_demo_m1",
+       "question": "用什么格式",
+       "item": "m1",
+       "index": 0,
+       "topic": "a2000000000000000000000000000012",
+       "seq": 1,
+       "job": "120",
+       "quote": "就用 WebP",
+       "chat": "oc_demo_1"
+      }
+     },
+     {
+      "id": "m0",
+      "text": "缩略图用 JPEG。",
+      "layer": "history",
+      "valid": "superseded",
+      "superseded_by": "m1",
+      "at": {
+       "$t": -20000
+      }
+     }
+    ],
+    "library": [
+     {
+      "id": "l1",
+      "topic_number": 13,
+      "kind": "doc",
+      "size": 2048,
+      "name": "尺寸调研.md",
+      "link": "https://example.com/doc/1",
+      "at": {
+       "$t": -6000
+      }
+     }
+    ],
+    "memory_count": 2,
+    "library_count": 1,
+    "background": "图片占首屏流量的六成。",
+    "checklist": [
+     {
+      "id": "c1",
+      "criterion": "弱网首屏 1 秒内出图",
+      "topic": "a1000000000000000000000000000011",
+      "needs": [
+       "c2"
+      ],
+      "evidence": "",
+      "gap": "还差弱网数据",
+      "state": "open",
+      "at": {
+       "$t": -90000
+      },
+      "title": "首屏提速",
+      "waiting_on": "owner",
+      "topics": [
+       "a1000000000000000000000000000011",
+       "a2000000000000000000000000000012"
+      ],
+      "waiting_since": {
+       "$t": -1200
+      }
+     },
+     {
+      "id": "c2",
+      "criterion": "缩略图尺寸有依据",
+      "topic": "a3000000000000000000000000000013",
+      "needs": [],
+      "evidence": "调研报告",
+      "gap": "",
+      "state": "done",
+      "at": {
+       "$t": -90000
+      },
+      "done_at": {
+       "$t": -6000
+      }
+     },
+     {
+      "id": "c3",
+      "criterion": "老图批量转码",
+      "topic": "",
+      "needs": [],
+      "evidence": "",
+      "gap": "磁盘不够",
+      "state": "blocked",
+      "at": {
+       "$t": -70000
+      }
+     },
+     {
+      "id": "c4",
+      "criterion": "支持动图",
+      "topic": "",
+      "needs": [],
+      "evidence": "",
+      "gap": "",
+      "state": "dropped",
+      "at": {
+       "$t": -70000
+      }
+     }
+    ],
+    "milestones": [
+     {
+      "id": "ms1",
+      "at": {
+       "$t": -6000
+      },
+      "kind": "done",
+      "text": "尺寸定了 240 像素"
+     },
+     {
+      "id": "ms2",
+      "at": {
+       "$t": 0
+      },
+      "kind": "done",
+      "text": "缩略图方案定了"
+     }
+    ],
+    "decisions": [
+     {
+      "id": "d1",
+      "at": {
+       "$t": -8000
+      },
+      "kind": "decision",
+      "text": "缩略图统一用 WebP"
+     }
+    ],
+    "actions": [
+     {
+      "id": "a1",
+      "title": "首屏提速",
+      "note": "主线",
+      "items": [
+       "c1"
+      ],
+      "topics": [
+       "a1000000000000000000000000000011"
+      ],
+      "state": "open",
+      "at": {
+       "$t": -90000
+      },
+      "track": "mainline",
+      "next_step": "定缩略图方案",
+      "paused_reason": "等拍板",
+      "mainline": {
+       "running": 1,
+       "last_at": {
+        "$t": -30
+       },
+       "stall_at": {
+        "$t": 7000
+       },
+       "leftovers": [
+        {
+         "topic": "a3000000000000000000000000000013",
+         "kind": "undeployed",
+         "at": {
+          "$t": -6000
+         }
+        }
+       ]
+      }
+     },
+     {
+      "id": "a2",
+      "title": "动图支持",
+      "note": "",
+      "items": [],
+      "topics": [],
+      "state": "dropped",
+      "at": {
+       "$t": -70000
+      },
+      "done_at": {
+       "$t": -60000
+      }
+     }
+    ],
+    "gaps": [
+     {
+      "id": "g1",
+      "thread": "a1",
+      "text": "还没有低端机数据",
+      "at": {
+       "$t": -3000
+      }
+     }
+    ],
+    "note_meta": {
+     "rev": "fedcba9876543210",
+     "updated_at": {
+      "$t": -900
+     },
+     "item_count": 1,
+     "unsent_count": 0,
+     "feishu": {
+      "doc_token": "demoToken0002",
+      "doc_url": "https://example.feishu.cn/wiki/demoToken0002",
+      "doc_type": "wiki",
+      "diverged": true
+     }
+    },
+    "memory_version": "0a1b2c3d",
+    "delegated_count": 3,
+    "owner_driven_count": 1,
+    "autonomy": "trust",
+    "effective_autonomy": {
+     "level": "trust",
+     "from": "project",
+     "explicit": true,
+     "why": "专项单独设过",
+     "project_id": "p1a2b3c4d5e6",
+     "words": "充分信任"
+    },
+    "lead_attention": null
+   }
+  },
+  {
+   "type": "settings",
+   "key": "asks",
+   "data": {
+    "waiting": 0,
+    "stopped": 1,
+    "stuck": 1,
+    "at": {
+     "$t": 0
+    },
+    "waiting_keys": []
+   }
+  }
+ ],
+ "deleted": [
+  {
+   "type": "topic",
+   "key": "a4000000000000000000000000000014"
+  },
+  {
+   "type": "question",
+   "key": "q-aside-1"
+  },
+  {
+   "type": "question",
+   "key": "q-stopped-1"
+  }
+ ],
+ "acks": [
+  {
+   "op_id": "op-stop-0000001",
+   "state": "done",
+   "message": "已停下",
+   "kind": "stop",
+   "data": null
+  },
+  {
+   "op_id": "op-recover-0001",
+   "state": "failed",
+   "message": "这一轮已经重试过了",
+   "kind": "recover",
+   "data": null
+  }
+ ],
+ "ack_items": [
+  {
+   "type": "topic",
+   "key": "a5000000000000000000000000000015",
+   "data": {
+    "number": 15,
+    "title": "清理旧图片",
+    "kind": "topic",
+    "project_key": null,
+    "state": "停住了",
+    "unseen": false,
+    "updated_at": {
+     "$t": 0
+    },
+    "harness": "claude",
+    "model": "claude-opus-5",
+    "latest": "这一轮已经重试过了，没有再试。",
+    "latest_role": "agent",
+    "round": 1,
+    "started_at": {
+     "$t": -4200
+    },
+    "context": null,
+    "running": null,
+    "tone": "stopped",
+    "board": "stopped",
+    "view": {
+     "tone": "stopped",
+     "group": "act",
+     "pressing": true,
+     "live": true,
+     "unread_result": false,
+     "sort_key": 1
+    },
+    "workspace": "covey",
+    "desk_state": "open",
+    "latest_status": "failed",
+    "latest_key": "a5000000000000000000000000000015:2",
+    "latest_job_id": "151",
+    "latest_failure": {
+     "title": "模型服务断开了连接",
+     "detail": "连续 3 次没连上，已停下。",
+     "actions": [
+      "continue",
+      "retry",
+      "diagnose",
+      "split",
+      "switch_model"
+     ],
+     "labels": {
+      "continue": "检查并继续",
+      "retry": "现在重试",
+      "stop_auto_retry": "停止自动重试",
+      "backup": "换备用模型"
+     },
+     "how": {
+      "continue": "recover",
+      "retry": "recover",
+      "switch_model": "switch",
+      "stop_auto_retry": "recover",
+      "backup": "recover"
+     },
+     "auto_retry": {
+      "state": "pending",
+      "at": {
+       "$t": 300
+      },
+      "attempt": 2,
+      "total": 3,
+      "kind": "rate_limited",
+      "now": "retry"
+     },
+     "backup": {
+      "harness": "codex",
+      "model": "gpt-demo",
+      "effort": "high",
+      "label": "Codex · gpt-demo · high",
+      "action": "backup"
+     }
+    }
+   }
+  }
+ ]
+}

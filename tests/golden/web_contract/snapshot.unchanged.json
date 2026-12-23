@@ -1,0 +1,16 @@
+{
+ "body": {
+  "data_rev": {
+   "$id": "[0-9A-Za-z_.-]{1,64}"
+  },
+  "synced_at": {
+   "$now": "now_iso"
+  },
+  "unchanged": true
+ },
+ "status": 200,
+ "type": "application/json",
+ "versus": {
+  "$.data_rev 比 snapshot.compact 的 $.data_rev": "没变"
+ }
+}

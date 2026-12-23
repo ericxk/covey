@@ -8,7 +8,8 @@ temporary path every time, so each left its folders in the real place for good: 
 for them, removed when it ends. ``XDG_STATE_HOME`` and ``XDG_CACHE_HOME`` name it (``own``), so the processes a test starts
 write there too; a test that makes up an environment of its own puts ``own`` in it. Covey passes over a directory on a memory or
 network disk or in a task's own and goes back to the account's home, so each place is tried by asking
-``resolve_local_roots`` itself.
+``resolve_local_roots`` itself. A temporary directory (``TMPDIR``) in the real place, which a Covey topic's shell has, is
+replaced by one in there too: every ``tempfile`` call would be a write into the real place.
 
 ``install`` makes a write that reaches the real directories anyway fail: it raises where it happens, and ``check`` fails the
 test for one that was swallowed or made by a thread. A child process is not watched, only sent elsewhere. A test module that
@@ -72,7 +73,8 @@ def isolate() -> None:
     else:
         # The shortest first: a Unix socket's path, some are in there, is 107 characters at most.
         places = ("/var/tmp", tempfile.gettempdir(), os.environ.get("BRIDGE_TEST_EXEC_TMPDIR"))
-        base = next((base for base in places if base and _used(Path(base) / PREFIX, local_paths)), None)
+        base = next((base for base in places if base and not f"{base}/".startswith(real)
+                     and _used(Path(base) / PREFIX, local_paths)), None)
         if base is None:
             raise RuntimeError("no temporary directory on a disk of this machine's own for the tests' local files: name one "
                                "in BRIDGE_TEST_EXEC_TMPDIR")
@@ -85,6 +87,8 @@ def isolate() -> None:
         directory = Path(tempfile.mkdtemp(prefix="", dir=made))
     own.update(_variables(directory))
     os.environ.update(own)
+    if f"{tempfile.gettempdir()}/".startswith(real):
+        tempfile.tempdir = os.environ["TMPDIR"] = tempfile.mkdtemp(prefix="", dir=directory)
     atexit.register(_leave, made, os.getpid())
 
 

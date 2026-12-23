@@ -23,7 +23,8 @@ What it does (docs/testing.md 批量合入):
   docs, already passed) still runs the modules the map has reading the top-level folders the batch changed (web/ above
   all), which the fingerprint does not cover.
 - The web checks a branch passed at hand-in are not run again where their inputs are the same in the batch (``web_record``:
-  web/'s tree, or the whole tree for the checks that also read the bridge's code, the lock file and node's version).
+  web/'s tree, that and the recorded answers for the self-hosted API test, or the whole tree for the checks that also read
+  the bridge's code; the lock file and node's version).
 - The web checks' node_modules: the worktree's own, else a shared install per lock file under covey-land (SHARED_WEB_DEPS,
   ``npm ci`` once per lock, the latest older one kept).
 - Green: a fast-forward push of the batch to main. Main having moved meanwhile, the batch is moved onto it and
@@ -146,17 +147,22 @@ WEB_BRIDGE_GUARD_PATHS = (
 WEB_BUILD_TEST_FILES = frozenset({
     "scripts/selfhost-api.test.mjs",
     "scripts/selfhost-tls.test.mjs",
+    "scripts/api-contract.test.mjs",
 })
-# A batch that touches the web server (or the contract it shares with the page) also runs its API test against a fresh
-# self-hosted build (``npm run test:selfhost-api``): two branches can each pass alone and still break a query together.
-WEB_SELFHOST_API_PATHS = ("web/server", "web/shared", "web/scripts/selfhost-api.test.mjs")
+# A batch that touches the web server (or what it shares with the page) also runs its API test against a fresh self-hosted
+# build (``npm run test:selfhost-api``): two branches can each pass alone and still break a query together. The same script
+# checks that server against the recorded answers of the web API (WEB_ANSWER_PATHS), so a change to those runs it too.
+WEB_ANSWER_PATHS = ("tests/golden/web_contract", "tests/fixtures/web_contract", "tests/support/web_contract",
+                    "scripts/web_contract.py")
+WEB_SELFHOST_API_PATHS = ("web/server", "web/shared", "web/scripts/selfhost-api.test.mjs", "web/scripts/api-contract.test.mjs",
+                          *WEB_ANSWER_PATHS)
 WEB_SELFHOST_API_SCRIPT = "test:selfhost-api"
 WEB_SELFHOST_API_SECONDS = 900  # The build is most of it: about 3 minutes on a shared disk.
 WEB_TEST_FILE_RE = re.compile(r"(scripts/[A-Za-z0-9._-]+\.test\.mjs)")
-# Web checks that read web/ only (gen-look's look.json, eslint/tsc/stylelint, the self-hosted server's build): the hand-in's
-# result holds for a batch with the same web/ tree. The page's tests also run the bridge's python and read tests/ fixtures:
-# theirs holds for the same whole tree only.
-WEB_ONLY_CHECKS = frozenset({"web_gen_look", "web_lint", "web_selfhost_api"})
+# What a web check's result depends on, a key of ``web_record``: the hand-in's holds for a batch where that is the same.
+# gen-look's look.json and eslint/tsc/stylelint read web/ only, the self-hosted API test web/ and WEB_ANSWER_PATHS. A check
+# not named here (the page's tests, which also run the bridge's python and read tests/ fixtures) depends on the whole tree.
+WEB_CHECK_INPUTS = {"web_gen_look": "web_tree", "web_lint": "web_tree", "web_selfhost_api": "selfhost_api_tree"}
 # The web checks' node_modules shared by every worktree of the clone, under covey-land: <lock file sha256>/node_modules,
 # one `npm ci` per lock file (one at a time, under SHARED_WEB_DEPS/lock), the latest older one kept for branches still on
 # an older main. A topic's own node_modules is not needed, and removing worktrees does not leave hand-ins without one.
@@ -717,7 +723,7 @@ def web_trigger_scope(root: Path, base: str) -> tuple[bool, bool, bool]:
     bridge_changed = bool(
         git("diff", "--name-only", f"{base}...HEAD", "--", *WEB_BRIDGE_GUARD_PATHS, cwd=root, check=False).strip()
     )
-    server_changed = web_changed and bool(
+    server_changed = bool(
         git("diff", "--name-only", f"{base}...HEAD", "--", *WEB_SELFHOST_API_PATHS, cwd=root, check=False).strip()
     )
     return web_changed, bridge_changed, server_changed
@@ -740,7 +746,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
     server_changed = False
     if only is None:
         web_changed, bridge_guard_changed, server_changed = web_trigger_scope(root, base)
-        if not web_changed and not bridge_guard_changed:
+        if not web_changed and not bridge_guard_changed and not server_changed:
             return [], {}, {}, "", "", [], {}
 
     gen_look = web_dir / "scripts" / "gen-look.mjs"
@@ -1176,7 +1182,7 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
             if web_env_err:
                 touched_web = [entry for entry, _ in applied
                                if git("diff", "--name-only", f"{base}...{entry['commit']}", "--",
-                                      "web", *WEB_BRIDGE_GUARD_PATHS, cwd=cwd, check=False).strip()]
+                                      "web", *WEB_BRIDGE_GUARD_PATHS, *WEB_SELFHOST_API_PATHS, cwd=cwd, check=False).strip()]
                 for entry in (touched_web or [entry for entry, _ in applied]):
                     finish(state, entry, "kicked", cwd=cwd, reason="web_env", failed=["web_env"],
                            tail=web_env_err, note=web_env_err)
@@ -1324,11 +1330,13 @@ def start_driver(state: Path, cwd=None) -> None:
 
 
 def web_record(root: Path) -> dict:
-    """What a web check's result depends on at ``root``'s HEAD (WEB_ONLY_CHECKS: ``web_tree``; the others: ``tree``,
-    the whole of it), with the lock file's sha256 and node's version."""
+    """What a web check's result depends on at ``root``'s HEAD (WEB_CHECK_INPUTS; the others: ``tree``, the whole of it),
+    with the lock file's sha256 and node's version."""
     lock = root / "web" / "package-lock.json"
     node = subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip() if shutil.which("node") else ""
+    selfhost_api = git("ls-tree", "HEAD", "--", "web", *WEB_ANSWER_PATHS, cwd=root)
     return {"web_tree": git("rev-parse", "HEAD:web", cwd=root, check=False).strip(),
+            "selfhost_api_tree": hashlib.sha256(selfhost_api.encode()).hexdigest(),
             "tree": git("rev-parse", "HEAD^{tree}", cwd=root).strip(),
             "lock": hashlib.sha256(lock.read_bytes()).hexdigest() if lock.is_file() else "", "node": node}
 
@@ -1345,8 +1353,8 @@ def reusable_web_checks(batch: Path, applied) -> set[str]:
         if not done or (done["node"], done["lock"]) != (here["node"], here["lock"]):
             continue
         for check in done["passed"]:
-            key = "web_tree" if check in WEB_ONLY_CHECKS else "tree"
-            if done[key] == here[key]:
+            key = WEB_CHECK_INPUTS.get(check, "tree")
+            if done.get(key) == here[key]:  # None: queued by a land.py that did not record it.
                 reused.add(check)
     return reused
 
@@ -1419,12 +1427,12 @@ def gate(cwd=None) -> dict | None:
     (``web_record`` and ``passed``), None when none ran."""
     root = Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip())
     base_ref = f"{REMOTE}/{MAIN}"
-    web_changed, bridge_guard_changed, _ = web_trigger_scope(root, base_ref)
+    web_wanted = any(web_trigger_scope(root, base_ref))
     if (not any((root / "tests" / f"{name}.py").is_file() for name in GATE)
             and not (root / "scripts" / "code_taste_check.py").is_file()
             and not (word_list(root) and (root / "scripts" / "privacy_check.py").is_file())
             and not extensions_key(root, cwd)["packages"]
-            and not ((web_changed or bridge_guard_changed) and (root / "web" / "scripts").is_dir())):
+            and not (web_wanted and (root / "web" / "scripts").is_dir())):
         return None
 
     def refuse(failed, repro, later=""):
@@ -1433,7 +1441,7 @@ def gate(cwd=None) -> dict | None:
 
     ran, failed, repro = quick_checks(root, base_ref, cwd)
     if failed:
-        refuse(failed, repro, "; the web checks did not run yet" if web_changed or bridge_guard_changed else "")
+        refuse(failed, repro, "; the web checks did not run yet" if web_wanted else "")
     web_ran, web_failed, web_repro, web_env_err, _, _, _ = run_web_checks(root, base_ref)
     if web_env_err:
         web_failed = {"web_env": web_env_err, **web_failed}

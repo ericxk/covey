@@ -1,0 +1,14 @@
+{
+ "body": {
+  "error": {
+   "code": "BAD_REQUEST",
+   "details": "{\"message\":\"scope 只能是 butler、lead 或 activity\",\"error\":\"Bad Request\",\"statusCode\":400}",
+   "message": "scope 只能是 butler、lead 或 activity",
+   "timestamp": {
+    "$now": "now_ms"
+   }
+  }
+ },
+ "status": 400,
+ "type": "application/json"
+}

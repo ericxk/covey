@@ -1,0 +1,56 @@
+{
+ "body": {
+  "at": {
+   "$now": "now_iso"
+  },
+  "data": {
+   "can_toggle": true,
+   "config_schema": {
+    "order": [
+     "limit"
+    ],
+    "properties": {
+     "limit": {
+      "default": 4,
+      "minimum": 1,
+      "title": "并发",
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "config_values": {
+    "limit": 8
+   },
+   "crash_count_10m": 0,
+   "enabled": true,
+   "id": "demo-tool",
+   "meta": {
+    "capabilities": [
+     "workbench"
+    ],
+    "publisher": "示例",
+    "runtime_kind": "process",
+    "source": "official",
+    "version": "1.2.0"
+   },
+   "name": "示例插件",
+   "pid_alive": true,
+   "secrets": [
+    {
+     "hint": "只显示末尾",
+     "name": "token",
+     "set": true,
+     "title": "令牌"
+    }
+   ],
+   "status": "running",
+   "summary": "压测面板",
+   "uptime_sec": 3600,
+   "v": 81
+  },
+  "rev": "851a3e98db41"
+ },
+ "status": 200,
+ "type": "application/json"
+}

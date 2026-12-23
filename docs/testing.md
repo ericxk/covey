@@ -95,13 +95,13 @@ python3 -B scripts/land.py status                  # 队列、正在跑的一批
   - 本机有配套扩展时跑扩展冒烟（导入和 `test_extension_hooks`）；
   - `scripts/code_taste_check.py --strict` 增量代码品味检查。
 
-  交卷时这几样有一项没过就直接打回，不再往下跑前端检查（报错里写“the web checks did not run yet”）。都过了，而且分支改动了 `web/` 下的文件，再跑前端检查（几分钟）：`gen-look.mjs --check`、核心 `.test.mjs` 用例与 `npm run lint`；改到网页服务端 `web/server/`、前后端共用的 `web/shared/` 或 `selfhost-api.test.mjs` 本身时再加跑 `npm run test:selfhost-api`，它先构建自托管服务端再起真服务，约 3 分钟，两个分支各自都过、合在一起才坏的接口查询靠它拦下。前端检查用的 `node_modules`：worktree 自己有就用自己的；没有就用克隆共用的那份（`covey-land/web-node-modules/<package-lock.json 的 sha256>/node_modules`），临时软链进 `web/`，结束时清理。共用的那份按锁文件各装一次（`npm ci`，约 3–4 分钟，同一时刻只有一个在装，别的等它装完直接用），换了锁文件就再装一份，只留最近用过的两份（新锁文件的和上一份，还没 rebase 的分支用得上）；话题自己不用装，worktree 删了也不影响别人交卷。装不上（比如连不上 npm 源）时才去别的 worktree 里找锁文件对得上的，还找不到就直接报错并写明 `npm ci` 的报错，不静默跳过。前端检查都过了，交卷时把这次的输入（`web/` 的树号、整棵树的树号、锁文件哈希、node 版本）和跑过的项记进队列条目（`web_checks`），驱动复验时用。
+  交卷时这几样有一项没过就直接打回，不再往下跑前端检查（报错里写“the web checks did not run yet”）。都过了，而且分支改到了前端检查管的文件，再跑前端检查（几分钟）。改了 `web/` 的跑：`gen-look.mjs --check`、核心 `.test.mjs` 用例与 `npm run lint`；改到网页服务端 `web/server/`、前后端共用的 `web/shared/`、`selfhost-api.test.mjs` 本身，或[网页接口约定](#网页接口约定对照台)的样本、标准答案和对照代码（只改这些、没改 `web/` 也算）时再加跑 `npm run test:selfhost-api`，它先构建自托管服务端再起真服务，约 3 分钟，两个分支各自都过、合在一起才坏的接口查询靠它拦下。前端检查用的 `node_modules`：worktree 自己有就用自己的；没有就用克隆共用的那份（`covey-land/web-node-modules/<package-lock.json 的 sha256>/node_modules`），临时软链进 `web/`，结束时清理。共用的那份按锁文件各装一次（`npm ci`，约 3–4 分钟，同一时刻只有一个在装，别的等它装完直接用），换了锁文件就再装一份，只留最近用过的两份（新锁文件的和上一份，还没 rebase 的分支用得上）；话题自己不用装，worktree 删了也不影响别人交卷。装不上（比如连不上 npm 源）时才去别的 worktree 里找锁文件对得上的，还找不到就直接报错并写明 `npm ci` 的报错，不静默跳过。前端检查都过了，交卷时把这次的输入（`web/` 的树号、`web/` 加标准答案那几处的指纹、整棵树的树号、锁文件哈希、node 版本）和跑过的项记进队列条目（`web_checks`），驱动复验时用。
   - `drive()` 批合入前以及推 `main` 遇到文件重叠重跑时，也会对整批按同样的先后（品味检查、扩展冒烟、前端检查、全量）重跑，失败时按分支前缀二分定位并打回带错分支。任一项没过就不入队、只打印实际失败项的复现命令，修好提交再交；以前这类问题要等整批全量红了才打回。
 - **队列**在这个克隆共用的 git 目录里（`git rev-parse --git-common-dir` 下的 `covey-land/`，交的提交在 `refs/land/<名字>`），同一克隆的各 worktree 都看得见；成批之前什么都不推。
 - **一批**：同一时刻只有一个驱动（`submit` 发现没有就在后台起一个，队列空了它自己退出）。它把排队的分支按交卷先后 cherry-pick 到最新的 `origin/main` 上，在自己的 worktree（`covey-land/batch`）里整批跑一次全量（地图过期时跑 `build`，地图随这一批刷新一次），失败的模块照 `test_map.py` 的规矩重跑一次。只改地图的提交不带进来，只在地图上冲突时用 `main` 的。
   - **测试记录**：驱动的全量固定记在 `covey-land/test-ledger.jsonl`（模块耗时 `test-map-times.json` 也在旁边），不管是哪个话题的交卷把驱动起起来的。以前驱动沿用交卷话题的测试记录，不同 Harness 的话题测试记录不同，同样的改动有时跳过全量、有时照跑。
   - **跳过全量时补跑读到的模块**：测试记录里同一指纹（`covey/`、`bin/`、`tests/`、`scripts/`、`extensions/` 和文档，见上文）已经全量通过过，`run --full` 会整批跳过；但指纹不含 `web/`（以及 `plugins/`、`formal/` 和仓库根下的文件），只改网页的批以前就这样漏掉了读网页源码的 Python 测试（`test_ui_rules`、`test_privacy_check`、`test_move_modules` 等）。现在跳过时，驱动按地图找出读这一批改动所在顶层目录（根下的文件就是那个文件本身）的模块，用 `run --force` 跑它们，`driver.log` 里记一行跑了哪些；地图读不出来时照跑全量。
-  - **复用交卷时的前端结果**：交卷时前端检查过了的分支，驱动复验时输入没变的项就不再跑，结果里写 `web_reused`，`driver.log` 记一行。`gen-look`、`lint`、`test:selfhost-api` 只读 `web/`，`web/` 的树号、锁文件哈希和 node 版本都一样就复用；核心 `.test.mjs` 用例和视图守卫还会起 Bridge 的 Python、读 `tests/` 下的样例，要整棵树一样才复用。多分支的批只重跑合并后输入变了的那几项，比如一个分支改网页、另一个分支只改 Python，`gen-look` 和 `lint` 复用，核心用例重跑。
+  - **复用交卷时的前端结果**：交卷时前端检查过了的分支，驱动复验时输入没变的项就不再跑，结果里写 `web_reused`，`driver.log` 记一行。锁文件哈希和 node 版本都一样时，`gen-look`、`lint` 只读 `web/`，`web/` 的树号一样就复用；`test:selfhost-api` 还读网页接口约定的样本、标准答案和对照代码，`web/` 和它们都一样才复用；核心 `.test.mjs` 用例和视图守卫还会起 Bridge 的 Python、读 `tests/` 下的样例，要整棵树一样才复用。多分支的批只重跑合并后输入变了的那几项，比如一个分支改网页、另一个分支只改 Python，`gen-look` 和 `lint` 复用，核心用例重跑。
 - **同一分支再交一次**：前一份还在批里时又交了新提交，前一份合入或打回后不再删掉新的队列文件和 `refs/land/<名字>`，也不写结果（话题等的是新那份的结果），`driver.log` 记一行；新那份接着排队成批，已经合入的提交 cherry-pick 时自动跳过。
 - **绿了**快进推 `main`。这期间 `main` 被别人推过、推不上去时，把这一批搬到新的 `main` 上再推（结果里 `moved_onto_newer_main`，这一批的地图提交留给下一批）；新来的提交也改了这一批改的文件时，先在新 `main` 上跑这一批改动选出的测试（`run --diff`）。搬的时候冲突，或者这些测试没过，就从头再成一批。
 - **红了**：先在 `main` 上单独跑失败的模块，`main` 自己也红的算 `main` 的（写进结果的 `mains_own`），这一批照样合入。其余的只跑失败的模块、按分支二分，找出第一个带进失败的分支打回（`kicked`，结果里写着失败的测试），其余重新成批；在那个分支上再跑不出来的失败算负载下的偶发（结果里的 `flaky`），这一批照样合入。和 `main` 或前面的分支冲突的分支也打回（结果里写着冲突的文件）。
@@ -385,7 +385,7 @@ python3 -B scripts/brand_assets.py demo --out /absolute/covey/docs/media --work 
 - 核心测试不按名字引用扩展：测扩展自己行为的用例放在扩展仓；核心里要经扩展钩子才跑的用 `requires_hook`、`require_hook`（`support/__init__.py`），没有提供这个钩子的扩展时跳过。能用 mock 换上假钩子的就换上，带不带扩展都真跑：代答的几组测试经 `support/proxy.py` 的 `fake_sender` 拿发送器，发送器自己怎么发由它的扩展或插件测。`requires_extension`、`require_extension` 要写明包名，给扩展自己的测试用。
 - `@slow`（`support/__init__.py`）只在 `BRIDGE_TESTS_SLOW=1` 时运行，`build` 总是带上。`tests/fixtures/` 是合成或脱敏的线上格式。
 - `support/__init__.py` 装上 `form_transitions.install()`：covey 每写一次启动卡、换配置、回退的表单记录，都拿旧状态和新状态比对 `core/statuses.py` 的 `FORM_TRANSITIONS`，表外的变化让当时的用例失败。测试自己写的记录（调用栈里没有 covey 的帧）不查；子进程里的写入也不查。`BRIDGE_FORM_TRANSITIONS_LOG=<文件>` 把每次变化写成一行 JSON。
-- 测试不写账号真实的 `~/.local/state/covey` 和 `~/.cache/covey`：Covey 按状态目录、数据根的路径给每份日志和缓存单建一个目录，测试的路径每次都是新的，写进去就永远留在那里。`support/__init__.py` 装上 `local_dirs`，每个测试进程有一个自己的目录（`XDG_STATE_HOME`、`XDG_CACHE_HOME` 指过去，子进程跟着继承），跑完删除，被杀掉的一天后由别的测试清掉。本进程里仍有代码在真实目录建目录或打开文件来写，当时的用例失败，异常被吞掉或发生在线程里也一样。测试自己拼一份环境变量（`clear=True`、`env={...}`）时带上 `**local_dirs.own`：守卫看不到子进程里的写入。测试模块不导入 `support`，按模块名直接跑（`cd tests && python3 -m unittest test_x`）时就没有这层隔离；经 `test_map.py` 或 `discover` 跑时，这样的模块（经别的测试模块导入到也算导入了）有用例写了日志或缓存就失败，照提示加上 `from support import local_dirs` 和 `tearDownModule = local_dirs.check`。网页库的 `page/` 不拦：`state/place.py` 有意不读环境变量，用到它的测试自己删。macOS 上 Covey 不读 `XDG_*`，这一条不生效。
+- 测试不写账号真实的 `~/.local/state/covey` 和 `~/.cache/covey`：Covey 按状态目录、数据根的路径给每份日志和缓存单建一个目录，测试的路径每次都是新的，写进去就永远留在那里。`support/__init__.py` 装上 `local_dirs`，每个测试进程有一个自己的目录（`XDG_STATE_HOME`、`XDG_CACHE_HOME` 指过去，子进程跟着继承），跑完删除，被杀掉的一天后由别的测试清掉。临时目录（`TMPDIR`）落在真实目录里时（Covey 话题里的命令行就是，在 `~/.cache/covey/tmp` 下）也一起换到这里，所以在话题里直接跑测试不用另设。本进程里仍有代码在真实目录建目录或打开文件来写，当时的用例失败，异常被吞掉或发生在线程里也一样。测试自己拼一份环境变量（`clear=True`、`env={...}`）时带上 `**local_dirs.own`：守卫看不到子进程里的写入。测试模块不导入 `support`，按模块名直接跑（`cd tests && python3 -m unittest test_x`）时就没有这层隔离；经 `test_map.py` 或 `discover` 跑时，这样的模块（经别的测试模块导入到也算导入了）有用例写了日志或缓存就失败，照提示加上 `from support import local_dirs` 和 `tearDownModule = local_dirs.check`。网页库的 `page/` 不拦：`state/place.py` 有意不读环境变量，用到它的测试自己删。macOS 上 Covey 不读 `XDG_*`，这一条不生效。
 - 等另一个线程或进程的结果时，等结果本身，不在动作返回后立刻断言：目录选择卡 0.15 秒内没等到列表就先显示“正在读取”，列表回来再由后台线程画上，测试用 `PickerCase.act`、`click` 等到画完。
 - 边界上的替身优先于按模块路径打补丁：任务记录写到 `records.state_dir` 再 `records.saved` 读回；CardKit 写用 `FakeCardKit`，不给 `cardkit_api` 打补丁。替身保留原函数签名，参数不对时测试失败。
 - 断言整句界面文字时，从产品模块导入这句话的常量，不在测试里另抄一份；产品里还是行内字面量的，先提成模块常量。
@@ -424,10 +424,39 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 
 网页源码在 `web/`（[网页工作台](web.md)，部署见 `web/README.md`），要 Node 22 及以上。命令（`npm ci`、`npm run lint`、`test:` 开头的各组单测、两种部署的构建）在 `web/README.md` 的「本地开发和检查」。
 
-- 单测用 `node --test`，不连飞书、不连部署平台。`test:selfhost-tls`、`test:selfhost-api` 会先构建自托管服务端，后者再起真服务，走完密钥、登录、会话和公网 HTTPS。
+- 单测用 `node --test`，不连飞书、不连部署平台。`test:selfhost-tls`、`test:selfhost-api` 会先构建自托管服务端，后者再起真服务，走完密钥、登录、会话和公网 HTTPS，并核对[网页接口约定](#网页接口约定对照台)的标准答案。
 - 一键部署脚本有自己的测试（假的 `lark-cli` 和本机 git 仓库），命令也在 `web/README.md`。
 - 数据约定两头对着：Covey 一侧是 `core/web_sync.py`，网页一侧是 `web/shared/`；改了数据约定（字段、操作、版本）两边一起改，并更新 [网页工作台 · 版本一览](web.md#版本一览)。`look.json` 由 `scripts/export_look.py` 导出，词和颜色变了要重新导出。
 - CI（`.github/workflows/ci.yml` 的 `web` 任务）在 `web/` 里跑 `npm ci`、`lint`、全部 `test:*`、`web/scripts/gen-look.mjs` 的 `--check`、一键部署脚本的测试（`npm run check:deploy`），以及两种部署的构建（一键部署的应用 `npm run build:hosted`、自托管 `npm run build:selfhost`）。改了网页，交卷前本地照样把 `lint`、相关的 `test:*` 和两种构建跑过。
+
+### 网页接口约定对照台
+
+现有网页要原样搬到直连服务（`covey/hub`）上，前提是直连服务的回答和现用的自托管服务端一样。对照台把同一批样本喂给两台服务，逐个接口比回答。它覆盖旧页面用到的全部 43 个接口，只用于测试，不改线上任何东西。
+
+```bash
+python3 -B scripts/web_contract.py list                            # 43 个接口、各自的用例、哪些已由直连服务接上
+cd web && npm run build:selfhost:server && cd ..                   # 要问旧服务端就先构建它
+python3 -B scripts/web_contract.py check --target old              # 旧服务端和标准答案对不对得上
+python3 -B scripts/web_contract.py check --target hub --batch 1    # 直连服务到第 1 批为止该答对的，差在哪
+python3 -B scripts/web_contract.py record                          # 重录标准答案
+```
+
+代码在 `tests/support/web_contract/`：
+
+- `registry.py`：43 个接口、每个接口的用例和它归哪一批。旧服务端加删接口而这里没跟上，测试不过；登录、主进程推送这些不逐个比的路由列在 `NOT_COMPARED`，每条写明原因。直连服务接上一个用例，就把它写进 `HUB_SERVES`：写进去的必须和标准答案一处不差，没写进去的要答“没有这个接口”，答别的（200、500、查无此话题）都不过。
+- `tests/fixtures/web_contract/`：样本。`items.json` 是开始时有的（私聊和群聊话题、专项、分组、轮次、问题、协作、设置、额度、用量、插件、面板、图片），`hot.json` 是之后变了的（一轮收尾、问题答了、话题和问题删了、停止和重试的回执），`burst.json` 是一口气变了 61 轮，比增量一次能回的多，`settled.json` 是批 3 起那些写操作的回执。批 3 起的写操作都排在前几批的用例后面跑，接批 1 时答案里没有它们留下的内容。时刻写成离开始多少秒（`{"$t": -300}`），直接写成数的测试不过。
+- `tests/golden/web_contract/`：旧服务端答的标准答案，一个用例一个文件。不要手改，改了样本或旧接口就重录，再看 `git diff` 是不是想要的变化。
+- `rules.py`：怎么规整、怎么比。业务时间换成离开始多少秒后照样比。每次都不同的字段（服务端此刻、编号、增量游标）逐条登记在 `VOLATILE`，先验像不像样再放过。能登记的位置一共就 `tests/test_web_contract.py` 的 `MAY_VARY` 那几个，别的都是页面要看的内容，登记了测试不过。放过的编号看不出该变的变了没有，用例的 `versus` 拿它和先前某次回答比（库有新内容后版本号要变，没有时不变）。
+- `shapes.py`：照 `web/shared/api.interface.ts` 的类型查样本漏带了哪些字段。加了字段而样本没带，测试不过；带不出来的写进 `tests/test_web_contract.py` 的 `NOT_CARRIED` 并说明原因。旧服务端整个原样交出去的几种数据（设置、插件目录等）列在 `PASSED_AS_IS`，不逐个字段查，改查答案里的那一块和样本是不是一模一样。
+- `state_hooks.py`：话题状态在主进程和直连服务各算一遍的地方，和两边现在不一样的情形，都在批 2 并成一份。差别清单只许变短。
+
+直连服务接一批接口时：
+
+1. 在 `servers.py` 的 `HubServer.feed` 里调主进程写页面库的入口（现在它直接报没接上）。不要在测试里另写一份存法。
+2. 实现接口，用 `check --target hub --case <用例>` 逐个对到没有差别。
+3. 把用例写进 `HUB_SERVES`。共用了一处状态计算，就填上 `state_hooks.py` 里那一条的 `hub`，并删掉它在 `KNOWN_DIFFERENCES` 里的行。
+
+`tests/test_web_contract.py` 不需要 Node：它查登记和样本齐不齐，并把每个接口回答里的每个字段依次改成缺失、换类型、换值，要求差异报在原处。旧服务端和标准答案的核对在 `web/scripts/api-contract.test.mjs`，跟着 `npm run test:selfhost-api` 跑；批量合入时，动了旧服务端、样本或标准答案都会触发它。
 
 ### 静态检查
 
