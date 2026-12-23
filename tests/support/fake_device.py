@@ -15,8 +15,6 @@ Test modules call ``cleanup`` last and assert that nothing was left (``[]``).
 """
 from __future__ import annotations
 
-import os
-import signal
 import sys
 import tempfile
 import time
@@ -26,7 +24,7 @@ from covey.core import devices
 from covey.core.device_transport import Attachment, LocalTransport, Unreachable, shim_bytes
 
 from support import REPO
-from support.shim_client import DeviceShim
+from support.shim_client import DEFAULT_DEVICE_PATH, DeviceShim
 
 HARNESS = REPO / "tests" / "support" / "fake_harness.py"
 
@@ -104,7 +102,10 @@ class FakeDevice:
         self.temp = tempfile.TemporaryDirectory()
         self.home = Path(self.temp.name).resolve()
         self.faults = Faults()
-        self.transport = FaultyTransport(self.home, self.faults, hub=hub, env=env)
+        # The system's directories only: a hello that asks for claude or codex must not run this machine's own. A wrapped
+        # one may start a connection that outlives it, which cleanup then counts as left behind and kills.
+        self.transport = FaultyTransport(self.home, self.faults, hub=hub,
+                                         env={"PATH": DEFAULT_DEVICE_PATH, **(env or {})})
         self.shim = DeviceShim(self.home, hub)  # Only for the scan of stray processes and the task directories.
         self.tasks = []
         if push:
@@ -136,9 +137,9 @@ class FakeDevice:
                 killed += 1
         return killed
 
-    def cleanup(self, grace=1.0):
-        """Close the attaches, reap every task spawned through ``spawn``, kill what is left and remove the HOME; the
-        pids that needed killing (empty when the test left nothing behind)."""
+    def cleanup(self, grace=1.0) -> list[str]:
+        """Close the attaches, reap every task spawned through ``spawn``, kill what is left and remove the HOME;
+        ``"pid: cmdline"`` for each process that needed killing (empty when the test left nothing behind)."""
         self.faults.latency, self.faults.fail_count = 0.0, 0
         for connection in self.transport.attachments:
             connection.close(detach=False)
@@ -147,14 +148,6 @@ class FakeDevice:
                 self.transport.call("reap", task=task, grace=grace, patience=30)
             except Exception:  # A task that never started, or whose directory the test removed.
                 pass
-        deadline = time.time() + 3
-        while self.shim.stray_processes() and time.time() < deadline:
-            time.sleep(0.1)
-        left = self.shim.stray_processes()
-        for pid in left:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
+        left = self.shim.sweep_strays()
         self.temp.cleanup()
         return left

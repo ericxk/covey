@@ -24,6 +24,7 @@ from covey.core import device_transport as dt
 from covey.core import device_probe, devices
 from support import REPO, exec_tempdir
 from support.fake_device import FakeDevice
+from support.shim_client import DEFAULT_DEVICE_PATH, DeviceShim
 
 ON = {"COVEY_DEVICES": "1"}
 
@@ -383,8 +384,9 @@ class FakeSsh:
                              '    sys.exit(0 if args[args.index("-O") + 1] in ("check", "exit") else 1)\n'
                              'if "--" not in args:\n    sys.exit(2)\n'
                              'remote = args[args.index("--") + 1]\n'
-                             'os.environ["HOME"] = %r\n'
-                             'sys.exit(subprocess.call(["sh", "-c", remote]))\n' % (sys.executable, str(self.log), str(home)))
+                             'os.environ.update(HOME=%r, PATH=%r)\n'  # Not this machine's claude and codex.
+                             'sys.exit(subprocess.call(["sh", "-c", remote]))\n'
+                             % (sys.executable, str(self.log), str(home), DEFAULT_DEVICE_PATH))
         self.path.chmod(0o755)
 
     def calls(self):
@@ -495,6 +497,58 @@ class LocalTransportTest(DeviceCase):
         self.assertEqual(hello["hub"], "hub1")
         self.assertEqual(hello["tools"]["no-such-tool"], {"found": False})
         self.assertEqual((hello["proto"], hello["min_proto"]), (1, 1))
+
+    def test_hello_isolates_host_path_tools_and_keeps_explicit_device_tools(self):
+        trap_dir = exec_tempdir()
+        self.addCleanup(trap_dir.cleanup)
+        marker = Path(trap_dir.name) / "host-claude-ran"
+        trap = Path(trap_dir.name) / "claude"
+        trap.write_text("#!/bin/sh\necho ran > %r\nexit 99\n" % str(marker))
+        trap.chmod(0o755)
+        if not os.access(trap, os.X_OK):
+            self.skipTest("no directory here where a script may be executed (run through scripts/test_map.py)")
+
+        tool_dir = exec_tempdir()
+        self.addCleanup(tool_dir.cleanup)
+        fake_tool = Path(tool_dir.name) / "claude"
+        fake_tool.write_text("#!/bin/sh\necho 'claude 8.8.8 (device)'\n")
+        fake_tool.chmod(0o755)
+
+        host_path = "%s:%s" % (trap_dir.name, os.environ.get("PATH", ""))
+        with mock.patch.dict(os.environ, {"PATH": host_path}):
+            isolated = FakeDevice()
+            self.addCleanup(lambda: self.assertEqual(isolated.cleanup(), []))
+            self.assertEqual(isolated.transport.hello(("claude",))["tools"]["claude"], {"found": False})
+            self.assertEqual(DeviceShim(isolated.home).call("hello", want=["claude"])["tools"]["claude"], {"found": False})
+
+            ssh_bin = exec_tempdir()
+            self.addCleanup(ssh_bin.cleanup)
+            fake_ssh = FakeSsh(ssh_bin.name, isolated.home)
+            control = short_dir(self)
+            config = devices.parse(config_text(control_dir=str(control / "c")))
+            ssh_transport = devices.open_transport(config, "gpu1", control / "state", ssh=str(fake_ssh.path))
+            ssh_transport.python = sys.executable
+            self.assertEqual(ssh_transport.hello(("claude",))["tools"]["claude"], {"found": False})
+
+            isolated.transport.env["PATH"] = "%s:%s" % (tool_dir.name, isolated.transport.env["PATH"])
+            found = isolated.transport.hello(("claude",))["tools"]["claude"]
+            self.assertEqual((found["found"], found["path"], found["version"]),
+                             (True, str(fake_tool), "claude 8.8.8 (device)"))
+        self.assertFalse(marker.exists(), "simulated device hello must never execute host PATH claude")
+
+    def test_cleanup_reports_stray_process_cmdline(self):
+        device = FakeDevice()
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", "covey-stray-probe-marker"],
+            env=dict(device.transport.env), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.addCleanup(lambda: (proc.kill(), proc.wait()) if proc.poll() is None else None)
+        left = device.cleanup()
+        proc.wait(timeout=5)
+        self.assertEqual(len(left), 1, left)
+        self.assertTrue(left[0].startswith(f"{proc.pid}: "), left)
+        self.assertIn("covey-stray-probe-marker", left[0])
 
     def test_a_shim_that_needs_a_newer_protocol_is_refused(self):
         with mock.patch.object(dt, "PROTO", 0):
@@ -754,7 +808,7 @@ class ChannelFailureTest(unittest.TestCase):
             def remote(self, cmd, shim_path=None):
                 return "echo 'Last login: yesterday'; echo 'motd {'; " + super().remote(cmd, shim_path)
 
-        noisy = Noisy(device.home, hub="hub1")
+        noisy = Noisy(device.home, hub="hub1", env={"PATH": device.transport.env["PATH"]})
         self.assertEqual(noisy.hello(("claude",))["home"], str(device.home))
         device.spawn("t1", device.harness("--stay"))
         link = noisy.attach("t1")

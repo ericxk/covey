@@ -16,6 +16,8 @@ from support import REPO
 from support.checkout import local_checkout
 
 SHIM = REPO / "covey" / "core" / "device_shim.py"  # To read; a device runs the one of local_checkout().
+# Minimal system PATH for simulated devices so hello never runs the host machine's own claude/codex/agy wrappers.
+DEFAULT_DEVICE_PATH = "/usr/bin:/bin"
 
 
 class Reply:
@@ -113,7 +115,7 @@ class DeviceShim:
         self.home, self.hub, self.shim = Path(home), hub, shim or local_checkout() / SHIM.relative_to(REPO)
         self.tasks: list[str] = []
         self.attaches: list[Frames] = []
-        self.env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        self.env = {"HOME": str(self.home), "PATH": DEFAULT_DEVICE_PATH,
                     "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C"}
 
     @property
@@ -184,8 +186,33 @@ class DeviceShim:
                 continue
         return found
 
-    def cleanup(self, grace=1.0) -> list[int]:
-        """Close the attaches, reap every task this shim spawned, kill what is left; the pids that needed that."""
+    def sweep_strays(self) -> list[str]:
+        """Wait briefly for device processes to exit, SIGKILL any still alive, and return ``"pid: cmdline"`` for each."""
+        deadline = time.time() + 3
+        while self.stray_processes() and time.time() < deadline:
+            time.sleep(0.1)
+        left = self.stray_processes()
+        details: list[str] = []
+        for pid in left:
+            try:
+                raw = (Path("/proc") / str(pid) / "cmdline").read_bytes()
+                parts = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+                cmd = " ".join(parts)
+                if not cmd:
+                    cmd = (Path("/proc") / str(pid) / "comm").read_text(encoding="utf-8", errors="replace").strip() or "<empty>"
+            except OSError:
+                cmd = "<exited>"
+            if len(cmd) > 300:
+                cmd = f"{cmd[:300]}… ({len(cmd)} chars)"
+            details.append(f"{pid}: {cmd}")
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return details
+
+    def cleanup(self, grace=1.0) -> list[str]:
+        """Close the attaches, reap every task this shim spawned, kill what is left; ``"pid: cmdline"`` for each."""
         for frames in self.attaches:
             frames.close()
         for task in self.tasks:
@@ -193,13 +220,4 @@ class DeviceShim:
                 self.call("reap", task=task, grace=grace, client_timeout=30)
             except (subprocess.SubprocessError, ValueError):
                 pass
-        deadline = time.time() + 3
-        while self.stray_processes() and time.time() < deadline:
-            time.sleep(0.1)
-        left = self.stray_processes()
-        for pid in left:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
-        return left
+        return self.sweep_strays()
