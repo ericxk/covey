@@ -397,6 +397,16 @@ class NewChecksAndMatrixTest(unittest.TestCase):
         sub_labels = {label for rows in patrol.SCENE_SUBPAGES.values() for _, label, _, _ in rows}
         self.assertTrue(sub_labels <= set(patrol.SUBPAGE_READY))
 
+        # 回归：额度页重构已移除 .mq-fold，daily_ui_patrol.py 与 web_shots.py 均须使用新版 [data-testid=quota-source] / .mq-fold-btn 选择器
+        self.assertNotIn(".mq-fold'", patrol.SCENE_READY["quota"])
+        self.assertNotIn(".mq-fold\"", patrol.SCENE_READY["quota"])
+        self.assertIn("quota-source", patrol.SCENE_READY["quota"])
+        self.assertIn("mq-fold-btn", patrol.SCENE_PREPARE["quota"])
+        self.assertIn("mq-fold-btn", patrol.SCENE_PREPARE_CHECK["quota"][0])
+        self.assertNotIn("'.mq-fold'", patrol.SCENE_PREPARE["quota"])
+        self.assertNotIn("'.mq-fold'", patrol.ws.PREPARE["quota"])
+        self.assertIn("mq-fold-btn", patrol.ws.PREPARE["quota"])
+
     def test_build_raw_model_pattern_falls_back_with_note_on_read_error(self):
         bad_repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, bad_repo)

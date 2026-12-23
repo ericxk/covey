@@ -111,14 +111,16 @@
 .cv .cfg-btn svg{width:14px;height:14px;flex:none}
 .cv .cfg-tx{display:flex;flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap}
 /* 放不下时先截前一段（主目录 x / 仓库 a、b），Harness 和模型名那段留全；只有它自己都放不下才截它 */
-.cv .cfg-where{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.cv .cfg-where{display:inline-flex;align-items:center;flex:0 1 auto;min-width:0;overflow:hidden}
+.cv .cfg-where-tx{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv .cfg-where-sep{flex:none;white-space:pre}
 .cv .cfg-eng{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .cv .cfg-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:30;max-height:min(70dvh,620px);overflow-y:auto;border-radius:var(--ui-r-card);border:0;background:var(--ui-surface);box-shadow:var(--ui-shadow-overlay);padding:12px 12px 0}
 .cv .cfg-head{display:flex;align-items:baseline;gap:10px;padding:0 0 6px;font-size:13px;color:var(--t1)}
 .cv .cfg-head .t3{font-size:12px}
 .cv .cfg-pop .lx-panel{padding:0;border:0;background:transparent}
 /* 放不下时中间那几行滚动，「取消」「确认更换」那一行贴在面板底上：矮屏上选了模型、说明变长也看得见确认（T833，照 fork Wyu981011/covey 的 1ca78f3） */
-.cv .cfg-foot{position:sticky;bottom:0;z-index:1;display:flex;align-items:center;gap:8px;padding:10px 0;border-top:1px solid var(--line);background:var(--s1)}
+.cv .cfg-foot{position:sticky;bottom:0;z-index:1;display:flex;align-items:center;gap:8px;margin:0 -12px;padding:10px 12px;border-top:1px solid var(--line);border-radius:0 0 var(--ui-r-card) var(--ui-r-card);background:var(--s1)}
 .cv .cfg-note{flex:1;min-width:0;font-size:12px;line-height:1.5;color:var(--t3)}
 .cv .cfg-note .bad{color:var(--fail)}
 .cv .cfg-note .warn{color:var(--wait)}
@@ -149,7 +151,7 @@
 .cv .cfg-pop.sheet .st-gr.cfg>.st-cell{min-height:46px;padding:0 4px 0 12px;border-radius:10px}
 .cv .cfg-pop.sheet .st-gr.cfg>.st-cell .lx-l{font-size:13px}
 .cv .cfg-pop.sheet .st-gr.cfg>.st-cell .st-sel,.cv .cfg-pop.sheet .st-gr.cfg>.st-cell .st-one{height:44px;line-height:44px;font-size:16px}
-.cv .cfg-pop.sheet .cfg-foot{margin-top:4px;padding:10px 0 calc(12px + var(--sa-b));gap:10px}
+.cv .cfg-pop.sheet .cfg-foot{margin:4px -16px 0;padding:10px 16px calc(12px + var(--sa-b));border-radius:0;gap:10px}
 .cv .cfg-pop.sheet .cfg-note{font-size:12px}
 .cv .cfg-pop.sheet .cfg-foot .btn{flex:1 1 0;justify-content:center;min-height:var(--hit);height:var(--hit);font-size:14px;border-radius:10px}
 

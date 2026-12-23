@@ -174,7 +174,7 @@
   .cv.m .mq-receipt-undo{min-height:var(--hit);padding:0 var(--sp-3);font-size:var(--fs-ui)}
   .cv.m .mq-receipt-close{width:var(--hit);height:var(--hit);margin-right:calc(var(--sp-2) * -1)}
   .cv.m .mq-strip{padding:var(--sp-3)}
-  .cv.m .mq-strip-jump{min-height:var(--hit);padding:0 var(--sp-3)}
+  .cv.m .mq-strip-jump,.cv.m .mq-strip-more{min-height:var(--hit);padding:0 var(--sp-3)}
   .cv.m .mq-sh{padding:var(--sp-2) var(--sp-3);flex-wrap:wrap}
   .cv.m .mq-sh-trigger{min-height:var(--hit)}
   .cv.m .mq-link,.cv.m .mq-fold-btn,.cv.m .mq-single-guide-btn{display:inline-flex;align-items:center;min-height:var(--hit);padding:0 var(--sp-2)}
@@ -188,7 +188,7 @@
   .cv.m .mq-gauges,.cv.m .mq-dual-row,.cv.m .mq-skel-row{grid-template-columns:minmax(0,1fr);gap:10px}
   .cv.m .mq-dual-row{padding:var(--sp-3)}
   .cv.m .mq-full-fold{min-height:var(--hit);padding:10px var(--sp-3);flex-wrap:wrap}
-  .cv.m :is(.mq-refresh-btn,.mq-strip-jump,.mq-link,.mq-fold-btn,.mq-single-guide-btn,.mq-full-fold,.mq-receipt-undo)::after{content:none}
+  .cv.m :is(.mq-refresh-btn,.mq-strip-jump,.mq-strip-more,.mq-link,.mq-fold-btn,.mq-single-guide-btn,.mq-full-fold,.mq-receipt-undo)::after{content:none}
   /* 手机操作菜单抽屉（每项真高 >= 44px）与切号确认抽屉 */
   .cv.m .mq-sheet-menu-body{display:flex;flex-direction:column;gap:2px;padding:var(--sp-2) var(--sp-4) var(--sp-4)}
   .cv.m .mq-sheet-item{display:flex;align-items:center;gap:var(--sp-2);width:100%;min-height:var(--hit);padding:var(--sp-2) var(--sp-3);

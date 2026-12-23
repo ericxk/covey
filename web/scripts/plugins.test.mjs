@@ -1333,8 +1333,10 @@ test('插件设置页 status 复制命令盒与 390px 窄屏长串防溢出样�
   assert.match(uiLayer, /\.cv \.plg-fr\s*\{[^}]*flex-wrap:\s*wrap/su);
   assert.match(uiLayer, /\.cv \.plg-fv\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/su);
   assert.match(uiLayer, /\.cv \.plg-fv > span:not\(\.plg-dot\)\s*\{[^}]*min-width:\s*0/su);
-  assert.match(phoneLayer, /\.cv\.m \.plg-fv\s*\{[^}]*max-width:\s*100%/su);
-  assert.match(phoneLayer, /\.cv\.m \.plg-fr > \.plg-fl\s*\{[^}]*flex:\s*1 1 120px/su);
+  assert.match(phoneLayer, /\.cv\.m \.plg-fr\s*\{[^}]*flex-direction:\s*column[^}]*align-items:\s*stretch/su);
+  assert.match(phoneLayer, /\.cv\.m \.plg-fr > \.plg-fl\s*\{[^}]*flex:\s*none[^}]*width:\s*100%/su);
+  assert.match(phoneLayer, /\.cv\.m \.plg-fv\s*\{[^}]*max-width:\s*100%[^}]*margin-left:\s*0[^}]*justify-content:\s*flex-start/su);
+  assert.match(phoneLayer, /\.cv\.m \.plg-fv > \.btn\s*\{[^}]*margin-left:\s*auto/su);
   assert.match(phoneLayer, /\.cv\.m \.plg-copy-box\s*\{[^}]*flex-direction:\s*column[^}]*align-items:\s*stretch/su);
 
   const primCss = readFileSync(new URL('../client/src/cv/m/primitives.css', import.meta.url), 'utf8');

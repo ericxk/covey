@@ -1240,6 +1240,33 @@
     gap: 2px;
   }
 
+  @keyframes ps-step-in {
+    from {
+      opacity: 0.2;
+      transform: translateY(4px);
+    }
+  }
+
+  /* 过程卡展开短列表错峰总时长压在 250ms 内（7×15ms+130ms=235ms），首帧不归零透明并关闭 content-visibility 消除桌面空白闪屏 */
+  .cv .ps-slist.ui-stagger {
+    --ui-stagger: 15ms;
+  }
+
+  .cv .ps-slist.ui-stagger > * {
+    animation: ps-step-in 130ms var(--ui-ease) both;
+    animation-delay: calc(var(--i, 0) * var(--ui-stagger));
+  }
+
+  .cv .ps-slist.ui-stagger .ps-srow {
+    content-visibility: visible;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cv .ps-slist.ui-stagger > * {
+      animation: none;
+    }
+  }
+
   /* 工具步骤行 + 动作词 + 等宽浅灰参数芯片（Tool Chips） */
   .cv .ps-srow {
     display: grid;

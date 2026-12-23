@@ -100,7 +100,7 @@ PHONE_ONLY_PAGES = frozenset({"lobby"})
 PLUGIN_OUTBOX_PAGES = frozenset({"plugins", "plugin_detail"})
 FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table", "rules": "#ws-rules", "turns": "#ws-turns"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
-PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
+PREPARE = {"quota": "() => { for (const sec of document.querySelectorAll('[data-testid=quota-source], .mq-sec')) { if (!sec.textContent.includes('Claude 网关')) continue; const btn = sec.querySelector('.mq-fold-btn, .mq-sh-trigger'); if (btn && btn.getAttribute('aria-expanded') !== 'true') btn.click(); } }",
            "cross_project_expanded": "() => document.querySelector('[data-testid=cross-project-toggle]')?.click()",
            # 记忆: 展开待确认建议，让截图直接看到推断全局、放行授权与重复收起审查。
            "memory": "() => { const t = document.querySelector('[data-testid=memory-review-toggle]'); if (t) { t.click(); return; }"

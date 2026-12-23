@@ -113,3 +113,28 @@ test('样式：侧栏话题行屏幕外跳过渲染；手机大厅改用虚拟�
   assert.equal(side['content-visibility'], 'auto');
   assert.match(side['contain-intrinsic-height'] || '', /^auto \d+px$/u);
 });
+
+test('过程卡短列表错峰动效总时长压回 250ms 内且关闭 content-visibility，消除桌面展开 260px 空白闪屏', () => {
+  const css = read('cv/chat-v4.css');
+  const decls = (selector) => {
+    const out = {};
+    postcss.parse(css).walkRules((r) => {
+      if (r.parent?.type === 'atrule' && r.parent.name === 'media') return;
+      if (r.selectors.some((s) => s.replace(/\s+/gu, ' ') === selector)) {
+        r.walkDecls((d) => { out[d.prop] = d.value; });
+      }
+    });
+    return out;
+  };
+  const staggerBox = decls('.cv .ps-slist.ui-stagger');
+  const staggerMs = Number.parseFloat(staggerBox['--ui-stagger'] || 'NaN');
+  assert.ok(Number.isFinite(staggerMs) && staggerMs <= 20, `过程卡步间延迟须 <= 20ms，实测 ${staggerBox['--ui-stagger']}`);
+  const staggerItem = decls('.cv .ps-slist.ui-stagger > *');
+  const durMatch = (staggerItem.animation || '').match(/(\d+(?:\.\d+)?)ms/u);
+  const durMs = durMatch ? Number.parseFloat(durMatch[1]) : NaN;
+  assert.ok(Number.isFinite(durMs) && durMs <= 150, `单行入场动效须 <= 150ms，实测 ${staggerItem.animation}`);
+  // 最多 8 行（下标 0..7）：总时长 <= 250ms，远低于 300ms 上限
+  assert.ok(7 * staggerMs + durMs <= 250, `8 行总错峰时长须 <= 250ms，实测 ${7 * staggerMs + durMs}ms`);
+  assert.equal(decls('.cv .ps-slist.ui-stagger .ps-srow')['content-visibility'], 'visible');
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.cv \.ps-slist\.ui-stagger > \*[\s\S]*?animation:\s*none/u);
+});

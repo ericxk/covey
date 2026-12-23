@@ -134,7 +134,7 @@ test('额度冷却剩余恢复时间与多子池悬停诊断：不破坏既有�
   // Cooling cell preserves absolute recovery clock in `at` and provides remaining duration in `left` and `title`.
   const cell = Q.cellOf(src, src.accounts[0].pools[1], '5h', NOW, src.accounts[0]);
   assert.equal(cell.kind, 'out');
-  assert.equal(cell.at, '12月8日 10:30 恢复');
+  assert.equal(cell.at, '12 月 8 日 10:30 恢复');
   assert.equal(cell.left, '剩约 30 分钟');
   assert.match(cell.title, /剩约 30 分钟/u);
 
@@ -143,7 +143,7 @@ test('额度冷却剩余恢复时间与多子池悬停诊断：不破坏既有�
   const row3p = rows.find((r) => r.pool === '3P');
   assert.ok(row3p);
   assert.equal(row3p.tone, 'off');
-  assert.match(row3p.note, /12月8日 10:30 恢复/u);
+  assert.match(row3p.note, /12 月 8 日 10:30 恢复/u);
   assert.equal(row3p.left, '剩约 30 分钟');
   const display = QS.selectQuotaRowDisplay(row3p);
   assert.match(display.rightText, /剩约 30 分钟/u);

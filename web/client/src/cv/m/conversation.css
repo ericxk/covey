@@ -844,7 +844,9 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    padding: 10px 0 calc(12px + var(--sa-b));
+    margin: 4px -16px 0;
+    padding: 10px 16px calc(12px + var(--sa-b));
+    border-radius: 0;
     justify-content: flex-start;
     gap: 8px;
   }

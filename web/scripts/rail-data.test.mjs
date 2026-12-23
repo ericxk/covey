@@ -88,7 +88,7 @@ test('额度：每个号一行，周剩余；偏紧红，5 小时偏紧另写；
   ]), NOW);
   assert.deepEqual(rows.map((r) => [r.name, r.tone, r.pct, r.h5]), [
     ['A1', 'tight', 8, null], ['A2', 'tight', 60, 10], ['A3', 'off', null, null], ['A4', 'off', null, null], ['A5', 'ok', 87, null]]);
-  assert.match(rows[2].note, /用完.*12月1日 03:02 恢复/u);
+  assert.match(rows[2].note, /用完.*12 月 1 日 03:02 恢复/u);
   assert.equal(rows[3].note, '要重新登录');
 });
 
@@ -120,7 +120,7 @@ test('看板右栏额度分组（U6）：单池来源保持扁平，多池来源
     ['副号', ['Gemini', 'Claude/GPT']],
   ]);
   assert.equal(multi[1].rows[0].tone, 'off');
-  assert.equal(multi[1].rows[0].note, '周用完，12月8日 14:05 恢复');
+  assert.equal(multi[1].rows[0].note, '周用完，12 月 8 日 14:05 恢复');
 });
 
 test('用量一行：近 7 天合计、今天、每天相对高度；没数据不画', () => {

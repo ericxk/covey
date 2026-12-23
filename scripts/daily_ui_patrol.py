@@ -90,14 +90,22 @@ SCENES = {  # name -> (path, what it is called on the card, a conversation page:
 }
 # 场景打开后的确定性交互准备（展开默认折叠的典型态再量），返回是否点中目标按钮
 SCENE_PREPARE = {
-    "quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) { row.click(); return true; } } return false; }",
+    "quota": (
+        "() => { for (const sec of document.querySelectorAll('[data-testid=quota-source], .mq-sec')) { "
+        "if (!sec.textContent.includes('Claude 网关')) continue; "
+        "const btn = sec.querySelector('.mq-fold-btn, .mq-sh-trigger'); "
+        "if (!btn) continue; "
+        "if (btn.getAttribute('aria-expanded') !== 'true') btn.click(); "
+        "return true; } return false; }"
+    ),
     "lead": "() => { const el = document.querySelector('[data-testid=cross-project-toggle]'); if (!el) return false; el.click(); return true; }",
 }
 # 准备动作执行后的 DOM 核验：确保目标展开区真的出现，未出现则记入备注且不把该格算作已查
 SCENE_PREPARE_CHECK = {
     "quota": (
-        "() => [...document.querySelectorAll('.mq-fold')].some((el) => "
-        "el.textContent.includes('Claude 网关') && el.getAttribute('aria-expanded') === 'true')",
+        "() => [...document.querySelectorAll('[data-testid=quota-source], .mq-sec')].some((sec) => "
+        "sec.textContent.includes('Claude 网关') && "
+        "Boolean(sec.querySelector('.mq-fold-btn[aria-expanded=\"true\"], .mq-sh-trigger[aria-expanded=\"true\"]')))",
         "Claude 网关明细未展开",
     ),
     "lead": (
@@ -128,7 +136,7 @@ SCENE_READY = {
     "search": "[data-testid=search-hit]",
     "config": ".st-run-v",
     "autonomy": "[data-testid=autonomy-default-level-seg]",
-    "quota": ".mq-fold",
+    "quota": "[data-testid=quota-source], .mq-sec",
     "plugins": "[data-testid=plugins-page] .plg-li",
 }
 # 紧耦合子页按标签核对真实内容渲染完成（若子页地址失效如 no-such-plugin 会因等不到内容而被拦截）

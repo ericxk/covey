@@ -54,6 +54,7 @@ import {
   reloginLine,
   rotatesOf,
   sharedResetOf,
+  sliceStripAlerts,
   sourceAlert,
   sourceHealthOf,
   sourceInlineHints,
@@ -808,6 +809,7 @@ export const QuotaPanel: React.FC = () => {
   const [switchTarget, setSwitchTarget] = useState<SwitchDialogTarget | null>(null);
   const [dialogErr, setDialogErr] = useState<string>('');
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
+  const [stripExpanded, setStripExpanded] = useState<boolean>(false);
 
   const d: QuotaData | undefined = q.data?.data;
 
@@ -1138,19 +1140,42 @@ export const QuotaPanel: React.FC = () => {
                     {inspect.tone === 'alert' ? '需关注' : '需留意'}{' '}
                     <strong>{inspect.alerts.length} 项</strong>
                   </span>
-                  {inspect.alerts.slice(0, 2).map((item) => (
-                    <button
-                      key={item.sourceId}
-                      type="button"
-                      className={`mq-strip-jump${item.level === 'warn' ? ' is-warn' : ''}`}
-                      title={`${item.title}（${item.badge}）`}
-                      onClick={() => jumpToSource(item.sourceId)}
-                      data-testid={`quota-jump-${item.sourceId}`}
-                    >
-                      <span>{item.title}</span>
-                      <em>{item.badge}</em>
-                    </button>
-                  ))}
+                  {(() => {
+                    const stripAlerts = sliceStripAlerts(inspect.alerts, stripExpanded);
+                    return (
+                      <>
+                        {stripAlerts.shown.map((item) => (
+                          <button
+                            key={item.sourceId}
+                            type="button"
+                            className={`mq-strip-jump${item.level === 'warn' ? ' is-warn' : ''}`}
+                            title={`${item.title}（${item.badge}）`}
+                            onClick={() => jumpToSource(item.sourceId)}
+                            data-testid={`quota-jump-${item.sourceId}`}
+                          >
+                            <span>{item.title}</span>
+                            <em>{item.badge}</em>
+                          </button>
+                        ))}
+                        {stripAlerts.expandable ? (
+                          <button
+                            type="button"
+                            className="mq-strip-more"
+                            aria-expanded={stripExpanded}
+                            title={
+                              stripExpanded
+                                ? '收起其余告警来源'
+                                : `展开其余 ${stripAlerts.hidden.length} 项：${stripAlerts.hidden.map((x) => `${x.title}（${x.badge}）`).join('、')}`
+                            }
+                            onClick={() => setStripExpanded((v: boolean) => !v)}
+                            data-testid="quota-strip-more"
+                          >
+                            {stripExpanded ? '收起' : `+${stripAlerts.hidden.length} 项`}
+                          </button>
+                        ) : null}
+                      </>
+                    );
+                  })()}
                 </>
               ) : (
                 <span>全部 {d.sources.length} 个额度来源状态充裕，没有偏紧窗口</span>

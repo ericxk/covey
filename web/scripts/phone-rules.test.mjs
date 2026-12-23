@@ -886,5 +886,15 @@ test('12-22 真机巡检 5 处排版与插件窄屏表单回归守卫：公共�
   assert.match(readCv('topicText.ts'), /跨专项来信 · /u, '跨专项来信气泡标题须标明「跨专项来信 · 来源专项名」');
   const pluginsCss = readCv('plugins.css');
   assert.match(pluginsCss, /\.cv\.m\s+\.plg-item-ctrl\s*\{[^}]*flex-direction:\s*column[^}]*align-items:\s*stretch/u, '插件详情窄屏表单须纵向全宽对齐');
+  assert.match(pluginsCss, /\.cv\.m\s+\.plg-fr\s*\{[^}]*flex-direction:\s*column[^}]*align-items:\s*stretch/u, '插件详情手机账号与密钥行须纵向全宽左对齐');
+  assert.match(pluginsCss, /\.cv\.m\s+\.plg-fv\s*\{[^}]*margin-left:\s*0[^}]*justify-content:\s*flex-start/u, '插件详情手机账号值不得再缩在右半边悬空');
   assert.doesNotMatch(pluginsCss, /\.cv\.m\s+\.plg-input,\s*\.cv\.m\s+\.plg-select,\s*\.cv\.m\s+\.plg-textarea\s*\{[^}]*max-width:\s*200px/u, '插件详情窄屏输入框不得再被锁死在 200px');
+
+  // 6. 手机换配置抽屉底栏在 @layer phone 同样通栏贴边并保留 16px 对称水平内边距
+  const mConvCss = readCv('m/conversation.css');
+  assert.match(
+    mConvCss,
+    /\.cv\.m\s+\.cfg-pop\.sheet\s+\.cfg-foot\s*\{[^}]*margin:\s*4px\s+-16px\s+0[^}]*padding:\s*10px\s+16px\s+calc\(12px\s*\+\s*var\(--sa-b\)\)[^}]*border-radius:\s*0/u,
+    '手机换配置抽屉底栏须通栏贴边并保留 16px 水平内边距',
+  );
 });

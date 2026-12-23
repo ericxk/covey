@@ -2866,12 +2866,27 @@
     line-height: 20px;
   }
 
+  .cv.m .plg-fr {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: var(--sp-2);
+  }
+
   .cv.m .plg-fr > .plg-fl {
-    flex: 1 1 120px;
+    flex: none;
+    width: 100%;
   }
 
   .cv.m .plg-fv {
     max-width: 100%;
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+
+  .cv.m .plg-fv > .btn {
+    margin-left: auto;
   }
 
   .cv.m .plg-copy-box {

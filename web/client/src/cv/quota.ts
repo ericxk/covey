@@ -1,5 +1,5 @@
 /* 「账号与额度」（数据约定 v42，Covey 推的设置条目 quota）：从条目算出表里每一格写什么、颜色、旧不旧，折起来的来源一行写什么，
- * 侧栏胶囊说什么。纯函数，单测在 scripts/quota.test.mjs。时间都是秒；重置、恢复和读数的时刻都按上海时区写几月几号几点几分（11月27日 03:30）。 */
+ * 侧栏胶囊说什么。纯函数，单测在 scripts/quota.test.mjs。时间都是秒；重置、恢复和读数的时刻都按上海时区写几月几号几点几分（11 月 27 日 03:30）。 */
 import type {
   QuotaAccount,
   QuotaAccountPayload,
@@ -32,13 +32,13 @@ export const quotaOn = (ops: readonly string[] | null | undefined, r: QuotaRespo
 const TZ = 'Asia/Shanghai';
 const STAMP = new Intl.DateTimeFormat('en-US', { timeZone: TZ, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
-/** 一个时刻怎么写：上海时间的几月几号几点几分（11月27日 03:30）。当天、跨天、周窗口一个写法，一眼看清哪天几点
+/** 一个时刻怎么写：上海时间的几月几号几点几分（11 月 27 日 03:30）。当天、跨天、周窗口一个写法，一眼看清哪天几点
  * （用户 11-27：刷新时刻要写几月几号几点几分）；不看运行它的机器在哪个时区；没有是空串 */
 export function whenWords(sec: number): string {
   if (!(sec > 0)) return '';
   const part: Record<string, string> = {};
   for (const p of STAMP.formatToParts(new Date(sec * 1000))) part[p.type] = p.value;
-  return `${part.month}月${part.day}日 ${part.hour}:${part.minute}`;
+  return `${part.month} 月 ${part.day} 日 ${part.hour}:${part.minute}`;
 }
 
 /** “6 小时前”这样的话，悬停说读数多旧 */
@@ -1285,6 +1285,34 @@ export interface InspectionSummary {
   alerts: InspectionAlert[];
   activeSummary: string;
   budgetSummary: string;
+}
+
+/** 顶部 3 秒巡检条默认外露的直达芯片上限；超出部分通过显式「+N 项」展开按钮呈现，绝不静默截尾 */
+export const STRIP_ALERT_PREVIEW = 2;
+
+export interface StripAlertSlice {
+  shown: readonly InspectionAlert[];
+  hidden: readonly InspectionAlert[];
+  expandable: boolean;
+}
+
+export function sliceStripAlerts(
+  alerts: readonly InspectionAlert[],
+  expanded: boolean,
+  limit = STRIP_ALERT_PREVIEW,
+): StripAlertSlice {
+  const cap: number = Math.max(1, limit);
+  if (alerts.length <= cap) {
+    return { shown: alerts, hidden: [], expandable: false };
+  }
+  if (expanded) {
+    return { shown: alerts, hidden: [], expandable: true };
+  }
+  return {
+    shown: alerts.slice(0, cap),
+    hidden: alerts.slice(cap),
+    expandable: true,
+  };
 }
 
 /** 顶部 3 秒巡检条摘要：优先提炼红警/失败来源，次选偏紧/冷却，并附在用轮换账号与预算余额快览 */

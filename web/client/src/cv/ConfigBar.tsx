@@ -237,7 +237,12 @@ export const ConfigBar: React.FC<{
       <span className="t3 cfg-ro" style={{ fontSize: 12 }} title={label ? `${label}（${roWhy}）` : roWhy} aria-label={roWhy} data-ro-why={roWhy}>
         {desktop ? (
           <>
-            {where && engine ? <span className="cfg-where">{where} · </span> : null}
+            {where && engine ? (
+              <span className="cfg-where">
+                <span className="cfg-where-tx">{where}</span>
+                <span className="cfg-where-sep" aria-hidden="true">{' · '}</span>
+              </span>
+            ) : null}
             <span className="cfg-eng">{engine || where}</span>
           </>
         ) : (
@@ -517,7 +522,12 @@ export const ConfigBar: React.FC<{
           <>
             {/* 两段：放不下时先截“仓库 a、b / 工作区 x”，Harness 和模型名留全 */}
             <span className="cfg-tx" title={label}>
-              {where && engine ? <span className="cfg-where">{where} · </span> : null}
+              {where && engine ? (
+                <span className="cfg-where">
+                  <span className="cfg-where-tx">{where}</span>
+                  <span className="cfg-where-sep" aria-hidden="true">{' · '}</span>
+                </span>
+              ) : null}
               <span className="cfg-eng">{engine || where}</span>
             </span>
             {pendingSwitch ? (

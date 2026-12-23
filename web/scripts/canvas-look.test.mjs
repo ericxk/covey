@@ -188,6 +188,17 @@ test('换配置面板放不下时，「取消」「确认更换」那一行贴�
   assert.equal(foot.position, 'sticky');
   assert.equal(foot.bottom, '0');
   assert.equal(foot.background, 'var(--s1)', '贴底时盖住下面滚过去的字');
+  // 底栏通过负外边距通栏贴边、对称水平内边距、底部跟随外圆角裁切，杜绝内嵌异色灰框和 0px 贴边字
+  assert.equal(foot.margin, '0 -12px');
+  assert.equal(foot.padding, '10px 12px');
+  assert.equal(foot['border-radius'], '0 0 var(--ui-r-card) var(--ui-r-card)');
+  const sheetFoot = at(css, '.cv .cfg-pop.sheet .cfg-foot');
+  assert.equal(sheetFoot.margin, '4px -16px 0');
+  assert.match(sheetFoot.padding, /^10px 16px /u);
+  assert.equal(sheetFoot['border-radius'], '0');
   // 面板自己的下内边距归零，留白由贴底的那一行出：不然贴底的行和面板底之间漏一条滚动的字
   assert.match(at(css, '.cv .cfg-pop').padding, / 0$/u);
+  // .cfg-where 内中点分隔符保留显式前后空格，不被 flex 折叠成「仓库 covey ·Antigravity」
+  assert.equal(at(css, '.cv .cfg-where-sep')['white-space'], 'pre');
+  assert.match(readFileSync(join(cv, 'ConfigBar.tsx'), 'utf8'), /className="cfg-where-sep"[^>]*>\{' · '\}<\/span>/u);
 });

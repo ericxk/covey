@@ -77,12 +77,12 @@ test('Covey 推来的条目理成页面要的形状：读不到是 null 不是 0
 });
 
 test('时刻怎么写：上海时间的几月几号几点几分，当天、明天、周窗口、过去的别的天一个写法（主人 11-27）', () => {
-  assert.equal(Q.whenWords(at(19, 5)), '11月26日 19:05');
-  assert.equal(Q.whenWords(at(3, 30, 1)), '11月27日 03:30'); // 不写“明天”、不写周几
-  assert.equal(Q.whenWords(at(8, 0, 2)), '11月28日 08:00');
-  assert.equal(Q.whenWords(at(0, 1, 7)), '12月3日 00:01');
-  assert.equal(Q.whenWords(at(9, 0, 20)), '12月16日 09:00');
-  assert.equal(Q.whenWords(at(22, 0, -1)), '11月25日 22:00');
+  assert.equal(Q.whenWords(at(19, 5)), '11 月 26 日 19:05');
+  assert.equal(Q.whenWords(at(3, 30, 1)), '11 月 27 日 03:30'); // 不写“明天”、不写周几
+  assert.equal(Q.whenWords(at(8, 0, 2)), '11 月 28 日 08:00');
+  assert.equal(Q.whenWords(at(0, 1, 7)), '12 月 3 日 00:01');
+  assert.equal(Q.whenWords(at(9, 0, 20)), '12 月 16 日 09:00');
+  assert.equal(Q.whenWords(at(22, 0, -1)), '11 月 25 日 22:00');
   assert.equal(Q.whenWords(0), '');
   assert.equal(Q.agoWords(NOW - 6 * 3600, NOW), '6 小时前');
   assert.equal(Q.agoWords(NOW - 20, NOW), '刚刚');
@@ -101,28 +101,28 @@ test('leftWords 剩余时长四舍五入进位：不写出“60 分钟”“2 �
 
 test('跨零点、跨月、跨年：几月几号几点几分都是上海的，半夜写 00:00 不写 24:00', () => {
   const sh = (iso) => Date.parse(`${iso}+08:00`) / 1000;
-  assert.equal(Q.whenWords(sh('2026-11-27T00:00:00')), '11月27日 00:00');
-  assert.equal(Q.whenWords(sh('2026-12-01T08:00:00')), '12月1日 08:00');
-  assert.equal(Q.whenWords(sh('2027-01-01T03:00:00')), '1月1日 03:00');
-  assert.equal(Q.whenWords(sh('2026-12-31T23:59:00')), '12月31日 23:59');
-  assert.equal(Q.whenWords(Date.parse('2026-11-26T16:00:00Z') / 1000 + 3720), '11月27日 01:02'); // UTC 还是 26 日，上海已是 27 日
+  assert.equal(Q.whenWords(sh('2026-11-27T00:00:00')), '11 月 27 日 00:00');
+  assert.equal(Q.whenWords(sh('2026-12-01T08:00:00')), '12 月 1 日 08:00');
+  assert.equal(Q.whenWords(sh('2027-01-01T03:00:00')), '1 月 1 日 03:00');
+  assert.equal(Q.whenWords(sh('2026-12-31T23:59:00')), '12 月 31 日 23:59');
+  assert.equal(Q.whenWords(Date.parse('2026-11-26T16:00:00Z') / 1000 + 3720), '11 月 27 日 01:02'); // UTC 还是 26 日，上海已是 27 日
 });
 
 test('用完的格、侧栏胶囊、标题行的读数时刻：同一个写法', () => {
   const s = source();
   const out = (back) => Q.cellOf(s, pool([], { state: 'spent', available_at: back }), '5h', NOW).at;
-  assert.equal(out(at(23, 20)), '11月26日 23:20 恢复');
-  assert.equal(out(at(8, 0, 1)), '11月27日 08:00 恢复');
-  assert.equal(out(at(15, 2, 7)), '12月3日 15:02 恢复');
+  assert.equal(out(at(23, 20)), '11 月 26 日 23:20 恢复');
+  assert.equal(out(at(8, 0, 1)), '11 月 27 日 08:00 恢复');
+  assert.equal(out(at(15, 2, 7)), '12 月 3 日 15:02 恢复');
   const bar = Q.cellOf(s, pool([win('7d', 0.6, { resets_at: at(9, 0, 4) })]), '7d', NOW);
-  assert.equal(bar.at, '11月30日 09:00'); // 没用完：只写重置时刻
+  assert.equal(bar.at, '11 月 30 日 09:00'); // 没用完：只写重置时刻
   const dry = (back) => ({ at: NOW, read_at: NOW, relogin: [], refresh: { at: 0, busy: false, cooldown: 300 },
     sources: [source({ title: 'agy', low: true, dry: true, next_available_at: back })] });
-  assert.equal(Q.capsuleOf(dry(at(8, 0, 1))), 'agy 额度见底 · 11月27日 08:00 恢复');
-  assert.equal(Q.readWords(dry(0)), '11月26日 14:32');
+  assert.equal(Q.capsuleOf(dry(at(8, 0, 1))), 'agy 额度见底 · 11 月 27 日 08:00 恢复');
+  assert.equal(Q.readWords(dry(0)), '11 月 26 日 14:32');
 });
 
-test('恢复时刻与倒计时独享满宽底行：数字等宽、不裁剪“12月31日 15:02 恢复”；手机端单列堆叠；侧栏胶囊时刻整块换行', () => {
+test('恢复时刻与倒计时独享满宽底行：数字等宽、不裁剪“12 月 31 日 15:02 恢复”；手机端单列堆叠；侧栏胶囊时刻整块换行', () => {
   const css = read('quota.css');
   const foot = css.match(/\.cv \.mq-g-foot\s*\{([^}]*)\}/u)?.[1] ?? '';
   assert.ok(foot, 'quota.css 须定义满宽底行 .mq-g-foot');
@@ -140,14 +140,14 @@ test('恢复时刻与倒计时独享满宽底行：数字等宽、不裁剪“12
 test('一格：百分比、细条、时刻；剩余不到 20% 红；用完写“用完”和“几月几号几点几分 恢复”；读不到写“—”', () => {
   const s = source();
   const ok = Q.cellOf(s, pool([win('5h', 0.64, { resets_at: at(19, 5) })]), '5h', NOW);
-  assert.deepEqual([ok.kind, ok.pct, ok.at, ok.tight, ok.stale], ['bar', 64, '11月26日 19:05', false, false]);
+  assert.deepEqual([ok.kind, ok.pct, ok.at, ok.tight, ok.stale], ['bar', 64, '11 月 26 日 19:05', false, false]);
   const week = Q.cellOf(s, pool([win('7d', 0.71, { resets_at: at(9, 0, 1) })]), '7d', NOW);
-  assert.equal(week.at, '11月27日 09:00');
+  assert.equal(week.at, '11 月 27 日 09:00');
   const tight = Q.cellOf(s, pool([win('5h', 0.12)]), '5h', NOW);
   assert.deepEqual([tight.kind, tight.pct, tight.tight], ['bar', 12, true]);
   assert.equal(Q.cellOf(s, pool([win('5h', 0.2)]), '5h', NOW).tight, false); // 正好 20% 不红
   const out = Q.cellOf(s, pool([win('5h', 0, { resets_at: at(17, 10) })], { state: 'spent', available_at: at(17, 10) }), '5h', NOW);
-  assert.deepEqual([out.kind, out.pct, out.at, out.tight], ['out', 0, '11月26日 17:10 恢复', false]);
+  assert.deepEqual([out.kind, out.pct, out.at, out.tight], ['out', 0, '11 月 26 日 17:10 恢复', false]);
   const none = Q.cellOf(s, pool([win('5h', null)]), '5h', NOW);
   assert.deepEqual([none.kind, none.pct, none.at], ['none', null, '']); // 读不到：不画条、不写 0
   assert.equal(Q.cellOf(s, pool([]), '7d', NOW).kind, 'none');
@@ -157,26 +157,26 @@ test('一格：百分比、细条、时刻；剩余不到 20% 红；用完写“
 test('号 state 是用完而读数里没有哪个窗口为 0：写在 5 小时那一列；读数里为 0 的窗口写在它那一列', () => {
   const s = source();
   const spent = pool([], { state: 'spent', available_at: at(17, 10) });
-  assert.equal(Q.cellOf(s, spent, '5h', NOW).at, '11月26日 17:10 恢复');
+  assert.equal(Q.cellOf(s, spent, '5h', NOW).at, '11 月 26 日 17:10 恢复');
   assert.equal(Q.cellOf(s, spent, '7d', NOW).kind, 'none');
   const weekOut = pool([win('5h', 0.6), win('7d', 0, { resets_at: at(9, 0, 2) })], { state: 'spent', available_at: at(9, 0, 2) });
   assert.equal(Q.cellOf(s, weekOut, '5h', NOW).kind, 'bar');
-  assert.equal(Q.cellOf(s, weekOut, '7d', NOW).at, '11月28日 09:00 恢复');
+  assert.equal(Q.cellOf(s, weekOut, '7d', NOW).at, '11 月 28 日 09:00 恢复');
 });
 
 test('旧读数数字灰、悬停说多旧；已重置还没有新读数写“—”；太旧的来源整份写“—”；读取没成功的灰', () => {
   const agy = source({ kind: 'agy', stale_after: 3600 });
   const old = Q.cellOf(agy, pool([win('7d', 0.93, { checked_at: NOW - 6 * 3600, resets_at: at(9, 0, 2) })]), '7d', NOW);
   assert.deepEqual([old.kind, old.stale], ['bar', true]);
-  assert.match(old.title, /6 小时前的读数（11月26日 08:32）/u);
+  assert.match(old.title, /6 小时前的读数（11 月 26 日 08:32）/u);
   assert.equal(Q.cellOf(agy, pool([win('5h', 1, { checked_at: NOW - 600 })]), '5h', NOW).stale, false); // 10 分钟前不算旧
   const reset = Q.cellOf(agy, pool([win('5h', 0.3, { checked_at: at(10), resets_at: at(13) })]), '5h', NOW);
   // 已重置还没有新读数：数字写“—”，时刻那里写“已重置”，悬停说几点重置、重置前剩多少（不再是一格什么都没有）
-  assert.deepEqual([reset.kind, reset.at, reset.title], ['none', '已重置', '11月26日 13:00 已重置，还没有新读数（重置前剩 30%）']);
+  assert.deepEqual([reset.kind, reset.at, reset.title], ['none', '已重置', '11 月 26 日 13:00 已重置，还没有新读数（重置前剩 30%）']);
   const stale = source({ collected_at: NOW - 3000, ttl: 600 });
   const gone = Q.cellOf(stale, pool([win('5h', 0.5, { checked_at: NOW - 3000 })]), '5h', NOW);
   assert.equal(gone.kind, 'none'); // 超过两倍 ttl
-  assert.equal(gone.title, '读数停在 11月26日 13:42（50 分钟前），太旧不显示');
+  assert.equal(gone.title, '读数停在 11 月 26 日 13:42（50 分钟前），太旧不显示');
   const failing = source({ failing: true });
   assert.equal(Q.cellOf(failing, pool([win('5h', 0.5)]), '5h', NOW).stale, true);
 });
@@ -212,7 +212,7 @@ test('折起来的来源：各列取平均，k/n 个能用，有冷却或低额�
   // (78 + 22 + 0 冷却 + 0 要重新登录) / 4：用不了的号按 0，读不到的（A3 的 5 小时）不算
   assert.deepEqual([five.kind, five.pct, five.at], ['bar', 25, '4 个号平均']);
   assert.match(five.title, /^4 个号的5 小时剩余平均：（78\+22\+0\+0）÷ 4 ≈ 25%/u);
-  assert.match(five.title, /按 0 算：A4 冷却中，11月26日 15:00 恢复；A5 要重新登录/u);
+  assert.match(five.title, /按 0 算：A4 冷却中，11 月 26 日 15:00 恢复；A5 要重新登录/u);
   assert.match(five.title, /没算进去：A3 读不到/u);
   const week = Q.avgCell(s, '7d', NOW);
   assert.deepEqual([week.pct, week.at], [30, '5 个号平均']); // (90 + 50 + 10 + 0 + 0) / 5
@@ -237,7 +237,7 @@ test('侧栏胶囊：只在某个来源整体见底或有号要重新登录时�
   assert.equal(Q.capsuleOf(fine), '');
   assert.equal(Q.capsuleOf(null), '');
   const dry = { ...fine, sources: [source({ title: 'agy', low: true, dry: true, next_available_at: at(17, 10) })] };
-  assert.equal(Q.capsuleOf(dry), 'agy 额度见底 · 11月26日 17:10 恢复');
+  assert.equal(Q.capsuleOf(dry), 'agy 额度见底 · 11 月 26 日 17:10 恢复');
   assert.equal(Q.capsuleOf({ ...fine, sources: [source({ title: 'agy', low: true })] }), 'agy 额度见底'); // 能用的号只是剩得少：没有恢复时刻
   const login = { ...fine, relogin: [{ source: '我的 VPS', name: 'V2' }, { source: '我的 VPS', name: 'V3' }, { source: 'agy', name: 'a@example.com' }] };
   assert.equal(Q.capsuleOf(login), '我的 VPS 有 2 个号要重新登录');
@@ -249,7 +249,7 @@ test('侧栏胶囊：只在某个来源整体见底或有号要重新登录时�
   assert.equal(Q.quotaOn(['say', 'quota_refresh'], null), false);
   assert.equal(Q.quotaOn(['say', 'quota_refresh'], { ...r, data: { ...fine, sources: [] } }), false); // 来源都没了：收起
   assert.equal(Q.quotaOn(['say', 'quota_refresh'], r), true);
-  assert.equal(Q.readWords(fine), '11月26日 14:32');
+  assert.equal(Q.readWords(fine), '11 月 26 日 14:32');
   assert.equal(Q.readWords({ ...fine, read_at: 0 }), '');
 });
 
@@ -332,11 +332,11 @@ test('截图那组：用完的号 5 小时按 0 算进平均，两列一个口�
   const five = Q.avgCell(s, '5h', NOW);
   assert.deepEqual([five.pct, five.at], [54, '6 个号平均']); // (100+44+80+0+73+25)/6
   assert.match(five.title, /（100\+44\+80\+0\+73\+25）÷ 6 ≈ 54%/u);
-  assert.match(five.title, /按 0 算：Max-5x-8 周用完，12月1日 03:02 恢复/u);
+  assert.match(five.title, /按 0 算：Max-5x-8 周用完，12 月 1 日 03:02 恢复/u);
   const week = Q.avgCell(s, '7d', NOW);
   assert.deepEqual([week.pct, week.at], [38, '6 个号平均']); // (9+45+75+0+6+90)/6 = 37.5
   assert.match(week.title, /（9\+45\+75\+0\+6\+90）÷ 6/u);
-  assert.equal(Q.usableTitle(s), '现在用不了的号\nMax-5x-8：周用完，12月1日 03:02 恢复');
+  assert.equal(Q.usableTitle(s), '现在用不了的号\nMax-5x-8：周用完，12 月 1 日 03:02 恢复');
 });
 
 test('用不了的号：另一列只是窗口本身的读数，灰、不红，悬停说为什么、平均里按 0；用完那一列照旧写恢复时刻', () => {
@@ -344,9 +344,9 @@ test('用不了的号：另一列只是窗口本身的读数，灰、不红，�
   const a = s.accounts[3];
   const five = Q.cellOf(s, a.pools[0], '5h', NOW, a);
   assert.deepEqual([five.kind, five.pct, five.off, five.tight, five.at], ['bar', 100, true, false, '未开始计时']);
-  assert.match(five.title, /^当前不可用（周用完，12月1日 03:02 恢复），仅展示窗口原始读数，均值按 0 计入/u);
+  assert.match(five.title, /^当前不可用（周用完，12 月 1 日 03:02 恢复），仅展示窗口原始读数，均值按 0 计入/u);
   const week = Q.cellOf(s, a.pools[0], '7d', NOW, a);
-  assert.deepEqual([week.kind, week.at, week.off], ['out', '12月1日 03:02 恢复', false]);
+  assert.deepEqual([week.kind, week.at, week.off], ['out', '12 月 1 日 03:02 恢复', false]);
   assert.equal(Q.accountWarn(s, a, NOW), true);
   // 能用的号不灰；不传号（旧调用）也照旧
   const ok = s.accounts[1];
@@ -360,8 +360,8 @@ test('一格的悬停：同一种窗口都列出来（周、Fable 周），重�
   const week = Q.cellOf(s, a.pools[0], '7d', NOW, a);
   assert.equal(week.pct, 9); // 取剩得最少的
   const lines = week.title.split('\n');
-  assert.equal(lines[0], '周 剩 9%，11月30日 19:59 重置，用到 99% 停派');
-  assert.equal(lines[1], 'Fable 周 剩 56%，11月30日 19:59 重置');
+  assert.equal(lines[0], '周 剩 9%，11 月 30 日 19:59 重置，用到 99% 停派');
+  assert.equal(lines[1], 'Fable 周 剩 56%，11 月 30 日 19:59 重置');
   assert.match(lines[2], /^25 分钟前的读数/u);
   const five = Q.cellOf(s, a.pools[0], '5h', NOW, a);
   assert.deepEqual([five.pct, five.at, five.stale], [100, '未开始计时', true]);
@@ -372,10 +372,10 @@ test('一格的悬停：同一种窗口都列出来（周、Fable 周），重�
 
 test('来源读不到时组名下一行说清楚：读数停在几点和原因；只是上次没读到也说；读得好好的什么都不写', () => {
   assert.equal(Q.sourceAlert(source(), NOW), '');
-  assert.equal(Q.sourceAlert(source({ failing: true, why: 'HTTP 404', collected_at: NOW - 400 }), NOW), '上次读取失败 · HTTP 404，数据停留在 11月26日 14:25');
+  assert.equal(Q.sourceAlert(source({ failing: true, why: 'HTTP 404', collected_at: NOW - 400 }), NOW), '上次读取失败 · HTTP 404，数据停留在 11 月 26 日 14:25');
   assert.equal(Q.sourceAlert(source({ failing: true, why: '连不上：URLError', collected_at: NOW - 3000 }), NOW),
-    '读数停在 11月26日 13:42（50 分钟前） · 连不上：URLError');
-  assert.equal(Q.sourceAlert(source({ collected_at: NOW - 3000 }), NOW), '读数停在 11月26日 13:42（50 分钟前）'); // 没在失败：Covey 没去读（比如 Bridge 停着）
+    '读数停在 11 月 26 日 13:42（50 分钟前） · 连不上：URLError');
+  assert.equal(Q.sourceAlert(source({ collected_at: NOW - 3000 }), NOW), '读数停在 11 月 26 日 13:42（50 分钟前）'); // 没在失败：Covey 没去读（比如 Bridge 停着）
   assert.equal(Q.sourceAlert(source({ failing: true, why: '', collected_at: 0, total: 0 }), NOW), '读取失败');
   assert.equal(Q.groupNote(source({ failing: true, total: 0 }), false), ''); // 原因在 sourceAlert，不重复写“读不到”
   // 服务端：原因只在 failing 时留，最多 60 字
@@ -388,7 +388,7 @@ test('v84 来源自己附带的提醒：warning 灰字一行；降级没说什�
   assert.equal(Q.sourceNotice(source({ status: 'ok', warning: '令牌 1 小时后过期' }), NOW), '令牌 1 小时后过期');
   assert.equal(Q.sourceNotice(source({ status: 'degraded', warning: '' }), NOW), '来源暂时降级');
   assert.equal(Q.sourceNotice(source({ status: 'degraded', warning: '额度接口 503，去控制台看', stale: true, collected_at: NOW - 400 }), NOW),
-    '额度接口 503，去控制台看 · 读数停在 11月26日 14:25');
+    '额度接口 503，去控制台看 · 读数停在 11 月 26 日 14:25');
   // 红字已经说了几点、原因的：不再重复
   assert.equal(Q.sourceNotice(source({ status: 'error', failing: true, why: 'HTTP 401', warning: 'HTTP 401', stale: true }), NOW), '');
   assert.equal(Q.sourceNotice(source({ status: 'error', failing: true, why: 'HTTP 401', warning: '个人密钥过期，换一个', stale: true }), NOW),
@@ -426,12 +426,12 @@ test('日窗口（每个模型一份每日额度）：一格照样写剩余、�
   const s = source({ kind: 'command', pooled: false, expand: true });
   const day = (left, over = {}) => ({ kind: 'day', label: '今日', left, resets_at: at(0, 0, 1), checked_at: NOW - 60, ...over });
   const ok = Q.cellOf(s, pool([day(0.6)]), 'day', NOW);
-  assert.deepEqual([ok.kind, ok.pct, ok.at, ok.tight], ['bar', 60, '11月27日 00:00', false]);
-  assert.match(ok.title, /^今日 剩 60%，11月27日 00:00 重置/u);
+  assert.deepEqual([ok.kind, ok.pct, ok.at, ok.tight], ['bar', 60, '11 月 27 日 00:00', false]);
+  assert.match(ok.title, /^今日 剩 60%，11 月 27 日 00:00 重置/u);
   const spent = pool([day(0)], { state: 'spent', available_at: at(0, 0, 1) });
   const out = Q.cellOf(s, spent, 'day', NOW);
-  assert.deepEqual([out.kind, out.at], ['out', '11月27日 00:00 恢复']);
-  assert.equal(Q.offWords(acct('m', [spent], { state: 'spent', available_at: at(0, 0, 1) }), spent), '今日额度用完，11月27日 00:00 恢复');
+  assert.deepEqual([out.kind, out.at], ['out', '11 月 27 日 00:00 恢复']);
+  assert.equal(Q.offWords(acct('m', [spent], { state: 'spent', available_at: at(0, 0, 1) }), spent), '今日额度用完，11 月 27 日 00:00 恢复');
   // 只有日窗口、读数里也没写哪个用完：写在日那一列，不写到它没有的 5 小时
   const bare = pool([day(null)], { state: 'spent', available_at: at(0, 0, 1) });
   assert.equal(Q.cellOf(s, bare, 'day', NOW).kind, 'out');
@@ -497,7 +497,7 @@ test('额度页细节收口：同池伴生窗口耗尽标灰受限、红点与�
   assert.equal(five.pct, 100);
   assert.equal(five.off, true);
   assert.equal(five.tight, false);
-  assert.match(five.title, /^同池周用完，11月28日 12:00 恢复，当前受限/u);
+  assert.match(five.title, /^同池周用完，11 月 28 日 12:00 恢复，当前受限/u);
 
   // 全部可用但有账号低于 20% 且有账号待读时，行内补充解释红点与均值分母差异
   const gw = source({
@@ -723,7 +723,7 @@ test('方案 A 三态模式条：自动态取最近 switched 记录、手动指�
   const bSw = QS.selectQuotaSourceControls(ops, autoSwitched).modeBar;
   assert.equal(bSw.switched.from, '副号');
   assert.equal(bSw.switched.to, '主号');
-  assert.equal(bSw.switched.atText, '11月26日 13:40');
+  assert.equal(bSw.switched.atText, '11 月 26 日 13:40');
   assert.equal(bSw.switched.why, '触发 429 冷却');
 
   const manual = agyPool({
@@ -771,7 +771,7 @@ test('方案 A 账号行 6 态短标签、池级标记与冷却格口径', () =>
   assert.equal(stCool.dot, 'amberdot');
   const coolCell = Q.cellOf(sAuto, coolingAcct.pools[0], '5h', NOW, coolingAcct);
   assert.equal(coolCell.cool, true);
-  assert.equal(coolCell.at, '11月26日 15:00 再查');
+  assert.equal(coolCell.at, '11 月 26 日 15:00 再查');
 
   const sManual = agyPool({
     mode: 'manual',
@@ -889,7 +889,7 @@ test('切号回归：浮层重渲染防重置、耗尽/冷却不可切、无损�
   assert.equal(bSpent.blocked, true);
   assert.equal(bSpent.blockReason, 'spent');
   assert.equal(bSpent.low, false);
-  assert.equal(bSpent.recoverAt, '11月26日 23:00');
+  assert.equal(bSpent.recoverAt, '11 月 26 日 23:00');
   const bLow = Q.groupQuotaBrief(srcSpent, mixedAcc, '3p', NOW);
   assert.equal(bLow.blocked, false);
   assert.equal(bLow.low, true);
@@ -897,7 +897,7 @@ test('切号回归：浮层重渲染防重置、耗尽/冷却不可切、无损�
   const bCool = Q.groupQuotaBrief(srcSpent, coolAcc, 'gemini', NOW);
   assert.equal(bCool.blocked, true);
   assert.equal(bCool.blockReason, 'cooling');
-  assert.equal(bCool.recoverAt, '11月26日 15:30');
+  assert.equal(bCool.recoverAt, '11 月 26 日 15:30');
   const groups = Q.sourceGroupsOf(srcSpent);
   // 副号 Gemini 已耗尽、3p 未在用且低额度可切 -> 默认选 3p 避开耗尽组
   assert.equal(Q.pickDefaultSwitchGroup(srcSpent, mixedAcc, groups, NOW), '3p');
@@ -993,8 +993,8 @@ test('方案 A 平铺节奏仪表条列：4 档水位着色、共享重置时刻
   assert.equal(Q.cellToneOf(mkBar(49)), 'warn');
   assert.equal(Q.cellToneOf(mkBar(20)), 'warn');
   assert.equal(Q.cellToneOf(mkBar(19)), 'critical');
-  assert.equal(Q.cellToneOf({ kind: 'out', pct: 0, at: '12月31日 15:02 恢复', stale: false, tight: false, off: false, title: '' }), 'spent');
-  assert.equal(Q.cellToneOf({ kind: 'out', cool: true, pct: 0, at: '12月31日 15:02 再查', stale: false, tight: false, off: false, title: '' }), 'cooling');
+  assert.equal(Q.cellToneOf({ kind: 'out', pct: 0, at: '12 月 31 日 15:02 恢复', stale: false, tight: false, off: false, title: '' }), 'spent');
+  assert.equal(Q.cellToneOf({ kind: 'out', cool: true, pct: 0, at: '12 月 31 日 15:02 再查', stale: false, tight: false, off: false, title: '' }), 'cooling');
   assert.equal(Q.cellToneOf(mkBar(90, { off: true })), 'off');
   assert.equal(Q.cellToneOf({ kind: 'none', pct: null, at: '', stale: false, tight: false, off: false, title: '' }), 'none');
 
@@ -1020,7 +1020,7 @@ test('方案 A 平铺节奏仪表条列：4 档水位着色、共享重置时刻
   });
   assert.equal(Q.isBudgetPairSource(budgetNew, ['day']), true);
   assert.equal(Q.cellOf(budgetNew, budgetNew.accounts[0].pools[0], 'day', NOW, budgetNew.accounts[0]).detail, '已用¥2058');
-  assert.equal(Q.sharedResetOf(budgetNew, ['day'], NOW), '11月27日 00:00');
+  assert.equal(Q.sharedResetOf(budgetNew, ['day'], NOW), '11 月 27 日 00:00');
   // 常规窗口名不重复显示在 detail
   const normalDay = source({ id: 'm', kind: 'command', pooled: false, accounts: [acct('m1', [pool([dayWin(0.8, '今日')])])] });
   assert.equal(Q.cellOf(normalDay, normalDay.accounts[0].pools[0], 'day', NOW, normalDay.accounts[0]).detail, undefined);
@@ -1058,7 +1058,7 @@ test('方案 A 平铺节奏仪表条列：4 档水位着色、共享重置时刻
   const partModels = Q.partitionFlatAccounts(modelPool, ['day'], NOW);
   assert.deepEqual(partModels.visible.map((a) => a.name), ['model-pro']);
   assert.equal(partModels.foldedFull.length, 6);
-  assert.equal(Q.sharedResetOf(modelPool, ['day'], NOW), '11月27日 00:00');
+  assert.equal(Q.sharedResetOf(modelPool, ['day'], NOW), '11 月 27 日 00:00');
 
   // 满额项不超过 3 项时不收敛，全部直接露在外面
   const flatSmall = mkFlat('token-pool', [['a', 0.45], ['b', 1], ['c', 1], ['d', 1]]);
@@ -1209,4 +1209,42 @@ test('回归 M2：顶部 3 秒巡检直达钮在 390px 窄屏与超长来源名�
   // 按钮本身提供 title，长标题被省略号收起时桌面悬停仍可读全名
   const qtsx = read('Quota.tsx');
   assert.match(qtsx, /className=\{`mq-strip-jump[\s\S]{0,220}title=/u);
+});
+
+test('回归 M3：顶部 3 秒巡检条超过 2 项告警不静默截尾，提供 +N 项展开与收起入口且双端样式合规', () => {
+  const alerts = [
+    { sourceId: 's1', title: 'Claude 网关', level: 'critical', badge: '已用完' },
+    { sourceId: 's2', title: '模型额度', level: 'critical', badge: '已用完' },
+    { sourceId: 's3', title: '团队额度', level: 'error', badge: '读取失败' },
+  ];
+  // <= 2 项时全部直出，不出现多余展开钮
+  const two = Q.sliceStripAlerts(alerts.slice(0, 2), false);
+  assert.equal(two.shown.length, 2);
+  assert.equal(two.hidden.length, 0);
+  assert.equal(two.expandable, false);
+
+  // 3 项默认折叠：先露出 2 项 + 显式标出剩余 1 项，不静默丢弃
+  const collapsed = Q.sliceStripAlerts(alerts, false);
+  assert.deepEqual(collapsed.shown.map((x) => x.sourceId), ['s1', 's2']);
+  assert.deepEqual(collapsed.hidden.map((x) => x.sourceId), ['s3']);
+  assert.equal(collapsed.expandable, true);
+
+  // 展开后全部 3 项可见，仍保留收起能力
+  const expanded = Q.sliceStripAlerts(alerts, true);
+  assert.deepEqual(expanded.shown.map((x) => x.sourceId), ['s1', 's2', 's3']);
+  assert.equal(expanded.hidden.length, 0);
+  assert.equal(expanded.expandable, true);
+
+  const qtsx = read('Quota.tsx');
+  assert.doesNotMatch(qtsx, /inspect\.alerts\.slice\(0,\s*2\)/u, '巡检条禁止写死 slice(0, 2) 静默截尾');
+  assert.match(qtsx, /sliceStripAlerts\(inspect\.alerts,\s*stripExpanded\)/u);
+  assert.match(qtsx, /data-testid="quota-strip-more"/u);
+  assert.match(qtsx, /\+\$\{stripAlerts\.hidden\.length\} 项/u);
+
+  const tcss = read('tags.css');
+  assert.ok(tcss.includes('.mq-strip-more'), 'tags.css 须登记 .mq-strip-more 防折行压缩');
+  const mcss = read('m/board-settings.css');
+  assert.match(mcss, /\.cv\.m \.mq-strip-jump,\.cv\.m \.mq-strip-more\{min-height:var\(--hit\)/u);
+  const qcss = read('quota.css');
+  assert.doesNotMatch(qcss.replace(/\/\*[\s\S]*?\*\//gu, ''), /#[0-9a-fA-F]{3,8}\b/u);
 });

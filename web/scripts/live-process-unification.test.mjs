@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as TT from '../client/src/cv/topicText.ts';
+import * as FMT from '../client/src/cv/format.ts';
 import * as PS from '../client/src/cv/processStream.ts';
 import * as F from '../client/src/cv/scrollFollow.ts';
 import { runningNow, turnView } from '../server/modules/workbench/workbench.snapshot.ts';
@@ -37,7 +38,7 @@ test('首包前等待态与静默超 3 分钟提醒：实时态提示等待回�
     { headline: '正在等待模型回应', waitSub: '', stuck: false },
   );
 
-  // 2. 同步新鲜且首包前真静默满 3 分钟（293 秒）：保留等待提示 + 柔和静默提醒 + stuck=true
+  // 2. 同步新鲜且首包前真静默满 3 分钟（293 秒 = 4 分 53 秒）：向下取整为 4 分钟，不超实际总耗时
   assert.deepEqual(
     TT.liveCardPresentation({
       stopping: false,
@@ -51,7 +52,30 @@ test('首包前等待态与静默超 3 分钟提醒：实时态提示等待回�
       snapLive: true,
       syncedAt: 1290,
     }),
-    { headline: '正在等待模型回应', waitSub: '已静默 5 分钟，仍未收到首包', stuck: true },
+    { headline: '正在等待模型回应', waitSub: '已静默 4 分钟，仍未收到首包', stuck: true },
+  );
+
+  // 2b. 回归：9 分 54 秒（594 秒）向下取整为「已静默 9 分钟」，不四舍五入成 10 分钟与过程秒表 9 分 54 秒穿帮
+  assert.equal(FMT.fmtDur(594), '9 分 54 秒');
+  assert.equal(FMT.waitText(594), '9 分钟');
+  assert.equal(FMT.waitText(300), '5 分钟');
+  assert.equal(FMT.waitText(3590), '59 分钟');
+  assert.equal(FMT.waitText(3600), '1 小时');
+  assert.equal(FMT.waitText(86400), '1 天');
+  assert.deepEqual(
+    TT.liveCardPresentation({
+      stopping: false,
+      stepHeadline: '',
+      note: null,
+      phase: '',
+      hasOutput: false,
+      startedAt: 1000,
+      lastActivityAt: 1000,
+      now: 1594,
+      snapLive: true,
+      syncedAt: 1590,
+    }),
+    { headline: '正在等待模型回应', waitSub: '已静默 9 分钟，仍未收到首包', stuck: true },
   );
 
   // 3. boot 缓存态（snapLive=false）不做基于旧时间戳的静默或同步延迟提醒
