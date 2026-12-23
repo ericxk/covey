@@ -865,6 +865,93 @@ class DiagnoseTests(Case):
         with mock.patch("covey.core.paths.data_home", return_value=Path("/absolute/own")):
             self.assertEqual(doctor.data_home_of({}, Path("/absolute/root")), Path("/absolute/own"))
 
+    def test_release_lag_maps_receipt_modes_to_executable_installer_cli_modes(self):
+        import io
+        import re
+        import shlex
+        from types import SimpleNamespace
+        from covey.core import extensions
+        from covey.service import install
+        from covey.service.manager import process_identity, register, save
+
+        # Core receipt mapping table only targets valid CLI --mode choices accepted by covey_service_install.py.
+        self.assertLessEqual(set(install.RECEIPT_INSTALL_MODES.values()), set(install.CORE_INSTALL_MODES))
+        core_parser, _, _ = install.build_parser(hosting=None)
+        for receipt_mode, expected_cli in (
+            ("systemd-user", "systemd"),
+            ("launchd", "launchd"),
+            ("cron", "cron"),
+            ("login-watchdog", "login-watchdog"),
+            ("manager", "manager"),
+        ):
+            mapped = install.install_mode_for(receipt_mode, hosting=None)
+            self.assertEqual(mapped, expected_cli)
+            parsed = core_parser.parse_args(["--root", str(self.root), "--mode", mapped])
+            self.assertEqual(parsed.mode, expected_cli)
+
+        # Extension receipt mode "<mode>-python-hook", hyphen-prefix match, and RECEIPT_MODES hook map.
+        fake_hosting = SimpleNamespace(
+            MODES={"acme-pid1": lambda root, args: {}, "acme-host": lambda root, args: {}},
+            RECEIPT_MODES={"legacy-host-receipt": "acme-host"},
+            add_arguments=lambda parser: None,
+        )
+        self.assertEqual(install.install_mode_for("acme-pid1-python-hook", hosting=fake_hosting), "acme-pid1")
+        self.assertEqual(install.install_mode_for("acme-pid1-python-hook", hosting=None), "acme-pid1")
+        self.assertEqual(install.install_mode_for("acme-host-daemon", hosting=fake_hosting), "acme-host")
+        self.assertEqual(install.install_mode_for("legacy-host-receipt", hosting=fake_hosting), "acme-host")
+
+        # End-to-end doctor.diagnose + doctor_words.lines command is directly parseable by covey_service_install.py.
+        data = self.root / "mode-data"
+        root = data / "bridge-services"
+        state = data / "s"
+        state.mkdir(parents=True)
+        for release, name in (("newrel01", "covey_bridge.py"), ("newrel01", "covey_service.py"),
+                              ("newrel01", "covey_service_install.py"), ("oldrel01", "covey_service.py")):
+            path = data / "releases" / release / "bin" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+        bridge = data / "releases/newrel01/bin/covey_bridge.py"
+        old_mgr = data / "releases/oldrel01/bin/covey_service.py"
+        manifest = register(root, state, [sys.executable, "-B", str(bridge), "--state-dir", str(state)],
+                            workdir=self.root, profile="mode-test", environment={})
+        identity = process_identity(os.getpid())
+        save(root / "status" / (service_key(state) + ".json"), {"process": identity, "generation": manifest["generation"]})
+        boot_cfg = self.root / "boot-mode.json"
+        boot_cfg.write_text(json.dumps({"enabled": True, "command": [sys.executable, "-B", str(old_mgr), "--root", str(root), "run"]}))
+
+        def check_case(receipt_mode: str, expected_cli: str, hosting_hook):
+            (root / "boot-installation.json").write_text(json.dumps({"mode": receipt_mode, "config": str(boot_cfg)}))
+            with mock.patch("covey.service.install.extensions.hook", return_value=hosting_hook), \
+                    mock.patch.object(doctor, "manager_health", return_value={"process": identity, "lag": 0}), \
+                    mock.patch.object(doctor, "manager_argv", return_value=[sys.executable, "-B", str(old_mgr), "--root", str(root), "run"]), \
+                    mock.patch.object(doctor, "query", return_value={"process": identity, "status": "ready"}):
+                found = doctor.diagnose(root, check_events=False)
+            self.assertEqual(found["release_lag"]["boot_mode"], expected_cli)
+            text = "\n".join(doctor_words.lines(found, root=str(root), states={manifest["id"]: str(state)}))
+            match = re.search(r"重写开机配置：(python3 -B [^\n（]+)", text)
+            self.assertIsNotNone(match, text)
+            cmd = shlex.split(match.group(1))
+            cli_args = cmd[3:]  # strip "python3 -B <script>"
+            parser, _, _ = install.build_parser(hosting=hosting_hook)
+            parsed = parser.parse_args(cli_args)
+            self.assertEqual(parsed.mode, expected_cli)
+            self.assertEqual(parsed.root, root)
+            self.assertNotIn(f"--mode {receipt_mode}", text)
+            # Raw receipt mode itself is rejected by covey_service_install.py when it differs from expected_cli.
+            with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as bad:
+                parser.parse_args(["--root", str(root), "--mode", receipt_mode])
+            self.assertEqual(bad.exception.code, 2)
+
+        check_case("acme-pid1-python-hook", "acme-pid1", fake_hosting)
+        check_case("systemd-user", "systemd", None)
+
+        # When an active service_hosting extension is enabled, also verify its real "<ext_mode>-python-hook" mapping.
+        live_hosting = extensions.hook("service_hosting")
+        live_modes = getattr(live_hosting, "MODES", {}) if live_hosting is not None else {}
+        if live_modes:
+            ext_mode = next(iter(live_modes))
+            check_case(f"{ext_mode}-python-hook", ext_mode, live_hosting)
+
 
 class SelfUpgradeLogTests(unittest.TestCase):
     def test_two_upgrades_of_one_data_home_in_one_second_write_two_logs(self):

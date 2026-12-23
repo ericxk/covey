@@ -24,11 +24,12 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from covey.core import browser_client, env as cenv, extensions, file_lock, local_paths, paths
+from covey.core import browser_client, env as cenv, extensions, file_lock, local_paths, paths, private_home
 from covey.core.process import open_log_fd
 from covey.core.state import read_json
 from covey.hub import auth, auth_store, config as hub_config, server as hub_server, version as hub_version
-from covey.service import state_host, web_selfhost
+from covey.service import web_selfhost
+from covey.state import fs
 
 CHECK = 5.0
 PING_TIMEOUT = 1.5
@@ -61,7 +62,7 @@ class HubTarget:
 
     @property
     def ctrl_socket(self) -> Path:
-        return ctrl_socket_path(self.data_home, self.lock_root)
+        return ctrl_socket_path(self.data_home, self.lock_root, environ=dict(self.env) if self.env else None)
 
 
 def resolve_hub_config(
@@ -77,9 +78,13 @@ def resolve_hub_config(
     )
 
 
-def lock_dir_for(data_home: Path | str, lock_root: Path | str | None = None) -> Path:
+def lock_dir_for(
+    data_home: Path | str,
+    lock_root: Path | str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Path:
     """Host-local 0700 directory holding ``hub-<data_key>.lock`` and ``0600`` ctrl/tunnel UDS files."""
-    resolved_root = lock_root if lock_root else cenv.get(file_lock.LOCK_ROOT_ENV, None)
+    resolved_root = lock_root if lock_root else cenv.get(file_lock.LOCK_ROOT_ENV, None, environ)
     if resolved_root:
         target = Path(resolved_root).expanduser().resolve()
         allow_unsticky = target.parent == Path("/tmp")
@@ -87,7 +92,7 @@ def lock_dir_for(data_home: Path | str, lock_root: Path | str | None = None) -> 
 
     dkey = local_paths.data_key(data_home)
     try:
-        roots = local_paths.resolve_local_roots(probe_write=False)
+        roots = local_paths.resolve_local_roots(environ=environ, probe_write=False)
         candidate = roots.state_root
         probe_sock = candidate / f"hub-{dkey}-tunnel.sock"
         if len(os.fsencode(str(probe_sock))) < SOCKET_PATH_MAX:
@@ -99,25 +104,37 @@ def lock_dir_for(data_home: Path | str, lock_root: Path | str | None = None) -> 
     return local_paths.ensure_private_dir(fallback, allow_unsticky_parent=True, probe_write=False)
 
 
-def lock_path(data_home: Path | str, lock_root: Path | str | None = None) -> Path:
+def lock_path(
+    data_home: Path | str,
+    lock_root: Path | str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Path:
     """Single-instance flock path ``<lock_root>/hub-<data_key>.lock``."""
-    return lock_dir_for(data_home, lock_root) / f"hub-{local_paths.data_key(data_home)}.lock"
+    return lock_dir_for(data_home, lock_root, environ=environ) / f"hub-{local_paths.data_key(data_home)}.lock"
 
 
-def ctrl_socket_path(data_home: Path | str, lock_root: Path | str | None = None) -> Path:
+def ctrl_socket_path(
+    data_home: Path | str,
+    lock_root: Path | str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Path:
     """0600 control UDS path ``<lock_root>/hub-<data_key>-ctrl.sock``."""
-    return lock_dir_for(data_home, lock_root) / f"hub-{local_paths.data_key(data_home)}-ctrl.sock"
+    return lock_dir_for(data_home, lock_root, environ=environ) / f"hub-{local_paths.data_key(data_home)}-ctrl.sock"
 
 
-def tunnel_socket_path(data_home: Path | str, lock_root: Path | str | None = None) -> Path:
+def tunnel_socket_path(
+    data_home: Path | str,
+    lock_root: Path | str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Path:
     """0600 tunnel UDS path ``<lock_root>/hub-<data_key>-tunnel.sock``."""
-    return lock_dir_for(data_home, lock_root) / f"hub-{local_paths.data_key(data_home)}-tunnel.sock"
+    return lock_dir_for(data_home, lock_root, environ=environ) / f"hub-{local_paths.data_key(data_home)}-tunnel.sock"
 
 
-def log_file(data_home: Path | str) -> Path:
+def log_file(data_home: Path | str, environ: Mapping[str, str] | None = None) -> Path:
     """Host-local log path ``<logs_root>/service-<data_key>/hub.log`` (fallback inside ``<data_home>/hub/``)."""
     try:
-        return local_paths.service_logs_dir(data_home, probe_write=False) / "hub.log"
+        return local_paths.service_logs_dir(data_home, probe_write=False, environ=environ) / "hub.log"
     except OSError:
         return hub_config.hub_dir(data_home) / "hub.log"
 
@@ -145,9 +162,14 @@ def ctrl_call(sock_path: Path, request: dict, timeout: float = 3.0) -> dict:
     return ans if isinstance(ans, dict) else {}
 
 
-def ping(data_home: Path | str, lock_root: Path | str | None = None, timeout: float = PING_TIMEOUT) -> dict:
+def ping(
+    data_home: Path | str,
+    lock_root: Path | str | None = None,
+    timeout: float = PING_TIMEOUT,
+    environ: Mapping[str, str] | None = None,
+) -> dict:
     """Ping the running ``covey-hub`` for ``data_home`` over its 0600 control UDS."""
-    return ctrl_call(ctrl_socket_path(data_home, lock_root), {"cmd": "ping"}, timeout=timeout)
+    return ctrl_call(ctrl_socket_path(data_home, lock_root, environ=environ), {"cmd": "ping"}, timeout=timeout)
 
 
 def request_drain(
@@ -157,10 +179,11 @@ def request_drain(
     drain_timeout: float = DRAIN_TIMEOUT,
     reason: str = "upgrade",
     timeout: float = 5.0,
+    environ: Mapping[str, str] | None = None,
 ) -> dict:
     """Ask the running ``covey-hub`` over 0600 ctrl UDS to broadcast restart, drop ports and drain."""
     return ctrl_call(
-        ctrl_socket_path(data_home, lock_root),
+        ctrl_socket_path(data_home, lock_root, environ=environ),
         {"cmd": "drain", "grace_seconds": int(grace_seconds), "drain_timeout": float(drain_timeout), "reason": reason},
         timeout=timeout,
     )
@@ -205,6 +228,7 @@ def acquire_instance_lock(
     data_home: Path | str,
     lock_root: Path | str | None = None,
     handover_wait: float = HANDOVER_WAIT,
+    environ: Mapping[str, str] | None = None,
 ) -> InstanceLock | None:
     """Acquire ``0600`` single-instance ``flock`` via ``core/file_lock.py`` on ``hub-<data_key>.lock``.
 
@@ -212,14 +236,14 @@ def acquire_instance_lock(
     the lock (caller must exit 0 without backoff). During an active hot-handover drain, waits up to
     ``handover_wait`` seconds for the departing Hub to release the lock.
     """
-    target = lock_path(data_home, lock_root)
+    target = lock_path(data_home, lock_root, environ=environ)
     held = _try_enter_hub_lock(target)
     if held is not None:
         return held
 
     # Contended: distinguish a healthy duplicate spawn (exit 0 immediately) from an active drain handover.
     try:
-        status = ping(data_home, lock_root=lock_root, timeout=1.0)
+        status = ping(data_home, lock_root=lock_root, timeout=1.0, environ=environ)
         if not status.get("draining"):
             return None
     except Unreachable:
@@ -313,14 +337,19 @@ async def serve_async(
     env = os.environ if environ is None else environ
     resolved_home = Path(data_home).expanduser().resolve()
     resolved_lock = lock_root or cenv.get(file_lock.LOCK_ROOT_ENV, None, env) or None
-    instance_lock = acquire_instance_lock(resolved_home, lock_root=resolved_lock, handover_wait=handover_wait)
+    instance_lock = acquire_instance_lock(
+        resolved_home,
+        lock_root=resolved_lock,
+        handover_wait=handover_wait,
+        environ=env,
+    )
     if instance_lock is None:
         _log_line(f"another hub already holds lock for data_home={resolved_home}; exiting 0")
         return 0
 
     cfg = resolve_hub_config(env)
-    ctrl_sock = ctrl_socket_path(resolved_home, resolved_lock)
-    tunnel_sock = tunnel_socket_path(resolved_home, resolved_lock)
+    ctrl_sock = ctrl_socket_path(resolved_home, resolved_lock, environ=env)
+    tunnel_sock = tunnel_socket_path(resolved_home, resolved_lock, environ=env)
     default_assets = RELEASE / "web" / "dist-v2"
     assets = Path(static_dir) if static_dir is not None else (default_assets if default_assets.is_dir() else None)
     tunnel_verifier, extra_origins = _load_tunnel_hook(resolved_home, env)
@@ -373,10 +402,19 @@ def bridge_release(command: object) -> Path:
 
 
 def build_child_env(environ: Mapping[str, str], data_home: Path) -> dict[str, str]:
-    """Build child environment restoring real ``HOME`` (for user site-packages), proxy and hub deploy vars."""
+    """Build child environment keeping clean local XDG dirs, explicit isolated ``HOME``, proxy and hub deploy vars.
+
+    Restores ``local_paths.real_home(environ)`` when ``HOME`` is unset, inside a CLI sandbox
+    (``agy-home-*``/``agy-scratch-*``/``agy-account-*``), missing on disk, or backed by a network/read-only
+    mount so user-installed ``cryptography`` and host-local state remain available in production while
+    isolated writable directories keep their own ``HOME`` and ``XDG_*`` roots.
+    """
     kept: dict[str, str] = {}
     for name, value in environ.items():
-        if (
+        if name in ("XDG_STATE_HOME", "XDG_CACHE_HOME"):
+            if not local_paths.is_polluted_xdg(value, environ):
+                kept[name] = str(value)
+        elif (
             name in KEEP_SYSTEM_ENV
             or name.upper().endswith("_PROXY")
             or name.startswith("COVEY_HUB_")
@@ -396,10 +434,19 @@ def build_child_env(environ: Mapping[str, str], data_home: Path) -> dict[str, st
             kept[name] = str(value)
     kept["COVEY_DATA_HOME"] = str(data_home)
     kept["PYTHONDONTWRITEBYTECODE"] = "1"
-    # Always override sandboxed HOME with the real persistent local HOME so user-installed cryptography stays importable.
-    real = local_paths.real_home(environ)
-    if real is not None:
-        kept["HOME"] = str(real)
+    raw_home = str(environ.get("HOME") or "").strip()
+    restore_home = private_home.is_sandbox_home(raw_home)
+    if not restore_home:
+        candidate = Path(raw_home)
+        if not candidate.is_dir():
+            restore_home = True
+        else:
+            info = fs.inspect(candidate)
+            restore_home = info.tier == "network" or info.readonly or not info.writable
+    if restore_home:
+        real = local_paths.real_home(environ)
+        if real is not None:
+            kept["HOME"] = str(real)
     return kept
 
 
@@ -410,7 +457,8 @@ def wanted(
     lock_root: str | None = None,
 ) -> list[HubTarget]:
     """Compute at most one ``HubTarget`` per ``<data_home>`` aggregating stagger and newest release across all bots."""
-    services_dir = Path(root) / "services"
+    root_path = Path(root)
+    services_dir = root_path / "services"
     if not services_dir.is_dir():
         return []
     grouped: dict[str, list[tuple[Path, Path, str, str | None, Mapping[str, str]]]] = {}
@@ -421,12 +469,20 @@ def wanted(
         command = manifest.get("command")
         if not isinstance(command, list) or not command:
             continue
+        # Only supervise a Hub for manifests that actually run bin/covey_bridge.py (mirrors state_host.target_of).
+        if not any(Path(str(arg)).parts[-2:] == ("bin", "covey_bridge.py") for arg in command):
+            continue
         env = service_environment(environ, manifest.get("environment") or {})
-        data_home = (paths.configured_data_home(env) or paths.data_home()).expanduser().resolve()
+        configured = paths.configured_data_home(env)
+        if configured is not None:
+            data_home = configured
+        elif root_path.name == "bridge-services":
+            data_home = root_path.expanduser().resolve().parent
+        else:
+            data_home = paths.data_home().expanduser().resolve()
         dkey = local_paths.data_key(data_home)
         release = bridge_release(command)
-        state_target = state_host.target_of(manifest, env)
-        resolved_lock = lock_root or (state_target.lock_root if state_target is not None else None)
+        resolved_lock = lock_root or cenv.get(file_lock.LOCK_ROOT_ENV, None, env) or None
         grouped.setdefault(dkey, []).append((data_home, release, str(command[0]), resolved_lock, env))
 
     targets: list[HubTarget] = []
@@ -460,7 +516,9 @@ def wanted(
 
 def launch(target: HubTarget) -> subprocess.Popen:
     """Spawn ``bin/covey_hub.py serve`` with ``python3 -B`` (no ``-s``/``-I``) and ``start_new_session=True``."""
-    log_path = log_file(target.data_home)
+    child_env = dict(target.env)
+    log_env = child_env if ("XDG_STATE_HOME" in child_env or "XDG_CACHE_HOME" in child_env) else None
+    log_path = log_file(target.data_home, environ=log_env)
     argv = [
         target.python,
         "-B",
@@ -472,7 +530,7 @@ def launch(target: HubTarget) -> subprocess.Popen:
     with open_log_fd(log_path) as fd:
         return subprocess.Popen(
             argv,
-            env=dict(target.env),
+            env=child_env,
             stdin=subprocess.DEVNULL,
             stdout=fd,
             stderr=fd,
@@ -555,8 +613,9 @@ class HubKeeper:
         """Inspect ``target`` and start or hot-handover when missing or running older code."""
         if self._work is not None and self._work.is_alive():
             return "busy"
+        target_env = dict(target.env) if target.env else None
         try:
-            answer = ping(target.data_home, lock_root=target.lock_root, timeout=PING_TIMEOUT)
+            answer = ping(target.data_home, lock_root=target.lock_root, timeout=PING_TIMEOUT, environ=target_env)
         except Unreachable:
             answer = None
 
@@ -626,8 +685,9 @@ class HubKeeper:
     def _replace(self, target: HubTarget, answer: dict, wanted_hash: str = "") -> None:
         next_hash = wanted_hash or "unknown"
         self._say(f"pid={answer.get('pid')} handover {answer.get('code_hash')} -> {next_hash}")
+        target_env = dict(target.env) if target.env else None
         try:
-            request_drain(target.data_home, lock_root=target.lock_root, reason="upgrade")
+            request_drain(target.data_home, lock_root=target.lock_root, reason="upgrade", environ=target_env)
         except Unreachable as exc:
             self._say(f"drain skipped ({exc}); launching successor")
         self._start(target)

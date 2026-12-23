@@ -199,6 +199,28 @@ class SummaryTest(unittest.TestCase):
         text = said(dict(report(), release_lag=lag, boot={**boot, "active": False, "enabled": True}))
         self.assertIn(f"先用 {unit} 重写单元（单元没在跑，不加 --activate），结束 manager.json 里记的服务管理器进程，再用这一版拉起它", text)
 
+    def test_lag_and_command_problem_normalize_receipt_modes_for_installer_cli(self):
+        bin_dir = "/absolute/data/releases/newrel01/bin"
+        base_lag = {
+            "bridges": [{"id": "k1", "home": "/absolute/data", "release": "newrel01", "ready": True}],
+            "target": "newrel01",
+            "bin": bin_dir,
+            "manager": "oldrel01",
+            "boot": "oldrel01",
+        }
+        for raw_mode, cli_mode in (("acme-pid1-python-hook", "acme-pid1"), ("systemd-user", "systemd")):
+            with self.subTest(raw_mode=raw_mode, kind="boot_lag"):
+                text = said(dict(report(), release_lag={**base_lag, "boot_mode": raw_mode},
+                                 boot={"status": "ready", "watchdog": {"lag": 2}}))
+                self.assertIn(f"{bin_dir}/covey_service_install.py --root /absolute/data/bridge-services --mode {cli_mode}", text)
+                self.assertNotIn(f"--mode {raw_mode}", text)
+            with self.subTest(raw_mode=raw_mode, kind="command_problem"):
+                mgr_only = {k: v for k, v in base_lag.items() if k != "boot"}
+                boot_bad = {"status": "degraded", "watchdog": {"lag": 2}, "command_problem": "/gone/python3 不存在或不能执行"}
+                text = said(dict(report(), release_lag={**mgr_only, "boot_mode": raw_mode}, boot=boot_bad))
+                self.assertIn(f"{bin_dir}/covey_service_install.py --root /absolute/data/bridge-services --mode {cli_mode}", text)
+                self.assertNotIn(f"--mode {raw_mode}", text)
+
     def test_folders_with_spaces_are_quoted_in_every_command(self):
         """A data home, service root, state directory or launchd label with a space stays one argument in the commands the
         summary gives (shlex), never two the shell splits apart."""

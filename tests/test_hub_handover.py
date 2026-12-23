@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import local_dirs
+from support import local_dirs, local_tempdir
 
 from covey.core import extensions, local_paths
 from covey.hub import auth, config as hub_config, http_proto, protocol, server as hub_server, version as hub_version, ws_proto
@@ -555,6 +555,100 @@ class HubHotHandoverAndLockTest(unittest.TestCase):
                     await srv.stop(drain_timeout=0.3)
 
         asyncio.run(scenario())
+
+    def test_build_child_env_isolation_and_wanted_bridge_filter(self):
+        from covey.state import fs
+
+        with tempfile.TemporaryDirectory() as tmp, local_tempdir() as local_tmp:
+            base = Path(tmp)
+            data_home = base / "data"
+            data_home.mkdir()
+
+            # 1) Clean XDG_STATE_HOME / XDG_CACHE_HOME are preserved; polluted task/sandbox XDG dirs are stripped.
+            clean_state = str(base / "xdg-state")
+            clean_cache = str(base / "xdg-cache")
+            iso_home = Path(local_tmp) / "isolated-home"
+            iso_home.mkdir(mode=0o700)
+            env_clean = {
+                "HOME": str(iso_home),
+                "PATH": "/usr/bin",
+                "XDG_STATE_HOME": clean_state,
+                "XDG_CACHE_HOME": clean_cache,
+            }
+            fake_real = base / "host-real-home"
+            fake_real.mkdir()
+            with mock.patch.object(local_paths, "real_home", return_value=fake_real):
+                child_clean = hub_host.build_child_env(env_clean, data_home)
+            self.assertEqual(child_clean["HOME"], str(iso_home))
+            self.assertEqual(child_clean["XDG_STATE_HOME"], clean_state)
+            self.assertEqual(child_clean["XDG_CACHE_HOME"], clean_cache)
+
+            # Even when isolated HOME lives on a memory/tmpfs mount, build_child_env keeps it instead of host HOME.
+            mem_info = fs.FsInfo(
+                path=str(iso_home), mountpoint="/dev/shm", fstype="tmpfs", tier="memory",
+                readonly=False, noexec=True, volatile=True, writable=True, avail_bytes=1 << 30,
+            )
+            with mock.patch.object(fs, "inspect", return_value=mem_info), \
+                    mock.patch.object(local_paths, "real_home", return_value=fake_real):
+                child_mem = hub_host.build_child_env(env_clean, data_home)
+            self.assertEqual(child_mem["HOME"], str(iso_home))
+
+            # Polluted task-run XDG dirs are stripped, and sandbox / network / missing HOME still restores real_home.
+            sandbox_home = base / "agy-home-deadbeef"
+            sandbox_home.mkdir()
+            polluted_env = {
+                "HOME": str(sandbox_home),
+                "PATH": "/usr/bin",
+                "XDG_STATE_HOME": str(base / "runs" / "job-1" / "state"),
+                "XDG_CACHE_HOME": str(base / "runs" / "job-1" / "cache"),
+            }
+            with mock.patch.object(local_paths, "real_home", return_value=fake_real):
+                child_sandbox = hub_host.build_child_env(polluted_env, data_home)
+            self.assertEqual(child_sandbox["HOME"], str(fake_real))
+            self.assertNotIn("XDG_STATE_HOME", child_sandbox)
+            self.assertNotIn("XDG_CACHE_HOME", child_sandbox)
+
+            net_info = fs.FsInfo(
+                path=str(iso_home), mountpoint="/mnt/net", fstype="nfs4", tier="network",
+                readonly=False, noexec=False, volatile=False, writable=True, avail_bytes=1 << 30,
+            )
+            with mock.patch.object(fs, "inspect", return_value=net_info), \
+                    mock.patch.object(local_paths, "real_home", return_value=fake_real):
+                child_net = hub_host.build_child_env({"HOME": str(iso_home), "PATH": "/usr/bin"}, data_home)
+            self.assertEqual(child_net["HOME"], str(fake_real))
+
+            # 2) wanted() skips non-bridge dummy manifests, derives data_home from <data>/bridge-services, and keeps lock_root.
+            svc_root = data_home / "bridge-services"
+            services = svc_root / "services"
+            services.mkdir(parents=True)
+            dummy_manifest = {
+                "schema_version": 1,
+                "id": "dummy001",
+                "state_dir": str(data_home / "dummy"),
+                "workdir": str(base),
+                "command": [sys.executable, "-B", "-c", "import time; time.sleep(60)"],
+                "desired_state": "running",
+                "environment": {},
+            }
+            (services / "dummy001.json").write_text(json.dumps(dummy_manifest), encoding="utf-8")
+            self.assertEqual(hub_host.wanted(svc_root, {"PATH": "/usr/bin"}, manager.service_environment), [])
+
+            custom_lock = base / "custom-locks"
+            custom_lock.mkdir(mode=0o700)
+            bridge_manifest = {
+                "schema_version": 1,
+                "id": "real001",
+                "state_dir": str(data_home / "bot"),
+                "workdir": str(base),
+                "command": [sys.executable, "-B", str(base / "fake-rel" / "bin" / "covey_bridge.py")],
+                "desired_state": "running",
+                "environment": {"COVEY_LOCK_ROOT": str(custom_lock)},
+            }
+            (services / "real001.json").write_text(json.dumps(bridge_manifest), encoding="utf-8")
+            targets = hub_host.wanted(svc_root, {"PATH": "/usr/bin"}, manager.service_environment)
+            self.assertEqual(len(targets), 1)
+            self.assertEqual(targets[0].data_home, data_home.resolve())
+            self.assertEqual(targets[0].lock_root, str(custom_lock))
 
 
 tearDownModule = local_dirs.check

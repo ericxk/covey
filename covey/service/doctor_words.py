@@ -11,13 +11,14 @@ the full report is. A row's mark: ``✓`` fine, ``✗`` a fault, ``!`` to know, 
 
 Only the report's fields are read: nothing is asked of a process, a model or Feishu here, and no value of an environment
 variable is shown but the switches' (core/switches.py ``shown`` already hides what may be a secret). Standard library only, and
-core/text.py's ``day_clock`` (standard library only too).
+core/text.py's ``day_clock`` and service/install.py's ``normalize_install_mode`` (standard library only too).
 """
 from __future__ import annotations
 
 import shlex
 
 from covey.core.text import day_clock as clock, stamp
+from covey.service.install import normalize_install_mode
 
 OK, FAULT, NOTE, INFO = "✓", "✗", "!", "·"
 ENTRY = "python3 -B bin/covey_doctor.py"
@@ -566,8 +567,9 @@ def restart_words(lag, boot, root, state) -> str:
         return (f"{shlex.join([*install, '--mode', 'launchd', '--activate', *label])} 重写并重载 launchd 的 plist，launchd 会用这一版"
                 "拉起服务管理器（plist 写死了入口，只结束进程会被 KeepAlive 按旧版拉回来）")
     if boot.get("command_problem"):
+        mode_arg = normalize_install_mode(lag.get("boot_mode")) or "<回执里的 mode>"
         rewrite = ("按上一条" if lag.get("boot") else
-                   f"用 {shlex.join([*install, '--mode', lag.get('boot_mode') or '<回执里的 mode>'])} ")
+                   f"用 {shlex.join([*install, '--mode', mode_arg])} ")
         return (f"开机配置的命令跑不起来，守护心跳再新也拉不起服务管理器，先别结束它：{rewrite}重写开机配置，"
                 "再跑一次 doctor 按新的提示重启")
     unit = shlex.join([*install, "--mode", "systemd"])
@@ -595,7 +597,8 @@ def lag_rows(lag, boot, root, states) -> list:
     if not bridges:
         return []
     target = str(lag.get("target") or "")
-    launchd = lag.get("boot_mode") == "launchd"
+    boot_mode = normalize_install_mode(lag.get("boot_mode"))
+    launchd = boot_mode == "launchd"
     names = {**SIDES, **({"boot": "launchd 的 plist"} if launchd else {})}
     # A release of another data home than the Bridges' is said by its folder (the same name there is another release).
     sides = {key: f"{lag[key + '_home']}/releases/{lag[key]}" if lag.get(key + "_home") else lag[key] for key in SIDES if lag.get(key)}
@@ -629,7 +632,7 @@ def lag_rows(lag, boot, root, states) -> list:
         rows.append((NOTE, found["boot"], f"没有任务在跑时，{restart_words(lag, boot, root, state)}；机器人不重启"))
     elif lag.get("boot"):
         rewrite = shlex.join(["python3", "-B", f"{lag['bin']}/covey_service_install.py", "--root", root,
-                              "--mode", lag.get("boot_mode") or "<回执里的 mode>"])
+                              "--mode", boot_mode or "<回执里的 mode>"])
         rows.append((NOTE, found["boot"], f"用这一版的安装器重写开机配置：{rewrite}（不加 --activate；扩展的托管方式照扩展的 README）"))
     if lag.get("manager") and lag.get("boot") and launchd:
         rows.append((NOTE, found["manager"], "按上一条重写并重载 plist 时，launchd 会用这一版重启它，不用另外做"))

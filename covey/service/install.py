@@ -14,6 +14,7 @@ import getpass
 import hashlib
 import json
 import os
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 import shlex
 import shutil
@@ -25,10 +26,63 @@ import time
 from covey.core import env as cenv
 from covey.core import local_paths, extensions
 from covey.core.file_lock import LOCK_ROOT_ENV, open_lock, runtime_locks_enabled
+from covey.core.lock_root import adopt_lock_root
 from covey.core.paths import entry_script, service_root
 from covey.core.state import read_json, write_durable_json as save
 from covey.service import boot, launchd
-from covey.service.manager import adopt_lock_root
+
+
+CORE_INSTALL_MODES = ('systemd', 'launchd', 'cron', 'login-watchdog', 'manager', 'auto')
+RECEIPT_INSTALL_MODES = {
+    'systemd-user': 'systemd',
+    'systemd': 'systemd',
+    'launchd': 'launchd',
+    'cron': 'cron',
+    'login-watchdog': 'login-watchdog',
+    'manager': 'manager',
+    'auto': 'auto',
+}
+RECEIPT_HOOK_SUFFIX = '-python-hook'
+_UNSET = object()
+
+
+def normalize_install_mode(
+    receipt_mode: object,
+    ext_modes: Iterable[str] = (),
+    receipt_modes: Mapping[str, str] | None = None,
+) -> str:
+    """Map a ``boot-installation.json`` ``mode`` string to the CLI ``--mode`` accepted by ``covey_service_install.py``."""
+    if not isinstance(receipt_mode, str):
+        return ''
+    raw = receipt_mode.strip()
+    if not raw:
+        return ''
+    if raw in RECEIPT_INSTALL_MODES:
+        return RECEIPT_INSTALL_MODES[raw]
+    valid_ext = tuple(name for name in ext_modes if isinstance(name, str) and name)
+    if raw in valid_ext:
+        return raw
+    if isinstance(receipt_modes, Mapping):
+        mapped = receipt_modes.get(raw)
+        if isinstance(mapped, str):
+            mapped = mapped.strip()
+            if mapped in valid_ext or mapped in CORE_INSTALL_MODES:
+                return mapped
+    # Match an extension CLI mode prefix on a hyphen boundary (e.g. "<ext>-pid1-python-hook" -> "<ext>-pid1").
+    prefix_hits = [name for name in valid_ext if raw.startswith(name + '-')]
+    if prefix_hits:
+        return max(prefix_hits, key=len)
+    if raw.endswith(RECEIPT_HOOK_SUFFIX) and len(raw) > len(RECEIPT_HOOK_SUFFIX):
+        return raw.removesuffix(RECEIPT_HOOK_SUFFIX)
+    return raw
+
+
+def install_mode_for(receipt_mode: object, hosting=_UNSET) -> str:
+    """Resolve ``receipt_mode`` to a ``covey_service_install.py --mode`` value using active ``service_hosting`` modes."""
+    hook = extensions.hook('service_hosting') if hosting is _UNSET else hosting
+    ext_modes = tuple(getattr(hook, 'MODES', {}) or ())
+    receipt_modes = getattr(hook, 'RECEIPT_MODES', None)
+    return normalize_install_mode(receipt_mode, ext_modes=ext_modes, receipt_modes=receipt_modes)
 
 
 def systemd_unit(root):
@@ -340,14 +394,15 @@ def uninstall_login_watchdog(root=None, config_dir=None, login_rc=None):
     }
 
 
-def main(argv=None):
+def build_parser(hosting=_UNSET):
+    """Build the CLI parser for ``covey_service_install.py`` and return ``(parser, hosting, modes)``."""
     parser = argparse.ArgumentParser(prog="covey_service_install.py", description=__doc__)
     # The same default as the Manager and doctor, so all three agree under COVEY_SERVICE_ROOT.
     parser.add_argument('--root', type=Path, default=service_root())
-    hosting = extensions.hook('service_hosting')
+    if hosting is _UNSET:
+        hosting = extensions.hook('service_hosting')
     modes = getattr(hosting, 'MODES', {})
-    parser.add_argument('--mode', choices=[*modes, 'systemd', 'launchd', 'cron', 'login-watchdog', 'manager', 'auto'],
-                        required=True)
+    parser.add_argument('--mode', choices=[*modes, *CORE_INSTALL_MODES], required=True)
     parser.add_argument('--activate', action='store_true')
     parser.add_argument('--label', default=launchd.DEFAULT_LABEL, help='launchd label (launchd mode)')
     parser.add_argument('--no-autostart', action='store_true', help="with --mode auto: do not add a crontab @reboot line")
@@ -356,6 +411,11 @@ def main(argv=None):
     action.add_argument('--uninstall', action='store_true', help='remove the systemd unit, launchd agent, cron entry or login watchdog')
     if hosting is not None:
         hosting.add_arguments(parser)
+    return parser, hosting, modes
+
+
+def main(argv=None):
+    parser, hosting, modes = build_parser()
     args = parser.parse_args(argv)
     root = args.root.expanduser().resolve()
     mode, why = args.mode, ''

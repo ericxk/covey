@@ -33,7 +33,7 @@ from covey.state import fs as state_fs
 from covey.core.file_lock import LOCK_ROOT_ENV
 from covey.core.ignored_env import loosened
 from covey.core.switches import retired_set, shown as switches_set
-from covey.service import doctor_baseline, doctor_words, state_host, web_selfhost
+from covey.service import doctor_baseline, doctor_words, install, state_host, web_selfhost
 
 
 def hosting_report(receipt, run=subprocess.run, root=None):
@@ -378,7 +378,8 @@ def lag_row(root, manager, running, boot):
     was read from; ``manager_unread`` that the Manager's command line could not be read, so its release is not known (never
     taken for the boot config's). ``target``, the release to bring them to, only when every running Bridge is ready on one;
     ``bin``, its ``bin/``, only when its installer and service scripts are there, else the summary gives no command.
-    ``boot_mode`` (and ``launchd_label``) from the receipt say how the Manager can be restarted. A boot config of another
+    ``boot_mode`` (normalized to the ``covey_service_install.py --mode`` argument) and ``launchd_label`` from the receipt
+    say how the Manager can be restarted. A boot config of another
     service root (``boot``, the report's ``root_conflict``) is not this deployment's: its release is not compared. None when
     nothing differs or nothing can be told. Said, never degraded."""
     known = {(one['home'], one['release']) for one in running if one['release']}
@@ -401,12 +402,13 @@ def lag_row(root, manager, running, boot):
     home, target = next(iter(known)) if one else ('', '')
     bin_dir = Path(home) / 'releases' / target / 'bin'
     runnable = bool(target) and all((bin_dir / name).is_file() for name in ('covey_service_install.py', 'covey_service.py'))
-    mode, label = receipt.get('mode'), receipt.get('label')
+    mode = install.install_mode_for(receipt.get('mode'))
+    label = receipt.get('label')
     return {'bridges': [{'id': each['id'], 'home': each['home'], 'release': each['release'], 'ready': each['ready']}
                         for each in running],
             'target': target, **({'bin': str(bin_dir)} if runnable else {}), **differ,
             **({'boot_config': config} if 'boot' in differ else {}), **({'manager_unread': True} if argv is None else {}),
-            **({'boot_mode': mode} if isinstance(mode, str) and mode else {}),
+            **({'boot_mode': mode} if mode else {}),
             **({'launchd_label': label} if mode == 'launchd' and isinstance(label, str) and label else {})}
 
 

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from support import local_dirs
+from support import local_dirs, local_tempdir
 from support.checkout import local_checkout
 from covey.service.manager import Manager, instance_lock, is_owned, process_identity, read_json, register, runtime_environment, service_key, set_desired, terminate_owned
 from covey.service.boot import boot_address, eligible, manager_health, mounted, watch
@@ -39,9 +40,50 @@ class ServiceTests(unittest.TestCase):
                 terminate_owned(identity, timeout=1)
             child.wait(timeout=5)
 
-    def register(self, code='import time; time.sleep(60)', profile='one', health_timeout=None):
+    def register(self, code='import time; time.sleep(60)', profile='one', health_timeout=None, environment=None):
         return register(self.manager_root, self.state, [sys.executable, '-B', '-c', code],
-                        workdir=self.root, profile=profile, health_timeout=health_timeout)
+                        workdir=self.root, profile=profile, health_timeout=health_timeout, environment=environment)
+
+    def _free_port(self) -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(('127.0.0.1', 0))
+            return int(probe.getsockname()[1])
+
+    def _matching_hub_pids(self, markers: tuple[str, ...]) -> list[int]:
+        if not Path('/proc').is_dir():
+            return []
+        uid = os.getuid()
+        found: list[int] = []
+        for entry in os.listdir('/proc'):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            try:
+                if os.stat(f'/proc/{pid}').st_uid != uid:
+                    continue
+                raw = Path(f'/proc/{pid}/cmdline').read_bytes()
+            except OSError:
+                continue
+            text = raw.replace(b'\x00', b' ').decode('utf-8', errors='replace')
+            if 'covey_hub.py' in text and any(marker in text for marker in markers):
+                found.append(pid)
+        return sorted(found)
+
+    def _snapshot_real_state_entries(self) -> set[str]:
+        if not local_dirs.real:
+            return set()
+        real_state = Path(local_dirs.real[0])
+        if not real_state.is_dir():
+            return set()
+        entries: set[str] = set()
+        for item in real_state.iterdir():
+            if item.name == 'page':
+                continue
+            entries.add(item.name)
+            if item.name == 'logs' and item.is_dir():
+                for child in item.iterdir():
+                    entries.add(f'logs/{child.name}')
+        return entries
 
     def status(self):
         return read_json(self.manager_root / 'status' / (service_key(self.state) + '.json'), {})
@@ -365,19 +407,37 @@ class ServiceTests(unittest.TestCase):
         self.assertNotEqual(self.status()['process'], identity)
 
     def test_boot_watchdog_restarts_real_manager_and_adopts_service(self):
-        self.register()
-        isolated_home = self.root / 'isolated-home'
-        isolated_home.mkdir()
-        home_patch = mock.patch.dict(os.environ, {'HOME': str(isolated_home)})
-        home_patch.start()
-        self.addCleanup(home_patch.stop)
+        local_tmp = local_tempdir()
+        self.addCleanup(local_tmp.cleanup)
+        isolated_home = Path(local_tmp.name) / 'isolated-home'
+        isolated_home.mkdir(mode=0o700)
+        isolated_locks = Path(local_tmp.name) / 'locks'
+        isolated_locks.mkdir(mode=0o700)
+        isolated_data = self.root / 'data'
+        isolated_data.mkdir()
+        hub_port = self._free_port()
+        self.register(environment={
+            'COVEY_DATA_HOME': str(isolated_data),
+            'COVEY_LOCK_ROOT': str(isolated_locks),
+            'COVEY_HUB_PORT': str(hub_port),
+        })
+        env_patch = mock.patch.dict(os.environ, {
+            'HOME': str(isolated_home),
+            'COVEY_DATA_HOME': str(isolated_data),
+            'COVEY_LOCK_ROOT': str(isolated_locks),
+            'COVEY_HUB_PORT': str(hub_port),
+        })
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         hosting = mock.patch('covey.service.boot.hosting_job', return_value='test-job')  # PID 1 may be another user's
         hosting.start()
         self.addCleanup(hosting.stop)
+        before_real_state = self._snapshot_real_state_entries()
         config = self.root / 'boot.json'
+        checkout = local_checkout()
         config.write_text(json.dumps({'enabled': True, 'devbox_id': 'test-job',
             'root': str(self.manager_root), 'mountpoint': '/', 'watchdog_seconds': 30,
-            'command': [sys.executable, '-B', str(local_checkout() / 'bin/covey_service.py'),
+            'command': [sys.executable, '-B', str(checkout / 'bin/covey_service.py'),
                         '--root', str(self.manager_root), 'run', '--interval', '.1']}))
         stop = threading.Event()
         watcher = threading.Thread(target=watch, args=(config,), kwargs={'stop': stop, 'interval': .05})
@@ -390,6 +450,8 @@ class ServiceTests(unittest.TestCase):
                     return value
                 time.sleep(.05)
             self.fail('watchdog recovery timed out')
+        markers = (str(isolated_data), str(checkout))
+        leaked_hubs: list[int] = []
         try:
             first = wait_for(lambda: manager_health(str(self.manager_root)))['process']
             # Keep tests isolated from host HOME so real Manager runs never probe or spawn the host memguard.
@@ -416,7 +478,7 @@ class ServiceTests(unittest.TestCase):
             self.assertFalse(is_owned(service))
             # Repo review E3: manager.log said nothing; each Manager and what it did to the service is a line.
             said = log.read_text()
-            release = local_checkout().name
+            release = checkout.name
             for line in (f"manager started pid={first['pid']} release={release}",
                          f"manager started pid={second['pid']} release={release}",
                          f"started pid={service['pid']} generation=1", f"pid={service['pid']}: stopping"):
@@ -430,6 +492,167 @@ class ServiceTests(unittest.TestCase):
             identity = self.status().get('process')
             if identity:
                 terminate_owned(identity, timeout=1)
+            leaked_hubs = self._matching_hub_pids(markers)
+            for pid in leaked_hubs:
+                ident = process_identity(pid)
+                if ident:
+                    terminate_owned(ident, timeout=2)
+        self.assertEqual(leaked_hubs, [], f'test left covey_hub processes behind: {leaked_hubs}')
+        self.assertEqual(self._snapshot_real_state_entries() - before_real_state, set())
+
+    def test_real_manager_hub_isolation_zero_escape_and_cleanup(self):
+        import contextlib
+        import shutil
+        from covey.core import file_lock, local_paths
+        from covey.service import hub_host
+
+        checkout = local_checkout()
+
+        def wait_until(predicate, timeout=15.0):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                value = predicate()
+                if value:
+                    return value
+                time.sleep(0.05)
+            return None
+
+        # Case A: dummy non-bridge service under a real Manager with isolated HOME (on /dev/shm tmpfs when writable)
+        # and no COVEY_DATA_HOME / COVEY_HUB_PORT must NOT spawn covey_hub.py, touch host ~/.local/state/covey/, or bind 18650.
+        dummy_root = self.root / 'dummy-mgr'
+        dummy_state = self.root / 'dummy-state'
+        dummy_state.mkdir()
+        register(dummy_root, dummy_state, [sys.executable, '-B', '-c', 'import time; time.sleep(60)'],
+                 workdir=self.root, profile='dummy-hub-check')
+        if Path('/dev/shm').is_dir() and os.access('/dev/shm', os.W_OK):
+            shm_tmp = tempfile.TemporaryDirectory(dir='/dev/shm', prefix='covey-hub-iso-')
+        else:
+            shm_tmp = local_tempdir()
+        self.addCleanup(shm_tmp.cleanup)
+        shm_home = Path(shm_tmp.name) / 'shm-home'
+        shm_home.mkdir(mode=0o700)
+        before_real_a = self._snapshot_real_state_entries()
+        dummy_env = {**os.environ, 'HOME': str(shm_home)}
+        for drop in ('COVEY_DATA_HOME', 'LARK_BRIDGE_DATA_HOME', 'COVEY_HUB_PORT', 'LARK_BRIDGE_HUB_PORT',
+                     'COVEY_LOCK_ROOT', 'LARK_BRIDGE_LOCK_ROOT'):
+            dummy_env.pop(drop, None)
+        mgr_a = subprocess.Popen(
+            [sys.executable, '-B', str(checkout / 'bin/covey_service.py'), '--root', str(dummy_root), 'run', '--interval', '.1'],
+            env=dummy_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        default_data_key = local_paths.data_key(checkout.with_name(checkout.name + '-data'))
+        escaped_pids: list[int] = []
+        new_real_a: set[str] = set()
+        try:
+            started_a = wait_until(lambda: (read_json(dummy_root / 'status' / (service_key(dummy_state) + '.json'), {}) or {}).get('process'))
+            self.assertIsNotNone(started_a, 'dummy manager did not start its test service')
+            time.sleep(0.4)
+            escaped_pids = self._matching_hub_pids((str(checkout), str(checkout.with_name(checkout.name + '-data'))))
+            new_real_a = self._snapshot_real_state_entries() - before_real_a
+        finally:
+            mgr_ident = process_identity(mgr_a.pid)
+            if mgr_ident:
+                terminate_owned(mgr_ident, timeout=2)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                mgr_a.wait(timeout=5)
+            svc_ident = (read_json(dummy_root / 'status' / (service_key(dummy_state) + '.json'), {}) or {}).get('process')
+            if svc_ident:
+                terminate_owned(svc_ident, timeout=2)
+            for pid in self._matching_hub_pids((str(checkout), str(checkout.with_name(checkout.name + '-data')))):
+                ident = process_identity(pid)
+                if ident:
+                    terminate_owned(ident, timeout=2)
+            if local_dirs.real:
+                real_state = Path(local_dirs.real[0])
+                for pattern in (f'hub-{default_data_key}*', f'logs/service-{default_data_key}'):
+                    for leftover in real_state.glob(pattern):
+                        if leftover.is_dir():
+                            shutil.rmtree(leftover, ignore_errors=True)
+                        else:
+                            leftover.unlink(missing_ok=True)
+        self.assertEqual(escaped_pids, [], f'dummy service manager escaped covey_hub processes: {escaped_pids}')
+        self.assertEqual(new_real_a, set(), f'dummy service manager wrote into host local state dir: {sorted(new_real_a)}')
+
+        # Case B: a real bin/covey_bridge.py manifest under a real Manager with isolated data/lock/port and tmpfs HOME
+        # launches covey_hub.py strictly on the ephemeral port and inside isolated HOME/XDG/lock dirs, then drains cleanly.
+        local_tmp = local_tempdir()
+        self.addCleanup(local_tmp.cleanup)
+        isolated_locks = Path(local_tmp.name) / 'hub-locks'
+        isolated_locks.mkdir(mode=0o700)
+        isolated_data = self.root / 'hub-data'
+        isolated_data.mkdir()
+        hub_mgr_root = isolated_data / 'bridge-services'
+        bridge_state = isolated_data / 'bot-state'
+        bridge_state.mkdir()
+        fake_bridge = self.root / 'fake-rel' / 'bin' / 'covey_bridge.py'
+        fake_bridge.parent.mkdir(parents=True)
+        fake_bridge.write_text('import time\ntime.sleep(60)\n', encoding='utf-8')
+        ephemeral_port = self._free_port()
+        register(
+            hub_mgr_root, bridge_state, [sys.executable, '-B', str(fake_bridge)],
+            workdir=self.root, profile='hub-iso-test',
+            environment={
+                'COVEY_DATA_HOME': str(isolated_data),
+                'COVEY_LOCK_ROOT': str(isolated_locks),
+                'COVEY_HUB_PORT': str(ephemeral_port),
+            },
+        )
+        before_real_b = self._snapshot_real_state_entries()
+        env_b = {
+            **os.environ,
+            'HOME': str(shm_home),
+            'COVEY_DATA_HOME': str(isolated_data),
+            'COVEY_LOCK_ROOT': str(isolated_locks),
+            'COVEY_HUB_PORT': str(ephemeral_port),
+        }
+        mgr_b = subprocess.Popen(
+            [sys.executable, '-B', str(checkout / 'bin/covey_service.py'), '--root', str(hub_mgr_root), 'run', '--interval', '.1'],
+            env=env_b, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        hub_pid = 0
+        try:
+            def ping_hub():
+                try:
+                    return hub_host.ping(isolated_data, lock_root=isolated_locks, timeout=0.5)
+                except hub_host.Unreachable:
+                    return None
+
+            hub_status = wait_until(ping_hub, timeout=15.0)
+            self.assertIsNotNone(hub_status, 'Manager did not start isolated covey_hub for covey_bridge.py manifest')
+            self.assertEqual(hub_status['port'], ephemeral_port)
+            self.assertNotEqual(hub_status['port'], 18650)
+            hub_pid = int(hub_status['pid'])
+            hub_env_entries = Path(f'/proc/{hub_pid}/environ').read_bytes().split(b'\0')
+            self.assertIn(f'HOME={shm_home}'.encode(), hub_env_entries)
+            self.assertIn(f'COVEY_DATA_HOME={isolated_data.resolve()}'.encode(), hub_env_entries)
+            self.assertIn(f'COVEY_LOCK_ROOT={isolated_locks}'.encode(), hub_env_entries)
+            if 'XDG_STATE_HOME' in os.environ:
+                self.assertIn(f"XDG_STATE_HOME={os.environ['XDG_STATE_HOME']}".encode(), hub_env_entries)
+            self.assertTrue(hub_host.ctrl_socket_path(isolated_data, isolated_locks).is_socket())
+            self.assertTrue(hub_host.tunnel_socket_path(isolated_data, isolated_locks).is_socket())
+            self.assertTrue((isolated_locks / file_lock._runtime_name(hub_host.lock_path(isolated_data, isolated_locks))).is_file())
+            self.assertEqual(self._snapshot_real_state_entries() - before_real_b, set())
+        finally:
+            mgr_b_ident = process_identity(mgr_b.pid)
+            if mgr_b_ident:
+                terminate_owned(mgr_b_ident, timeout=2)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                mgr_b.wait(timeout=5)
+            svc_b_ident = (read_json(hub_mgr_root / 'status' / (service_key(bridge_state) + '.json'), {}) or {}).get('process')
+            if svc_b_ident:
+                terminate_owned(svc_b_ident, timeout=2)
+            with contextlib.suppress(hub_host.Unreachable):
+                hub_host.request_drain(isolated_data, lock_root=isolated_locks, drain_timeout=1.0, reason='test-cleanup')
+            if hub_pid:
+                wait_until(lambda: not process_identity(hub_pid), timeout=5.0)
+            for pid in self._matching_hub_pids((str(isolated_data), str(checkout))):
+                ident = process_identity(pid)
+                if ident:
+                    terminate_owned(ident, timeout=2)
+        self.assertEqual(self._matching_hub_pids((str(isolated_data), str(checkout))), [])
+        self.assertEqual(self._snapshot_real_state_entries() - before_real_b, set())
 
     def test_the_manager_does_not_load_the_app_stack(self):
         # An import error anywhere in the app must not keep the supervising Manager from starting.
@@ -1183,6 +1406,9 @@ class ServiceTests(unittest.TestCase):
         )
         self.assertEqual(migrated['data_dir'], str(real_target))
         self.assertEqual(json.loads((real_target / 'outbox' / 'alert-dry.json').read_text(encoding='utf-8'))['kind'], 'warn')
+
+
+tearDownModule = local_dirs.check
 
 
 if __name__ == '__main__':
