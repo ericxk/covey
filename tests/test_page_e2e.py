@@ -8,12 +8,16 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import urllib.request
+import uuid
 from pathlib import Path
+from unittest import mock
 
 from support import REPO
 from support.checkout import local_checkout
@@ -385,6 +389,132 @@ class IsolationGuardTest(unittest.TestCase):
             shutil.rmtree(scratch, ignore_errors=True)
 
 
+class V2SandboxTest(unittest.TestCase):
+    """``--target v2`` without the browser: its real page database, covey-hub, Bridge and task runner, driven over HTTP."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(tempfile.mkdtemp(prefix="covey-page-e2e-", dir=str(page_e2e._local_disk_base())))
+        cls.addClassCleanup(shutil.rmtree, cls.root, ignore_errors=True)
+        os.chmod(cls.root, 0o700)
+        (cls.root / "dist-v2").mkdir()
+        (cls.root / "dist-v2" / "index.html").write_text("<!doctype html><title>v2 sandbox page</title>", encoding="utf-8")
+        copy = local_checkout()  # What the sandbox starts is opened there (support/checkout.py).
+        for name, value in (("REPO", copy), ("__file__", str(copy / "scripts" / "page_e2e.py"))):
+            patch = mock.patch.object(page_e2e, name, value)
+            patch.start()
+            cls.addClassCleanup(patch.stop)
+        cls.env = page_e2e.V2Env(cls.root, cls.root, cls.root / "out")
+        cls.addClassCleanup(cls.env.close)
+        cls.env.start()
+
+    def _op(self, kind: str, payload: dict) -> str:
+        op_id = f"op_{uuid.uuid4().hex}"
+        status, _, _ = page_e2e._http_json(
+            self.env.base, "/api/v1/ops", method="POST",
+            body={"kind": kind, "target": {"topic_id": self.env.topic_id}, "payload": payload},
+            headers={**self.env.api_headers(), "origin": self.env.base, "x-covey-op-id": op_id},
+        )
+        self.assertEqual(status, 202)
+        return op_id
+
+    def _turn(self, job_key: str) -> dict:
+        _, _, body = page_e2e._http_json(self.env.base, f"/api/v1/topics/{self.env.topic_id}/turns", headers=self.env.api_headers())
+        return next((row for row in body["items"] if row.get("job_key") == job_key), {})
+
+    def _wait_turn(self, job_key: str, status: str) -> dict:
+        return page_e2e._wait_condition(lambda: (row := self._turn(job_key)).get("status") == status and row,
+                                        timeout_s=45.0, interval_s=0.1, label=f"{job_key} {status}")
+
+    def _hold(self) -> tuple[str, str, int]:
+        """A long task running on the page: its job key, number and CLI pid."""
+        mark = len(self.env.read_events())
+        job_key = "web-" + self._op("say", {"text": "[E2E:hold:120] 长任务"})
+        cli = page_e2e._wait_cli_event(self.env, mark, "cli_running")
+        return job_key, str(self._wait_turn(job_key, "running")["job_id"]), int(cli["pid"])
+
+    def _assert_stopped(self, job_key: str, cli_pid: int) -> None:
+        self._wait_turn(job_key, "cancelled")
+        page_e2e._wait_condition(lambda: not page_e2e._pid_alive(cli_pid), timeout_s=15.0, label="the task's CLI gone")
+
+    def test_everything_is_served_from_inside_the_sandbox(self):
+        self.assertTrue((self.env.page_dir / "state" / "covey.sqlite").is_file())
+        self.assertTrue(self.env.page_dir.is_relative_to(self.env.local_home_root))
+        self.assertFalse((page_e2e._real_passwd_home() / ".local/state/covey/page" / self.env.bot_id).exists())
+        self.assertNotIn("COVEY_WEB_CONFIG", self.env._bridge_env())
+        with contextlib.closing(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(self.env.base + "/", timeout=10)) as resp:
+            self.assertIn(b"v2 sandbox page", resp.read())
+
+    def test_stop_given_while_no_bridge_runs_is_done_by_the_next_one(self):
+        job_key, number, cli_pid = self._hold()
+        self.env.stop_bridge()
+        self._op("stop", {"target_job_id": number})
+        self.assertTrue(page_e2e._pid_alive(cli_pid))
+        self.env.start_bridge()
+        self._assert_stopped(job_key, cli_pid)
+
+    def test_stop_outlives_the_hub_that_took_it(self):
+        job_key, number, cli_pid = self._hold()
+        self._op("stop", {"target_job_id": number})
+        first = self.env.drain_hub()
+        self.env.start_hub()
+        self.assertEqual(first.wait(timeout=15.0), 0)
+        self.env.guard.stop_group(first)
+        self.assertNotEqual(self.env.hub_proc.pid, first.pid)
+        self._assert_stopped(job_key, cli_pid)
+
+    def test_zz_close_leaves_no_process_and_no_port(self):
+        """Last: it ends the sandbox the tests above share."""
+        report = self.env.close()
+        self.assertEqual((report["survivors"], report["leftover_processes"], report["port_still_listening"]), ([], [], False))
+
+
+class LeftoverAuditTest(unittest.TestCase):
+    def test_finds_a_process_of_the_sandbox_and_a_listening_port(self):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            port = server.getsockname()[1]
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", tmp], start_new_session=True)
+            try:
+                found = page_e2e.audit_leftovers([Path(tmp)], port, timeout_s=0.0)
+            finally:
+                child.kill()
+                child.wait()
+            self.assertEqual(([row["pid"] for row in found["leftover_processes"]], found["port_still_listening"]), ([child.pid], True))
+            server.close()
+            found = page_e2e.audit_leftovers([Path(tmp)], port, timeout_s=2.0)
+            self.assertEqual(found, {"leftover_processes": [], "port_still_listening": False})
+
+    def test_a_checkout_without_compiled_code_is_compiled_in_the_sandbox_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, scratch = Path(tmp) / "repo", Path(tmp) / "scratch"
+            for name in ("bin/a.py", "scripts/b.py", "covey/core/c.py", "covey/app/unified.py"):
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text("X = 1\n", encoding="utf-8")
+            with mock.patch.object(page_e2e, "REPO", repo):
+                env = page_e2e.compiled_prefix(scratch)
+                self.assertEqual(env, {"PYTHONPYCACHEPREFIX": str(scratch / "pycache")})
+                self.assertEqual(sorted(path.name.split(".")[0] for path in scratch.rglob("*.pyc")), ["a", "b", "c", "unified"])
+                self.assertEqual(list(repo.rglob("*.pyc")), [])
+                in_place = repo / "covey" / "app" / "__pycache__" / f"unified.{sys.implementation.cache_tag}.pyc"
+                in_place.parent.mkdir()
+                in_place.touch()
+                self.assertEqual(page_e2e.compiled_prefix(scratch), {}, "a release's own compiled code is used as it is")
+
+    def test_words_are_compared_as_each_page_sends_them(self):
+        self.assertEqual(page_e2e.OldPage.as_typed(r"\[E2E:finish\] a\b"), r"[E2E:finish] a\b")
+        self.assertEqual(page_e2e.V2Page.as_typed(r"\[E2E\]"), r"\[E2E\]")
+
+    def test_a_missing_v2_build_is_said_before_anything_starts(self):
+        base = page_e2e._local_disk_base()
+        with tempfile.TemporaryDirectory(prefix="covey-page-e2e-", dir=str(base)) as tmp:
+            env = page_e2e.V2Env(Path(tmp), Path(tmp), Path(tmp) / "out")
+            with self.assertRaisesRegex(SystemExit, "dist-v2/index.html"):
+                env._start_page()
+            self.assertEqual(env.guard._groups, [])
+
+
 class GatesAndPerfSmokeTest(unittest.TestCase):
     """Verify redline gate evaluation, CLI compare, and tiny real-process perf smoke with zero leftovers."""
 
@@ -413,6 +543,15 @@ class GatesAndPerfSmokeTest(unittest.TestCase):
         res_v2 = page_e2e.evaluate_gates(v2_missed)
         self.assertFalse(res_v2["passed"])
         self.assertTrue(res_v2["e2e_targets_enforced"])
+
+        for left, passed in (([], True), ([{"pid": 7, "argv": "covey_runner"}], False)):
+            cleanup = {"leftover_processes": left, "port_still_listening": False}
+            res_left = page_e2e.evaluate_gates({**passing, "e2e": {**passing["e2e"], "cleanup": cleanup}})
+            self.assertEqual(res_left["passed"], passed)
+
+        for failure, passed in (("", True), ("TimeoutError: 已停", False)):
+            res_failure = page_e2e.evaluate_gates({**passing, "e2e": {**passing["e2e"], "failure": failure}})
+            self.assertEqual(res_failure["passed"], passed)
 
         regressed = {
             "perf": {

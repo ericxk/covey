@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Covey 2.0 task-line acceptance bench and high-load performance regression gate.
 
-    <playwright-python> -B scripts/page_e2e.py e2e --build /absolute/covey-web --out /absolute/out [--runs 3]
+    <playwright-python> -B scripts/page_e2e.py e2e --target old --build /absolute/covey-web --out /absolute/out [--runs 3]
+    <playwright-python> -B scripts/page_e2e.py e2e --target v2 --build /absolute/web --out /absolute/out [--runs 3]
     python3 -B scripts/page_e2e.py perf --out /absolute/out [--records 18700] [--enforce-gates]
     <playwright-python> -B scripts/page_e2e.py all --build /absolute/covey-web --out /absolute/out
     python3 -B scripts/page_e2e.py compare --before base.json --after after.json [--json]
@@ -10,8 +11,13 @@
 For ``e2e`` / ``all``, use the Playwright-equipped Python returned by
 ``covey.core.browser_env.playwright_python()`` so Chromium matches the installed revision.
 
-Runs completely isolated real processes (self-hosted web server, Bridge in local web-only core mode,
-detached task runners with a deterministic stream-json CLI fixture, local-mode state service, and an
+``--target`` picks the page: ``old`` is the self-hosted web server's (``--build`` holds its built
+``dist-selfhost``), ``v2`` is Covey 2.0's, served by ``covey_hub`` from the page database (``--build``
+holds ``dist-v2``, made by ``npm run build:v2`` in ``web/``). Both go through the same trials, so their
+reports compare; ``v2`` adds the hub handing over and the notice shown while the Bridge is gone.
+
+Runs completely isolated real processes (the target's web side, Bridge in local web-only core mode,
+detached task runners with a deterministic stream-json CLI fixture, local-mode state services, and an
 ephemeral headless Chromium browser) on a host-local non-tmpfs directory (default ``/var/tmp``) so
 ``covey.core.local_paths`` never falls back to the real ``$HOME`` or ``~/.cache/covey``. Every spawned
 process group and any detached runner recorded under the scratch state directory is terminated on exit
@@ -20,6 +26,7 @@ and guarded by a pipe-EOF reaper plus startup orphan sweep so even ``SIGKILL`` l
 from __future__ import annotations
 
 import argparse
+import collections
 from collections.abc import Iterable
 import contextlib
 import dataclasses
@@ -37,9 +44,12 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
+import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -58,6 +68,10 @@ UA = (
     "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 )
 FAKE_MODEL = "claude-fable-5"
+# What the sandbox's processes run on: as the service does, not the environment that has Playwright this script needs itself.
+PYTHON = getattr(sys, "_base_executable", None) or sys.executable
+SETTLED_AFTER_S = 8.0
+SHOWN_WITHIN_S = 90.0  # A slow stop, receipt or answer is a sample and shows in the percentiles; past this it never came.
 TAG_RE = re.compile(r"\\?\[E2E:(?P<kind>[a-z_]+)(?::(?P<arg>[^\]\\]+))?\\?\]")
 
 # Redline thresholds aligned with Covey 2.0 blueprint performance & E2E targets.
@@ -69,6 +83,8 @@ PERF_GATES = {
 E2E_TARGETS = {
     "stop_p50_ms": 2500.0,
     "stop_p90_ms": 5000.0,
+    "say_enqueue_p50_ms": 1000.0,
+    "say_enqueue_p90_ms": 3000.0,
     "say_accept_p50_ms": 300.0,
     "say_accept_p90_ms": 1000.0,
     "answer_accept_p50_ms": 300.0,
@@ -124,6 +140,22 @@ def _is_local_disk(path: Path) -> bool:
 
     info = fs.inspect(path)
     return info.tier == "local" and info.writable and not info.readonly and not info.noexec
+
+
+def compiled_prefix(scratch: Path) -> dict[str, str]:
+    """The environment that gives the sandbox's processes compiled code, as a deployed release has it in place
+    (scripts/precompile_release.py). They run with -B: from a bare checkout each one would compile all it imports again,
+    and that would be timed as Covey's own work."""
+    if (REPO / "covey" / "app" / "__pycache__" / f"unified.{sys.implementation.cache_tag}.pyc").is_file():
+        return {}
+    env = {"PYTHONPYCACHEPREFIX": str(scratch / "pycache")}
+    parts = [REPO / "bin", REPO / "scripts", *(path for path in (REPO / "covey").iterdir() if path.name != "app"),
+             *(REPO / "covey" / "app").iterdir()]
+    jobs = [subprocess.Popen([PYTHON, "-m", "compileall", "-q", *map(str, parts[i::4])], env={**os.environ, **env},
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for i in range(4)]
+    for job in jobs:
+        job.wait()  # A file that does not compile fails where it is imported.
+    return env
 
 
 def _local_disk_base(preferred: Path | None = None) -> Path:
@@ -252,6 +284,37 @@ def _ticks_match(pid: int, expected_ticks) -> bool:
         return True
     actual = _proc_start_ticks(pid)
     return actual is not None and actual == expected
+
+
+def audit_leftovers(roots: Iterable[Path], port: int, timeout_s: float = 5.0) -> dict:
+    """What a sandbox left behind once its cleanup is over: processes whose command line or environment still names one of
+    ``roots``, and whether ``port`` still takes connections. A process told to stop gets ``timeout_s`` to be gone."""
+    marks = [os.fsencode(str(root)) for root in roots]
+
+    def _named() -> list[dict]:
+        left = []
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit() or int(entry.name) == os.getpid():
+                continue
+            try:
+                argv = (entry / "cmdline").read_bytes()
+                environ = (entry / "environ").read_bytes()
+            except OSError:  # Gone meanwhile, or another account's.
+                continue
+            if any(mark in argv or mark in environ for mark in marks) and _pid_alive(int(entry.name)):
+                left.append({"pid": int(entry.name),
+                             "argv": textwrap.shorten(argv.replace(b"\0", b" ").decode("utf-8", "replace"), 300, placeholder="…")})
+        return left
+
+    deadline = time.monotonic() + timeout_s
+    left = _named()
+    while left and time.monotonic() < deadline:
+        time.sleep(0.2)
+        left = _named()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(1.0)
+        listening = sock.connect_ex(("127.0.0.1", port)) == 0
+    return {"leftover_processes": left, "port_still_listening": listening}
 
 
 def _terminate_group_pid(pid: int, expected_ticks=None, grace_s: float = 3.0) -> bool:
@@ -465,7 +528,7 @@ class ProcessGuard:
         r_fd, w_fd = os.pipe()
         try:
             proc = subprocess.Popen(
-                [sys.executable, "-B", str(Path(__file__).resolve()), "_reaper", str(self.manifest_path)],
+                [PYTHON, "-B", str(Path(__file__).resolve()), "_reaper", str(self.manifest_path)],
                 stdin=r_fd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -799,6 +862,10 @@ def run_fake_cli(events_path: str = "", extra_argv: list[str] | None = None) -> 
     return 0
 
 
+def _log_tail(path: Path, chars: int = 2000) -> str:
+    return path.read_text(encoding="utf-8", errors="replace")[-chars:] if path.is_file() else ""
+
+
 def _http_json(base: str, path: str, *, method: str = "GET", body: dict | None = None,
                headers: dict[str, str] | None = None, timeout: float = 20.0) -> tuple[int, dict, dict]:
     data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -926,6 +993,8 @@ def _seed_isolated_state(state_dir: Path, topic_id: str, workdir: Path) -> str:
 class IsolatedEnv:
     """Manage one isolated self-hosted web workbench + local web-only Bridge + process guard."""
 
+    target = "old"
+
     def __init__(self, build_dir: Path, scratch: Path, out_dir: Path, *, keep_scratch: bool = False) -> None:
         self.build_dir = build_dir
         self.scratch = scratch
@@ -948,6 +1017,7 @@ class IsolatedEnv:
             self.lock_root = short_lock
             self._extra_cleanup.append(short_lock)
         self.data_home = scratch / "data"
+        self.tmp_dir = scratch / "tmp"
         self.home_dir = self.local_home_root / "home"
         self.xdg_state = self.local_home_root / "xdg-state"
         self.xdg_cache = self.local_home_root / "xdg-cache"
@@ -975,6 +1045,8 @@ class IsolatedEnv:
         self.server_proc: subprocess.Popen | None = None
         self.bridge_proc: subprocess.Popen | None = None
         self.chat_id = ""
+        self.log_files = [self.bridge_log, self.server_log, self.events_file]
+        self.compiled: dict[str, str] = {}
 
     def _main_js(self) -> Path:
         for cand in (
@@ -1004,6 +1076,8 @@ class IsolatedEnv:
             "NO_PROXY": "127.0.0.1,localhost",
             "no_proxy": "127.0.0.1,localhost",
             "PYTHONUNBUFFERED": "1",
+            "TMPDIR": str(self.tmp_dir),
+            **self.compiled,
         })
         return env
 
@@ -1020,24 +1094,15 @@ class IsolatedEnv:
 
     def start(self) -> None:
         _isolated_home_dirs(self.local_home_root)
-        for folder in (self.state_dir, self.workdir, self.lock_root, self.data_home,
+        for folder in (self.state_dir, self.workdir, self.lock_root, self.data_home, self.tmp_dir,
                        self.claude_cfg, self.scratch / "db", self.scratch / "tls"):
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             os.chmod(folder, 0o700)
+        self.compiled = compiled_prefix(self.scratch)
         bridge_env = self._bridge_env()
         _assert_isolated_local_roots(bridge_env, self.local_home_root)
         self.guard.start_reaper()
-        self.key_file.write_text(self.api_key + "\n", encoding="utf-8")
-        self.key_file.chmod(0o600)
-        self.web_cfg.write_text(json.dumps({
-            "base_url": self.base + "/openapi",
-            "key_file": str(self.key_file),
-            "push_seconds": 1.0,
-            "poll_seconds": 0.5,
-            "page_url": self.base + "/",
-        }, ensure_ascii=False), encoding="utf-8")
-        self.web_cfg.chmod(0o600)
-        fake_cmd = shlex.join([sys.executable, "-B", str(Path(__file__).resolve()), "_fake_cli", str(self.events_file)])
+        fake_cmd = shlex.join([PYTHON, "-B", str(Path(__file__).resolve()), "_fake_cli", str(self.events_file)])
         self.harness_cfg.write_text(json.dumps({
             "enabled_harnesses": ["claude"],
             "harnesses": {
@@ -1058,7 +1123,22 @@ class IsolatedEnv:
         }
         with _scoped_environ(seed_updates):
             self.chat_id = _seed_isolated_state(self.state_dir, self.topic_id, self.workdir)
+        self._start_page()
+        self.start_bridge()
+        self._wait_topic_synced(timeout_s=45.0)
 
+    def _start_page(self) -> None:
+        """Start the processes that serve this target's page and sign the bench in to them."""
+        self.key_file.write_text(self.api_key + "\n", encoding="utf-8")
+        self.key_file.chmod(0o600)
+        self.web_cfg.write_text(json.dumps({
+            "base_url": self.base + "/openapi",
+            "key_file": str(self.key_file),
+            "push_seconds": 1.0,
+            "poll_seconds": 0.5,
+            "page_url": self.base + "/",
+        }, ensure_ascii=False), encoding="utf-8")
+        self.web_cfg.chmod(0o600)
         main_js = self._main_js()
         dist_dir = main_js.parents[2]
         server_env = {
@@ -1086,8 +1166,6 @@ class IsolatedEnv:
         )
         self._wait_healthz(timeout_s=240.0)
         self.cookie = selfhost_login(self.base, self.api_key)
-        self.start_bridge()
-        self._wait_topic_synced(timeout_s=45.0)
 
     def _wait_healthz(self, timeout_s: float) -> None:
         deadline = time.monotonic() + timeout_s
@@ -1108,7 +1186,7 @@ class IsolatedEnv:
         """Start (or restart) the real Bridge process and return monotonic time when startup completed."""
         marker_pos = self.bridge_log.stat().st_size if self.bridge_log.is_file() else 0
         argv = [
-            sys.executable, "-B", str(REPO / "bin" / "covey_bridge.py"),
+            PYTHON, "-B", str(REPO / "bin" / "covey_bridge.py"),
             "--harness", "unified",
             "--state-dir", str(self.state_dir),
             "--workdir", str(self.workdir),
@@ -1145,15 +1223,18 @@ class IsolatedEnv:
     def api_headers(self) -> dict[str, str]:
         return {"cookie": f"{self.cookie[0]}={self.cookie[1]}", "x-covey-csrf": "1"}
 
+    def _topic_served(self) -> bool:
+        """Whether this target's page API already serves the seeded topic."""
+        _, _, body = _http_json(self.base, "/api/snapshot", headers=self.api_headers(), timeout=5.0)
+        topics = (body.get("data") or body).get("topics") or []
+        return any(isinstance(t, dict) and t.get("key") == self.topic_id for t in topics)
+
     def _wait_topic_synced(self, timeout_s: float) -> None:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             try:
-                status, _, body = _http_json(self.base, "/api/snapshot", headers=self.api_headers(), timeout=5.0)
-                if status == 200:
-                    topics = (body.get("data") or body).get("topics") or []
-                    if any(isinstance(t, dict) and t.get("key") == self.topic_id for t in topics):
-                        return
+                if self._topic_served():
+                    return
             except (OSError, urllib.error.URLError, ValueError):
                 pass
             time.sleep(0.25)
@@ -1178,11 +1259,11 @@ class IsolatedEnv:
         return body.get("data") if isinstance(body.get("data"), dict) else body
 
     def copy_logs(self) -> list[str]:
-        """Persist raw Bridge, selfhost, runner, and fake-CLI logs into ``out_dir/logs`` before scratch cleanup."""
+        """Persist raw Bridge, page-server, runner, and fake-CLI logs into ``out_dir/logs`` before scratch cleanup."""
         logs_dir = self.out_dir / "logs"
         logs_dir.mkdir(parents=True, exist_ok=True)
         saved: list[str] = []
-        for src in (self.bridge_log, self.server_log, self.events_file):
+        for src in self.log_files:
             if src.is_file():
                 dst = logs_dir / src.name
                 shutil.copy2(src, dst)
@@ -1197,10 +1278,156 @@ class IsolatedEnv:
 
     def close(self) -> dict:
         report = self.guard.cleanup()
+        report.update(audit_leftovers((self.scratch, self.lock_root, self.local_home_root), self.port))
         for extra in self._extra_cleanup:
             shutil.rmtree(extra, ignore_errors=True)
         self._extra_cleanup.clear()
         return report
+
+
+# The page database's directory comes from the account's home (covey/state/place.py reads no environment variable), so HOME
+# alone does not keep it out of the real one: this sitecustomize, on PYTHONPATH, gives every Python child of the sandbox
+# (Bridge, task runners, covey-hub, the state service) the sandbox's home as the account's.
+ACCOUNT_HOME_SITE = """import os, pwd
+_getpwuid = pwd.getpwuid
+def getpwuid(uid):
+    entry = _getpwuid(uid)
+    return pwd.struct_passwd((*entry[:5], {home!r}, entry[6])) if uid == os.getuid() else entry
+pwd.getpwuid = getpwuid
+"""
+
+
+class V2Env(IsolatedEnv):
+    """The same Bridge, task runners and CLI behind Covey 2.0's page: page-database state service, ``covey-hub`` and
+    the built ``web/v2``. The legacy web sync is not configured, so nothing but the page database reaches the page."""
+
+    target = "v2"
+
+    def __init__(self, build_dir: Path, scratch: Path, out_dir: Path, *, keep_scratch: bool = False) -> None:
+        super().__init__(build_dir, scratch, out_dir, keep_scratch=keep_scratch)
+        from covey.state import place
+
+        self.base = f"http://localhost:{self.port}"  # The host of the hub's own pairing links.
+        self.bot_id = place.service_key(self.state_dir)
+        self.page_dir = self.home_dir / ".local" / "state" / "covey" / "page" / self.bot_id
+        self.page_socket = place.socket_path(str(self.lock_root), place.service_key(self.page_dir))
+        self.site_dir = scratch / "site"
+        self.hub_log = scratch / "hub.log"
+        self.state_log = scratch / "page-state.log"
+        self.hub_proc: subprocess.Popen | None = None
+        self.log_files = [self.bridge_log, self.hub_log, self.state_log, self.events_file]
+
+    def _static_dir(self) -> Path:
+        for cand in (self.build_dir / "dist-v2", self.build_dir):
+            if (cand / "index.html").is_file():
+                return cand
+        raise SystemExit(f"找不到 v2 网页构建 dist-v2/index.html：{self.build_dir}")
+
+    def _bridge_env(self) -> dict[str, str]:
+        env = super()._bridge_env()
+        del env["COVEY_WEB_CONFIG"]
+        env["PYTHONPATH"] = str(self.site_dir)
+        return env
+
+    def _start_page(self) -> None:
+        self._static_dir()  # A missing build is said before anything starts.
+        self.site_dir.mkdir(mode=0o700)
+        (self.site_dir / "sitecustomize.py").write_text(ACCOUNT_HOME_SITE.format(home=str(self.home_dir)), encoding="utf-8")
+        services = self.data_home / "bridge-services" / "services"  # Where the hub finds its bots, as the Manager writes them.
+        services.mkdir(parents=True, mode=0o700)
+        (services / f"{self.bot_id}.json").write_text(json.dumps({
+            "id": self.bot_id,
+            "desired_state": "running",
+            "state_dir": str(self.state_dir),
+            "environment": {"COVEY_DATA_HOME": str(self.data_home), "COVEY_LOCK_ROOT": str(self.lock_root)},
+        }), encoding="utf-8")
+        self._start_page_db()
+        self.start_hub()
+        self.cookie = self._pair()
+
+    def _start_page_db(self) -> None:
+        """The page database's state service, with the arguments ``covey/service/state_host.py`` starts it with."""
+        from covey.state import client as state_client
+
+        self.page_dir.mkdir(parents=True, mode=0o700)
+        proc = self.guard.spawn(
+            "page-state",
+            [PYTHON, "-B", str(REPO / "bin" / "covey_state.py"), "serve",
+             "--state-dir", str(self.page_dir), "--lock-root", str(self.lock_root)],
+            env=self._bridge_env(), log_path=self.state_log,
+        )
+
+        def _warm() -> bool:
+            if proc.poll() is not None:
+                raise RuntimeError(f"page state service exited early rc={proc.returncode}:\n{_log_tail(self.state_log)}")
+            try:
+                return bool(state_client.ping(self.page_socket).get("warm"))
+            except (state_client.Unreachable, state_client.Refused):
+                return False
+
+        _wait_condition(_warm, timeout_s=30.0, interval_s=0.05, label="page state service warm")
+
+    def start_hub(self) -> float:
+        """Start (or start the successor of) the real ``covey-hub`` and return monotonic time when it serves the bot."""
+        from covey.service import hub_host
+
+        env = {**self._bridge_env(), "COVEY_HUB_PORT": str(self.port)}
+        proc = self.guard.spawn(
+            "hub",
+            [PYTHON, "-B", str(Path(__file__).resolve()), "_hub",
+             str(self.data_home), str(self.lock_root), str(self._static_dir())],
+            env=env, log_path=self.hub_log,
+        )
+
+        def _serving() -> bool:
+            if proc.poll() is not None:
+                raise RuntimeError(f"covey-hub exited early rc={proc.returncode}:\n{_log_tail(self.hub_log)}")
+            try:
+                status = hub_host.ping(self.data_home, lock_root=self.lock_root)
+            except hub_host.Unreachable:
+                return False
+            return status.get("pid") == proc.pid and self.bot_id in (status.get("bots") or ())
+
+        _wait_condition(_serving, timeout_s=60.0, interval_s=0.03, label="covey-hub serving")
+        self.hub_proc = proc
+        return time.monotonic()
+
+    def drain_hub(self) -> subprocess.Popen:
+        """Ask the running hub to hand over, as ``HubKeeper`` does before it starts the successor; returns the old process."""
+        from covey.service import hub_host
+
+        old, self.hub_proc = self.hub_proc, None
+        hub_host.request_drain(self.data_home, lock_root=self.lock_root, reason="upgrade")
+        return old
+
+    def pair_token(self) -> str:
+        from covey.service import hub_host
+
+        answer = hub_host.ctrl_call(hub_host.ctrl_socket_path(self.data_home, self.lock_root), {"cmd": "issue_pair"})
+        return str(answer["token"])
+
+    def _pair(self) -> tuple[str, str]:
+        """A second paired device for the bench's own API reads; the browser pairs through the page itself."""
+        _, headers, _ = _http_json(self.base, "/api/v1/auth/pair", method="POST", body={"token": self.pair_token()},
+                                   headers={"x-covey-csrf": "1", "origin": self.base})
+        name, _, value = headers["set-cookie"].split(";", 1)[0].partition("=")
+        return name, value
+
+    def _topic_served(self) -> bool:
+        real_home = _real_passwd_home()
+        if real_home is not None and (real_home / ".local" / "state" / "covey" / "page" / self.bot_id).exists():
+            raise RuntimeError("isolation guard failed: the page database reached the account's real home")
+        status, _, _ = _http_json(self.base, f"/api/v1/topics/{self.topic_id}", headers=self.api_headers(), timeout=5.0)
+        return status == 200
+
+
+def run_hub(data_home: str, lock_root: str, static_dir: str) -> int:
+    """``bin/covey_hub.py serve`` with the page taken from ``static_dir``: a checkout has no built ``web/dist-v2``."""
+    import asyncio
+
+    from covey.service import hub_host
+
+    return asyncio.run(hub_host.serve_async(Path(data_home), lock_root=lock_root, static_dir=Path(static_dir)))
 
 
 # -- Headless Chromium E2E helpers (isolated ephemeral context, never touches shared login profile) ---------
@@ -1213,6 +1440,14 @@ PILL_TEXT_JS = """() => {
 FEED_TEXT_JS = """() => {
   const feeds = [...document.querySelectorAll('.cv .main .feed')].filter((el) => !el.closest('.kp-off'));
   return feeds.length ? (feeds[0].innerText || '') : (document.body ? document.body.innerText : '');
+}"""
+
+
+# "In view" to the browser includes lying under the composer docked at the bottom, where a click does not reach it.
+UNCOVER_JS = """(el) => {
+  const box = el.getBoundingClientRect();
+  const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+  if (!top || !el.contains(top)) el.scrollIntoView({ block: 'center' });
 }"""
 
 
@@ -1252,111 +1487,65 @@ def _focus_and_fill_composer(page, text: str) -> None:
             page.wait_for_timeout(40)
 
 
-def _is_outbox_post(response, expected_kind: str = "") -> bool:
+def _is_op_post(response, path: str, expected_kind: str) -> bool:
     req = response.request
-    if req.method != "POST" or not response.url.rstrip("/").endswith("/api/outbox"):
-        return False
-    if not expected_kind:
-        return True
-    post_data = req.post_data or ""
-    if not post_data:
+    if req.method != "POST" or urllib.parse.urlsplit(req.url).path != path:
         return False
     try:
-        parsed = json.loads(post_data)
+        parsed = json.loads(req.post_data or "")
     except ValueError:
         return False
     return isinstance(parsed, dict) and parsed.get("kind") == expected_kind
 
 
-def _click_and_expect_outbox(page, locator, expected_kind: str, timeout_ms: int = 15000) -> tuple[float, dict]:
-    """Click ``locator`` and capture the browser's real ``POST /api/outbox`` acceptance time and op_id."""
+def _click_and_expect_op(page, locator, expected_kind: str, path: str, timeout_ms: int = 60000,
+                         at_click=None) -> tuple[float, dict]:
+    """Click ``locator`` and capture when the browser's real ``POST <path>`` was answered, with its op_id. ``at_click`` runs
+    as the timer starts, for what has to happen a set time after the click."""
     locator.wait_for(state="visible", timeout=timeout_ms)
     # Wait up to 3s for React to flip disabled=false after filling input or selecting an option.
     deadline = time.monotonic() + 3.0
     while locator.is_disabled() and time.monotonic() < deadline:
         page.wait_for_timeout(20)
     # Position pointer over the enabled button before starting the timer so actionability/scroll waits are excluded.
-    locator.scroll_into_view_if_needed(timeout=5000)
-    locator.hover(timeout=5000)
+    locator.evaluate(UNCOVER_JS)
+    locator.hover(timeout=timeout_ms)
     t_resp_box = [0.0]
 
     def _match(resp) -> bool:
-        if _is_outbox_post(resp, expected_kind):
+        if _is_op_post(resp, path, expected_kind):
             if t_resp_box[0] == 0.0:
                 t_resp_box[0] = time.monotonic()
             return True
         return False
 
     t_click = time.monotonic()
+    if at_click is not None:
+        at_click()
     with page.expect_response(_match, timeout=timeout_ms) as info:
         locator.click()
     resp = info.value
     t_resp = t_resp_box[0] or time.monotonic()
-    post_data = resp.request.post_data or "{}"
-    try:
-        req_body = json.loads(post_data)
-    except ValueError:
-        req_body = {}
-    op_id = str(req_body.get("op_id") or "") if isinstance(req_body, dict) else ""
-    if not op_id:
-        try:
-            resp_body = resp.json()
-            if isinstance(resp_body, dict):
-                inner = resp_body.get("data") if isinstance(resp_body.get("data"), dict) else resp_body
-                op_id = str(inner.get("op_id") or "")
-        except Exception as exc:  # noqa: BLE001 - fall back to empty op_id if non-JSON
-            sys.stderr.write(f"outbox response json decode note: {type(exc).__name__}\n")
+    # The self-hosted page names the operation in the body, v2 in a header.
+    op_id = resp.request.headers.get("x-covey-op-id") or json.loads(resp.request.post_data)["op_id"]
     return t_click, {"mono": t_resp, "status": resp.status, "op_id": op_id, "kind": expected_kind}
 
 
-def _wait_pill(page, predicate, timeout_s: float, label: str) -> tuple[str, float]:
+def _poll_page(page, read, timeout_s: float, label: str) -> float:
+    """Ask the page every 30 ms until ``read()`` is true; returns when it was."""
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        txt = page.evaluate(PILL_TEXT_JS)
-        if predicate(txt):
-            return txt, time.monotonic()
+        if read():
+            return time.monotonic()
         page.wait_for_timeout(30)
-    last = page.evaluate(PILL_TEXT_JS)
-    raise TimeoutError(f"timed out after {timeout_s:.1f}s waiting for pill {label} (last={last!r})")
+    raise TimeoutError(f"timed out after {timeout_s:.1f}s waiting for {label}")
 
 
-def _wait_feed_contains(page, needle: str, timeout_s: float, *, not_running: bool = False) -> float:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        has_text = page.evaluate(f"() => ({FEED_TEXT_JS})().includes({json.dumps(needle)})")
-        if has_text:
-            if not not_running:
-                return time.monotonic()
-            pill = page.evaluate(PILL_TEXT_JS)
-            if "在做" not in pill:
-                return time.monotonic()
-        page.wait_for_timeout(30)
-    raise TimeoutError(f"timed out after {timeout_s:.1f}s waiting for feed text {needle!r}")
-
-
-def _wait_outbox_done(env: IsolatedEnv, op_id: str, timeout_s: float = 30.0) -> tuple[dict, float]:
+def _wait_cli_event(env: IsolatedEnv, after_count: int, event_name: str, timeout_s: float = 120.0) -> dict:
+    """Until the task's CLI says ``event_name``. No metric waits here, and one stalled read of a network disk holds a task
+    runner's start for a minute."""
     def _check():
-        try:
-            row = env.get_outbox(op_id)
-        except (OSError, urllib.error.URLError, ValueError):
-            return None
-        state = str(row.get("state") or "")
-        if state in ("done", "failed"):
-            return row, time.monotonic()
-        return None
-    row, done_at = _wait_condition(_check, timeout_s=timeout_s, interval_s=0.04, label=f"outbox {op_id} settled")
-    if row.get("state") != "done":
-        raise RuntimeError(f"outbox {op_id} failed: {row}")
-    return row, done_at
-
-
-def _wait_cli_event(env: IsolatedEnv, after_count: int, event_name: str, timeout_s: float = 30.0) -> tuple[dict, int]:
-    def _check():
-        events = env.read_events()
-        for idx in range(after_count, len(events)):
-            if events[idx].get("event") == event_name:
-                return events[idx], idx + 1
-        return None
+        return next((row for row in env.read_events()[after_count:] if row.get("event") == event_name), None)
     return _wait_condition(_check, timeout_s=timeout_s, interval_s=0.03, label=f"cli event {event_name}")
 
 
@@ -1375,10 +1564,528 @@ def _launch_browser(pw, browser_path: str = "", launch_env: dict[str, str] | Non
     return pw.chromium.launch(**kwargs)
 
 
-def run_e2e_old(build_dir: Path, out_dir: Path, *, runs: int = 3, restart_runs: int = 2,
-                restart_gap_s: float = 1.0, browser_path: str = "", scratch_base: Path | None = None,
-                keep_scratch: bool = False) -> dict:
-    """Run real-process + headless Chromium E2E baseline for all 5 task-line metrics on current old page."""
+class OldPage:
+    """The self-hosted page in the browser: how a trial drives it and what it reads off it."""
+
+    ops_path = "/api/outbox"
+    accepted_status = 201
+    turns_path = "/api/topics/{}/turns"
+
+    def __init__(self, env: IsolatedEnv, page) -> None:
+        self.env, self.page = env, page
+
+    def open(self) -> None:
+        name, value = self.env.cookie
+        self.page.context.add_cookies([{"name": name, "value": value, "url": self.env.base}])
+        self.page.context.add_init_script("try { localStorage.setItem('covey.theme', 'dark'); } catch (e) {}")
+        self.page.goto(f"{self.env.base}/topics/{self.env.topic_id}", wait_until="networkidle", timeout=30000)
+        self._wait_feed("验收基线话题已就绪", timeout_s=20.0)
+
+    def _op(self, locator, kind: str, at_click=None) -> tuple[float, dict]:
+        t_click, resp = _click_and_expect_op(self.page, locator, kind, self.ops_path, at_click=at_click)
+        if resp["status"] != self.accepted_status:
+            raise RuntimeError(f"{self.ops_path} answered {kind} with HTTP {resp['status']}, not {self.accepted_status}")
+        return t_click, resp
+
+    def say(self, text: str) -> tuple[float, dict]:
+        _focus_and_fill_composer(self.page, text)
+        return self._op(self.page.locator('[data-testid="composer-send-btn"]').first, "say")
+
+    def stop(self, at_click=None) -> tuple[float, dict]:
+        return self._op(self.page.locator('[data-testid="composer-stop-btn"]').first, "stop", at_click)
+
+    def answer_first_option(self) -> tuple[float, dict]:
+        opt = self.page.locator(".qc button.opt").first
+        opt.wait_for(state="visible", timeout=25000)
+        opt.click()
+        return self._op(self.page.locator('[data-testid="question-submit-btn"]').first, "answer")
+
+    @staticmethod
+    def as_typed(got: str) -> str:
+        """What the task got, as the owner typed it: this page's rich-text composer may send ``[`` as the Markdown ``\\[``."""
+        return re.sub(r"\\([\[\]])", r"\1", got)
+
+    def wait_op_done(self, op_id: str, timeout_s: float = SHOWN_WITHIN_S) -> float:
+        def _settled():
+            try:
+                row = self.env.get_outbox(op_id)
+            except (OSError, urllib.error.URLError, ValueError):
+                return None
+            return row if str(row.get("state") or "") in ("done", "failed") else None
+        row = _wait_condition(_settled, timeout_s=timeout_s, interval_s=0.04, label=f"outbox {op_id} settled")
+        if row["state"] != "done":
+            raise RuntimeError(f"outbox {op_id} failed: {row}")
+        return time.monotonic()
+
+    def op_state(self, op_id: str) -> str:
+        return str(self.env.get_outbox(op_id).get("state") or "")
+
+    def _pill(self) -> str:
+        return self.page.evaluate(PILL_TEXT_JS)
+
+    def _wait_feed(self, needle: str, timeout_s: float) -> float:
+        script = f"() => ({FEED_TEXT_JS})().includes({json.dumps(needle)})"
+        return _poll_page(self.page, lambda: self.page.evaluate(script), timeout_s, f"feed text {needle!r}")
+
+    def wait_running(self, job_key: str) -> None:
+        _poll_page(self.page, lambda: "在做" in self._pill(), 20.0, "pill 在做")
+        self.page.locator('[data-testid="composer-stop-btn"]').first.wait_for(state="visible", timeout=15000)
+
+    def wait_stopped(self, job_key: str) -> float:
+        def _stopped() -> bool:
+            txt = self._pill()
+            return ("已停" in txt or "停止" in txt or "取消" in txt) and "正在停" not in txt and "在做" not in txt
+        return _poll_page(self.page, _stopped, SHOWN_WITHIN_S, "pill 已停")
+
+    def wait_finished(self, needle: str, timeout_s: float = SHOWN_WITHIN_S) -> float:
+        script = f"() => ({FEED_TEXT_JS})().includes({json.dumps(needle)})"
+        return _poll_page(self.page, lambda: self.page.evaluate(script) and "在做" not in self._pill(), timeout_s,
+                          f"finished turn with {needle!r}")
+
+    def wait_said(self, job_key: str, text: str) -> None:
+        self._wait_feed(text, timeout_s=20.0)
+
+    def wait_question_closed(self) -> None:
+        _wait_condition(lambda: self.page.locator(".qc button.opt").count() == 0, timeout_s=10.0, interval_s=0.05,
+                        label="question card closed")
+
+
+V2_CARD_JS = """(key) => {
+  const card = document.querySelector(`[data-turn-card="${key}"]`);
+  const text = card ? card.innerText : '';
+  const stop = document.querySelector('[data-composer-stop], [data-composer-strip-stop]');
+  return {status: card ? card.dataset.turnStatus || card.dataset.turnCategory : '', text,
+          stop: Boolean(stop), stoppable: Boolean(stop) && !stop.disabled};
+}"""
+
+
+class V2Page(OldPage):
+    """Covey 2.0's page in the browser, signed in through the hub's own pairing page and fed by its WebSocket."""
+
+    ops_path = "/api/v1/ops"
+    accepted_status = 202
+    turns_path = "/api/v1/topics/{}/turns"
+
+    def __init__(self, env: V2Env, page) -> None:
+        super().__init__(env, page)
+        self.opened = 0.0
+        self.sockets = 0
+        self.frames: collections.Counter = collections.Counter()
+        self.pushed: set[tuple[str, str]] = set()  # (job key, status) of every turn change the WebSocket brought.
+        page.on("websocket", self._listen)
+
+    def _listen(self, ws) -> None:
+        self.sockets += 1
+        ws.on("framereceived", self._frame)
+
+    def _frame(self, payload) -> None:
+        frame = json.loads(payload)
+        self.frames[str(frame.get("t"))] += 1
+        if frame.get("t") == "delta" and frame.get("entity") == "turn" and isinstance(frame.get("patch"), dict):
+            self.pushed.add((str(frame.get("id")), str(frame["patch"].get("status"))))
+
+    def open(self) -> None:
+        self.page.goto(f"{self.env.base}/pair?token={self.env.pair_token()}", timeout=30000)
+        self.page.locator("#pair-btn").click()
+        self.page.locator('[data-v2-root="true"]').first.wait_for(state="visible", timeout=30000)
+        self.page.goto(f"{self.env.base}/topics/{self.env.topic_id}", timeout=30000)
+        self._wait_feed("验收基线话题已就绪", timeout_s=20.0)
+        _poll_page(self.page, lambda: self.frames["hello_ok"] > 0, 15.0, "WebSocket hello_ok")
+        self.opened = time.monotonic()
+
+    def _wait_feed(self, needle: str, timeout_s: float) -> float:
+        feed = self.page.locator(f'[data-topic-page="{self.env.topic_id}"]').first
+        return _poll_page(self.page, lambda: feed.count() and needle in feed.inner_text(), timeout_s, f"page text {needle!r}")
+
+    def fill(self, text: str) -> None:
+        self.page.locator(f'[data-topic-input="{self.env.topic_id}"]').fill(text)
+
+    @property
+    def send_btn(self):
+        return self.page.locator(f'[data-topic-send="{self.env.topic_id}"]').first
+
+    def say(self, text: str) -> tuple[float, dict]:
+        self.fill(text)
+        return self._op(self.send_btn, "say")
+
+    def stop(self, at_click=None) -> tuple[float, dict]:
+        return self._op(self.page.locator('[data-composer-stop="true"]').first, "stop", at_click)
+
+    def answer_first_option(self) -> tuple[float, dict]:
+        card = self.page.locator('[data-question-card][data-question-status="open"]').first
+        card.locator("[data-question-option]").first.click(timeout=25000)
+        return self._op(card.locator("[data-question-submit]").first, "answer")
+
+    @staticmethod
+    def as_typed(got: str) -> str:
+        return got
+
+    def op_state(self, op_id: str) -> str:
+        row = self.page.locator(f'[data-page-op-id="{op_id}"]')
+        return str(row.first.get_attribute("data-page-op-state")) if row.count() else ""
+
+    def op_line(self, op_id: str) -> str:
+        return " ".join(self.page.locator(f'[data-page-op-id="{op_id}"]').first.inner_text().split())
+
+    def wait_op_done(self, op_id: str, timeout_s: float = SHOWN_WITHIN_S) -> float:
+        """Until the page's own receipt line of the operation says it is done (已办完)."""
+        def _settled() -> bool:
+            state = self.op_state(op_id)
+            if state in ("failed", "expired", "uncertain"):
+                raise RuntimeError(f"page_op {op_id} ended {state}: {self.op_line(op_id)}")
+            return state == "done"
+        return _poll_page(self.page, _settled, timeout_s, f"page_op {op_id} done")
+
+    def _card(self, job_key: str) -> dict:
+        return self.page.evaluate(V2_CARD_JS, job_key)
+
+    def wait_running(self, job_key: str) -> None:
+        def _running() -> bool:
+            card = self._card(job_key)
+            return card["status"] == "running" and card["stoppable"]
+        _poll_page(self.page, _running, 20.0, f"{job_key} running with its stop button")
+
+    def wait_stopped(self, job_key: str) -> float:
+        def _stopped() -> bool:
+            card = self._card(job_key)
+            return card["status"] == "cancelled" and "已停" in card["text"] and not card["stop"]
+        return _poll_page(self.page, _stopped, SHOWN_WITHIN_S, f"{job_key} 已停")
+
+    def wait_finished(self, needle: str, timeout_s: float = SHOWN_WITHIN_S) -> float:
+        done = self.page.locator('[data-turn-status="done"]', has_text=needle)
+        return _poll_page(self.page, lambda: done.count() and not self._card("")["stop"], timeout_s,
+                          f"finished turn with {needle!r}")
+
+    def wait_said(self, job_key: str, text: str) -> None:
+        _poll_page(self.page, lambda: text in self._card(job_key)["text"], 20.0, f"{job_key} shows the words sent")
+
+    def wait_question_closed(self) -> None:
+        _wait_condition(lambda: self.page.locator('[data-question-status="open"]').count() == 0, timeout_s=10.0,
+                        interval_s=0.05, label="question card closed")
+
+
+SWITCH_AFTER_CLICK_S = (0.03, 0.06, 0.1)  # When a Bridge switch begins after the click on Stop, one after another.
+
+
+class Trials:
+    """The trials every target goes through, each timed the same way on either page."""
+
+    def __init__(self, env: IsolatedEnv, ui: OldPage, gap_s: float) -> None:
+        self.env, self.ui, self.gap_s = env, ui, gap_s
+        self.samples: dict[str, list[float]] = collections.defaultdict(list)
+        self.restarts: list[dict] = []
+        self.switches: list[dict] = []
+        self.shots: list[str] = []
+
+    def shot(self, name: str) -> None:
+        """A picture of the page as it is, taken once per name and never inside a timed stretch."""
+        path = self.env.out_dir / "screenshots" / f"{self.env.target}-{name}.png"
+        if str(path) not in self.shots:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.ui.page.screenshot(path=str(path))
+            self.shots.append(str(path))
+
+    def add(self, name: str, since: float, until: float) -> float:
+        ms = round(max(0.0, (until - since) * 1000.0), 2)
+        self.samples[name].append(ms)
+        return ms
+
+    def job_file(self, op_id: str) -> Path:
+        return self.env.state_dir / "jobs" / f"web-{op_id}.json"
+
+    def hold(self, words: str, seconds: int = 60) -> tuple[str, int]:
+        """A long task sent from the page and shown running there: its job key and its CLI's pid."""
+        mark = len(self.env.read_events())
+        _, resp = self.ui.say(f"[E2E:hold:{seconds}] {words}")
+        self.ui.wait_op_done(resp["op_id"])
+        cli = _wait_cli_event(self.env, mark, "cli_running")
+        job_key = f"web-{resp['op_id']}"
+        self.ui.wait_running(job_key)
+        return job_key, int(cli["pid"])
+
+    def _runner_pid(self, job_key: str) -> int:
+        from covey.core import run_dir
+
+        return int(run_dir.runner_info(run_dir.run_dir(self.env.state_dir, job_key))["pid"])
+
+    def say_and_finish(self, i: int) -> None:
+        mark = len(self.env.read_events())
+        marker = f"say-{i}-{int(time.time() * 1000) % 100000}"
+        text = f"[E2E:finish:220:{marker}] 发话与跑完基线 {marker}"
+        t_send, resp = self.ui.say(text)
+        accept = self.add("say.accept", t_send, resp["mono"])
+        self.ui.wait_op_done(resp["op_id"])
+        # The job record on disk is what makes a message queued, not the receipt alone.
+        job_file = self.job_file(resp["op_id"])
+        _wait_condition(job_file.is_file, timeout_s=10.0, interval_s=0.02, label=f"job file {job_file.name}")
+        enqueue = self.add("say.enqueue", t_send, time.monotonic())
+        self.samples["say.accept_to_enqueue"].append(round(max(0.0, enqueue - accept), 2))
+        cli = _wait_cli_event(self.env, mark, "cli_result")
+        t_shown = self.ui.wait_finished(f"基线任务已完成（finish:220:{marker}）")
+        self.add("finish.display", cli["mono"], t_shown)
+        self.ui.wait_said(f"web-{resp['op_id']}", text)
+        got = self.ui.as_typed(json.loads(job_file.read_text(encoding="utf-8"))["user_text"])
+        if got != text:
+            raise RuntimeError(f"the task got other words than the page sent: {got!r}")
+        self.shot("say-finished")
+
+    def stop(self, i: int) -> None:
+        """Stopped as soon as the page shows it running, while its task runner may still be loading what a click needs."""
+        job_key, cli_pid = self.hold(f"停止基线第 {i} 轮")
+        runner_pid = self._runner_pid(job_key)
+        self.shot("running")
+        t_click, resp = self.ui.stop()
+        self.add("stop.accept", t_click, resp["mono"])
+        self.ui.wait_op_done(resp["op_id"])
+        self.add("stop.display", t_click, self.ui.wait_stopped(job_key))
+        _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.04, label="fake cli exited")
+        self.add("stop.runner_exit", t_click, time.monotonic())
+        _wait_condition(lambda: not _pid_alive(runner_pid), timeout_s=30.0, interval_s=0.04, label="task runner exited")
+        self.add("stop.runner_process_exit", t_click, time.monotonic())
+        self.shot("stopped")
+
+    def stop_settled(self, i: int) -> None:
+        """Stopped after the task has run a while, its task runner done loading (``PARTS_DELAY`` and the load itself)."""
+        job_key, cli_pid = self.hold(f"跑稳后停止第 {i} 轮")
+        self.ui.page.wait_for_timeout(SETTLED_AFTER_S * 1000)
+        t_click, _ = self.ui.stop()
+        self.add("stop.settled_display", t_click, self.ui.wait_stopped(job_key))
+        _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.04, label="settled task's cli exited")
+        self.add("stop.settled_runner_exit", t_click, time.monotonic())
+
+    def answer(self, i: int) -> None:
+        mark = len(self.env.read_events())
+        marker = f"ask-{i}-{int(time.time() * 1000) % 100000}"
+        _, said = self.ui.say(f"[E2E:ask:{marker}] 问题卡答题基线第 {i} 轮")
+        self.ui.wait_op_done(said["op_id"])
+        _wait_cli_event(self.env, mark, "question_asked")
+        mark = len(self.env.read_events())
+        t_submit, resp = self.ui.answer_first_option()
+        self.add("answer.accept", t_submit, resp["mono"])
+        self.ui.wait_op_done(resp["op_id"])
+        self.add("answer.cli_received", t_submit, _wait_cli_event(self.env, mark, "question_answered")["mono"])
+        # Converged when the open options are gone and the continuation's answer is on the page.
+        t_shown = self.ui.wait_finished(f"已按你的选择完成验收处理（ask:{marker}）")
+        self.ui.wait_question_closed()
+        self.add("answer.converged", t_submit, t_shown)
+
+    def stop_while_down(self, i: int) -> None:
+        """Task running -> Bridge gone -> Stop clicked meanwhile -> new Bridge: it has to stop and the page has to say so."""
+        job_key, cli_pid = self.hold(f"换版点停第 {i} 轮")
+        over = threading.Event()
+        reads = {"ok": 0, "err": 0}
+        latencies = self.samples["restart.read_latency"]
+
+        def _read_meanwhile() -> None:
+            while not over.is_set():
+                began = time.monotonic()
+                try:
+                    _http_json(self.env.base, self.ui.turns_path.format(self.env.topic_id),
+                               headers=self.env.api_headers(), timeout=3.0)
+                    reads["ok"] += 1
+                    latencies.append(round((time.monotonic() - began) * 1000.0, 2))
+                except (OSError, urllib.error.URLError, ValueError):
+                    reads["err"] += 1
+                over.wait(0.2)
+
+        reader = threading.Thread(target=_read_meanwhile, name="e2e-restart-probe", daemon=True)
+        reader.start()
+        try:
+            t_down = time.monotonic()
+            self.env.stop_bridge()
+            time.sleep(self.gap_s)
+            t_click, resp = self.ui.stop()
+            # The task runner is on its own while no Bridge runs: neither page can stop it by itself.
+            alive = _pid_alive(cli_pid)
+            state_while_down = self.ui.op_state(resp["op_id"])
+            t_up = self.env.start_bridge()
+            self.ui.wait_op_done(resp["op_id"], timeout_s=45.0)
+            t_shown = self.ui.wait_stopped(job_key)
+            _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="runner stopped after restart")
+        finally:
+            over.set()
+            reader.join(timeout=5.0)
+        self.samples["restart.up_to_stopped"].append(round((t_shown - t_up) * 1000.0, 2))
+        self.restarts.append({
+            "trial": i,
+            "bridge_downtime_ms": self.add("restart.bridge_downtime", t_down, t_up),
+            "op_accept_during_outage_ms": self.add("restart.op_accept", t_click, resp["mono"]),
+            "op_state_during_outage": state_while_down,
+            "op_converged_after_restart_ms": self.add("restart.op_converged", t_click, t_shown),
+            "runner_alive_during_outage": alive,
+            "read_probes_ok": reads["ok"],
+            "read_probes_err": reads["err"],
+        })
+
+    def finish_while_down(self, i: int) -> None:
+        """A task that ends while no Bridge runs: how long until the page says so."""
+        mark = len(self.env.read_events())
+        marker = f"outage-fin-{i}-{int(time.time() * 1000) % 100000}"
+        _, resp = self.ui.say(f"[E2E:finish:1800:{marker}] 换版中跑完 {marker}")
+        self.ui.wait_op_done(resp["op_id"])
+        self.ui.wait_running(f"web-{resp['op_id']}")
+        self.env.stop_bridge()
+        cli = _wait_cli_event(self.env, mark, "cli_result", timeout_s=20.0)
+        needle = f"基线任务已完成（finish:1800:{marker}）"
+        t_shown = None
+        with contextlib.suppress(TimeoutError):
+            t_shown = self.ui.wait_finished(needle, timeout_s=max(0.1, self.gap_s))
+        self.env.start_bridge()
+        self.restarts[-1].update(
+            page_stale_while_bridge_down=t_shown is None,
+            finish_blackout_ms=self.add("restart.finish_blackout", cli["mono"],
+                                        t_shown or self.ui.wait_finished(needle, timeout_s=45.0)),
+        )
+
+    def stop_then_switch(self, i: int) -> None:
+        """Stop clicked and, within 100 ms, the Bridge told to go: whichever Bridge does it, the stop must not be lost."""
+        job_key, cli_pid = self.hold(f"点停后立即换版第 {i} 轮")
+        delay = SWITCH_AFTER_CLICK_S[(i - 1) % len(SWITCH_AFTER_CLICK_S)]
+        told: list[float] = []
+
+        def _switch() -> None:
+            os.killpg(self.env.bridge_proc.pid, signal.SIGTERM)
+            told.append(time.monotonic())
+
+        timer = threading.Timer(delay, _switch)
+        t_click, resp = self.ui.stop(at_click=timer.start)
+        timer.join()
+        # Told once, as a real switch does: a second SIGTERM on top of the first can hang the Bridge's shutdown.
+        _wait_condition(lambda: self.env.bridge_proc.poll() is not None, timeout_s=15.0, label="the Bridge told to go")
+        self.env.stop_bridge()
+        state_at_exit, alive_at_exit = self.ui.op_state(resp["op_id"]), _pid_alive(cli_pid)
+        self.env.start_bridge()
+        self.ui.wait_op_done(resp["op_id"], timeout_s=45.0)
+        t_shown = self.ui.wait_stopped(job_key)
+        _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="runner stopped after switch")
+        self.switches.append({
+            "trial": i,
+            "sigterm_after_click_ms": round((told[0] - t_click) * 1000.0, 2),
+            "accepted_after_click_ms": round((resp["mono"] - t_click) * 1000.0, 2),
+            "op_state_when_bridge_gone": state_at_exit,
+            "cli_alive_when_bridge_gone": alive_at_exit,
+            "converged_ms": self.add("restart.switch_converged", t_click, t_shown),
+        })
+
+    def bucket(self, prefix: str, *names: str) -> dict:
+        """``{<name>_ms: percentiles}`` of the samples ``<prefix>.<name>``, with the samples themselves."""
+        return {
+            **{f"{name}_ms": summarize(self.samples[f"{prefix}.{name}"]) for name in names},
+            "samples_ms": {name: self.samples[f"{prefix}.{name}"] for name in names},
+        }
+
+
+class V2Trials(Trials):
+    """What only Covey 2.0's page goes through: its hub handing over, and the notice of a Bridge long gone."""
+
+    def __init__(self, env: V2Env, ui: V2Page, gap_s: float) -> None:
+        super().__init__(env, ui, gap_s)
+        self.handovers: list[dict] = []
+        self.outage: dict = {}
+
+    def _wait_reconnected(self, sockets: int, hellos: int) -> float:
+        return _poll_page(self.ui.page, lambda: self.ui.sockets > sockets and self.ui.frames["hello_ok"] > hellos,
+                          45.0, "the page's WebSocket on the new hub")
+
+    def stop_then_handover(self, i: int) -> None:
+        """Stop answered with 202 and the hub replaced right away: the stop goes on and the page hears of it."""
+        job_key, cli_pid = self.hold(f"点停后 Hub 热交接第 {i} 轮")
+        sockets, hellos = self.ui.sockets, self.ui.frames["hello_ok"]
+        t_click, resp = self.ui.stop()
+        t_drain = time.monotonic()
+        old = self.env.drain_hub()
+        t_up = self.env.start_hub()
+        t_live = self._wait_reconnected(sockets, hellos)
+        self.ui.wait_op_done(resp["op_id"])
+        t_shown = self.ui.wait_stopped(job_key)
+        _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="runner stopped over handover")
+        old.wait(timeout=10.0)
+        self.env.guard.stop_group(old)
+        self.handovers.append({
+            "trial": i,
+            "hub_downtime_ms": self.add("hub.downtime", t_drain, t_up),
+            "page_reconnected_ms": self.add("hub.page_reconnected", t_drain, t_live),
+            "stop_converged_ms": self.add("hub.stop_converged", t_click, t_shown),
+        })
+
+    def say_between_hubs(self, i: int) -> None:
+        """A message sent while neither hub listens: the page must say it did not get through and send that same operation again."""
+        marker = f"gap-{i}-{int(time.time() * 1000) % 100000}"
+        text = f"[E2E:finish:220:{marker}] 交接空档发话 {marker}"
+        page = self.ui.page
+        sockets, hellos = self.ui.sockets, self.ui.frames["hello_ok"]
+        jobs = len(list((self.env.state_dir / "jobs").glob("web-*.json")))
+        self.ui.fill(text)
+        old = self.env.drain_hub()
+        old.wait(timeout=10.0)
+        self.env.guard.stop_group(old)
+        with page.expect_event("requestfailed", lambda req: urllib.parse.urlsplit(req.url).path == self.ui.ops_path,
+                               timeout=15000) as failed:
+            self.ui.send_btn.click()
+        op_id = failed.value.headers["x-covey-op-id"]
+        page.locator('[data-failed-op-bar="true"]').first.wait_for(state="visible", timeout=10000)
+        self.shot("hub-gap-not-sent")
+        self.env.start_hub()
+        self._wait_reconnected(sockets, hellos)
+        t_retry, resp = self.ui._op(page.locator(f'[data-retry-same-op="{op_id}"]').first, "say")
+        if resp["op_id"] != op_id:
+            raise RuntimeError(f"retried as another operation: {resp['op_id']} instead of {op_id}")
+        self.ui.wait_op_done(op_id)
+        t_shown = self.ui.wait_finished(f"基线任务已完成（finish:220:{marker}）")
+        self.handovers[-1].update(
+            gap_say_same_op_retried=True,
+            gap_say_jobs_made=len(list((self.env.state_dir / "jobs").glob("web-*.json"))) - jobs,
+            gap_say_draft_left=page.locator(f'[data-topic-input="{self.env.topic_id}"]').input_value() == text,
+            gap_say_retry_to_finished_ms=self.add("hub.gap_say_finished", t_retry, t_shown),
+        )
+        self.ui.fill("")
+
+    def no_false_offline(self, open_for_s: float = 45.0) -> None:
+        """A page left open past its 30 s offline limit under a healthy Bridge must not call that Bridge offline."""
+        page = self.ui.page
+        page.wait_for_timeout(max(0.0, open_for_s - (time.monotonic() - self.ui.opened)) * 1000.0)
+        if page.locator("[data-bridge-banner]").count():
+            raise RuntimeError("the page calls a healthy Bridge offline: "
+                               + " ".join(page.locator("[data-bridge-banner]").first.inner_text().split()))
+        self.shot("healthy-no-banner")
+
+    def stop_in_long_outage(self) -> None:
+        """A Bridge gone for over 30 s: the page says so, takes the stop, says it waits, and it is done once a Bridge is back."""
+        job_key, cli_pid = self.hold("主进程离线点停", seconds=180)
+        page = self.ui.page
+        t_down = time.monotonic()
+        self.env.stop_bridge()
+        banner = page.locator('[data-bridge-banner="offline"]').first
+        banner.wait_for(state="visible", timeout=70000)
+        t_banner = time.monotonic()
+        t_click, resp = self.ui.stop()
+        _poll_page(page, lambda: self.ui.op_state(resp["op_id"]) == "accepted", 10.0, "the queued stop's receipt line")
+        words, line = " ".join(banner.inner_text().split()), self.ui.op_line(resp["op_id"])
+        alive = _pid_alive(cli_pid)
+        self.shot("offline-stop-queued")
+        t_up = self.env.start_bridge()
+        self.ui.wait_op_done(resp["op_id"], timeout_s=45.0)
+        t_shown = self.ui.wait_stopped(job_key)
+        _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="runner stopped after outage")
+        banner.wait_for(state="hidden", timeout=30000)
+        self.shot("offline-recovered")
+        self.outage = {
+            "banner_after_ms": round((t_banner - t_down) * 1000.0, 2),
+            "banner_text": words,
+            "op_line_while_down": line,
+            "op_accept_ms": round((resp["mono"] - t_click) * 1000.0, 2),
+            "runner_alive_while_down": alive,
+            "bridge_up_to_stopped_ms": round((t_shown - t_up) * 1000.0, 2),
+        }
+
+
+TARGETS = {"old": (IsolatedEnv, OldPage, Trials), "v2": (V2Env, V2Page, V2Trials)}
+
+
+def run_e2e(build_dir: Path, out_dir: Path, *, target: str = "old", runs: int = 3, restart_runs: int = 2,
+            restart_gap_s: float = 1.0, browser_path: str = "", scratch_base: Path | None = None,
+            keep_scratch: bool = False) -> dict:
+    """Run the real-process + headless Chromium trials of all task-line metrics on ``target``'s page."""
     from playwright.sync_api import sync_playwright
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1386,10 +2093,13 @@ def run_e2e_old(build_dir: Path, out_dir: Path, *, runs: int = 3, restart_runs: 
     sweep_stale_orphans([base_tmp])
     scratch = Path(tempfile.mkdtemp(prefix="covey-page-e2e-", dir=str(base_tmp)))
     os.chmod(scratch, 0o700)
-    env = IsolatedEnv(build_dir, scratch, out_dir, keep_scratch=keep_scratch)
+    env_type, page_type, trials_type = TARGETS[target]
+    env = env_type(build_dir, scratch, out_dir, keep_scratch=keep_scratch)
     console_errors: list[str] = []
-    cleanup_report: dict = {}
-    logs_copied = False
+    saved_logs: list[str] = []
+    result: dict = {}
+    failure = ""
+    restart_runs = max(1, restart_runs)
 
     try:
         env.start()
@@ -1400,286 +2110,93 @@ def run_e2e_old(build_dir: Path, out_dir: Path, *, runs: int = 3, restart_runs: 
                 timezone_id="Asia/Shanghai",
                 viewport={"width": 1440, "height": 900},
             )
-            context.add_cookies([{"name": env.cookie[0], "value": env.cookie[1], "url": env.base}])
-            context.add_init_script("try { localStorage.setItem('covey.theme', 'dark'); } catch (e) {}")
             page = context.new_page()
             page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
-
-            topic_url = f"{env.base}/topics/{env.topic_id}"
-            page.goto(topic_url, wait_until="networkidle", timeout=30000)
-            _wait_feed_contains(page, "验收基线话题已就绪", timeout_s=20.0)
-
-            # 1. Say (accept + enqueue) & 4. Finish-to-display trials
-            say_accept_ms: list[float] = []
-            say_enqueue_ms: list[float] = []
-            say_accept_to_enqueue_ms: list[float] = []
-            finish_display_ms: list[float] = []
-            finish_job_to_display_ms: list[float] = []
-
-            for i in range(1, runs + 1):
-                ev_mark = len(env.read_events())
-                marker = f"say-{i}-{int(time.time() * 1000) % 100000}"
-                _focus_and_fill_composer(page, f"[E2E:finish:220:{marker}] 发话与跑完基线 {marker}")
-                send_btn = page.locator('[data-testid="composer-send-btn"]').first
-                t_send, resp = _click_and_expect_outbox(page, send_btn, "say")
-                accept_ms = (resp["mono"] - t_send) * 1000.0
-                say_accept_ms.append(round(accept_ms, 2))
-                op_id = resp["op_id"]
-                _row, enq_at = _wait_outbox_done(env, op_id, timeout_s=30.0)
-                # Ensure job record exists on disk before calling enqueue settled.
-                job_file = env.state_dir / "jobs" / f"web-{op_id}.json"
-                _wait_condition(job_file.is_file, timeout_s=10.0, interval_s=0.02, label=f"job file {job_file.name}")
-                enqueue_ms = (max(enq_at, time.monotonic()) - t_send) * 1000.0
-                say_enqueue_ms.append(round(enqueue_ms, 2))
-                say_accept_to_enqueue_ms.append(round(max(0.0, enqueue_ms - accept_ms), 2))
-
-                cli_ev, _ = _wait_cli_event(env, ev_mark, "cli_result", timeout_s=30.0)
-                t_done_page = _wait_feed_contains(page, f"基线任务已完成（finish:220:{marker}）", timeout_s=30.0, not_running=True)
-                t_done_wall = time.time()
-                finish_display_ms.append(round(max(0.0, (t_done_page - cli_ev["mono"]) * 1000.0), 2))
-                try:
-                    job_rec = json.loads(job_file.read_text(encoding="utf-8"))
-                    timings = job_rec.get("timings") if isinstance(job_rec.get("timings"), dict) else {}
-                    fin = timings["finished"] if "finished" in timings else job_rec.get("finished_at")
-                    if isinstance(fin, (int, float)):
-                        finish_job_to_display_ms.append(round(max(0.0, (t_done_wall - float(fin)) * 1000.0), 2))
-                    elif isinstance(fin, str) and fin.strip():
-                        fin_ts = dt.datetime.fromisoformat(fin.replace("Z", "+00:00")).timestamp()
-                        finish_job_to_display_ms.append(round(max(0.0, (t_done_wall - fin_ts) * 1000.0), 2))
-                except (OSError, ValueError):
-                    pass
-
-            # 2. Stop trials (click Stop on running real runner -> page displays stopped)
-            stop_accept_ms: list[float] = []
-            stop_display_ms: list[float] = []
-            stop_runner_exit_ms: list[float] = []
-
-            for i in range(1, runs + 1):
-                ev_mark = len(env.read_events())
-                _focus_and_fill_composer(page, f"[E2E:hold:60] 停止基线第 {i} 轮")
-                _, say_resp = _click_and_expect_outbox(page, page.locator('[data-testid="composer-send-btn"]').first, "say")
-                _wait_outbox_done(env, say_resp["op_id"], timeout_s=30.0)
-                cli_run, _ = _wait_cli_event(env, ev_mark, "cli_running", timeout_s=30.0)
-                cli_pid = int(cli_run["pid"])
-                _wait_pill(page, lambda txt: "在做" in txt, timeout_s=20.0, label="在做")
-                stop_btn = page.locator('[data-testid="composer-stop-btn"]').first
-                t_click, stop_resp = _click_and_expect_outbox(page, stop_btn, "stop")
-                stop_accept_ms.append(round((stop_resp["mono"] - t_click) * 1000.0, 2))
-                _wait_outbox_done(env, stop_resp["op_id"], timeout_s=30.0)
-                _pill_txt, t_stopped = _wait_pill(
-                    page,
-                    lambda txt: ("已停" in txt or "停止" in txt or "取消" in txt) and "正在停" not in txt and "在做" not in txt,
-                    timeout_s=30.0,
-                    label="已停",
-                )
-                stop_display_ms.append(round((t_stopped - t_click) * 1000.0, 2))
-                _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.04, label="fake cli exited")
-                stop_runner_exit_ms.append(round((time.monotonic() - t_click) * 1000.0, 2))
-
-            # 3. Question Answer trials (native AskUserQuestion -> pick option -> submit -> converged)
-            answer_accept_ms: list[float] = []
-            answer_converged_ms: list[float] = []
-            answer_cli_received_ms: list[float] = []
-
-            for i in range(1, runs + 1):
-                ev_mark = len(env.read_events())
-                ask_marker = f"ask-{i}-{int(time.time() * 1000) % 100000}"
-                _focus_and_fill_composer(page, f"[E2E:ask:{ask_marker}] 问题卡答题基线第 {i} 轮")
-                _, say_resp = _click_and_expect_outbox(page, page.locator('[data-testid="composer-send-btn"]').first, "say")
-                _wait_outbox_done(env, say_resp["op_id"], timeout_s=30.0)
-                _wait_cli_event(env, ev_mark, "question_asked", timeout_s=30.0)
-
-                opt = page.locator(".qc button.opt").first
-                opt.wait_for(state="visible", timeout=25000)
-                opt.click()
-                submit_btn = page.locator('[data-testid="question-submit-btn"]').first
-                ans_ev_mark = len(env.read_events())
-                t_submit, ans_resp = _click_and_expect_outbox(page, submit_btn, "answer")
-                answer_accept_ms.append(round((ans_resp["mono"] - t_submit) * 1000.0, 2))
-                _wait_outbox_done(env, ans_resp["op_id"], timeout_s=30.0)
-                ans_cli_ev, _ = _wait_cli_event(env, ans_ev_mark, "question_answered", timeout_s=30.0)
-                answer_cli_received_ms.append(round(max(0.0, (ans_cli_ev["mono"] - t_submit) * 1000.0), 2))
-                # Converged when open options disappear and the continuation answer finishes on the page.
-                t_conv = _wait_feed_contains(page, f"已按你的选择完成验收处理（ask:{ask_marker}）", timeout_s=30.0, not_running=True)
-                _wait_condition(lambda: page.locator(".qc button.opt").count() == 0, timeout_s=10.0, interval_s=0.05,
-                                label="question card closed")
-                answer_converged_ms.append(round((t_conv - t_submit) * 1000.0, 2))
-
-            # 5. Restart / upgrade blackout window (continuous reads + op submitted during Bridge outage)
-            restart_trials: list[dict] = []
-            bridge_downtime_ms: list[float] = []
-            outage_op_accept_ms: list[float] = []
-            outage_op_converged_ms: list[float] = []
-            outage_finish_blackout_ms: list[float] = []
-            probe_latencies_ms: list[float] = []
-            probe_ok_total = 0
-            probe_err_total = 0
-
-            for i in range(1, max(1, restart_runs) + 1):
-                # Sub-trial A: task running -> stop Bridge -> click Stop during outage -> restart Bridge -> converge
-                ev_mark = len(env.read_events())
-                _focus_and_fill_composer(page, f"[E2E:hold:60] 换版点停第 {i} 轮")
-                _, say_resp = _click_and_expect_outbox(page, page.locator('[data-testid="composer-send-btn"]').first, "say")
-                _wait_outbox_done(env, say_resp["op_id"], timeout_s=30.0)
-                cli_run, _ = _wait_cli_event(env, ev_mark, "cli_running", timeout_s=30.0)
-                cli_pid = int(cli_run["pid"])
-                _wait_pill(page, lambda txt: "在做" in txt, timeout_s=20.0, label="在做")
-                stop_btn = page.locator('[data-testid="composer-stop-btn"]').first
-                stop_btn.wait_for(state="visible", timeout=15000)
-
-                probe_stop = threading.Event()
-                trial_probes = {"ok": 0, "err": 0, "ms": []}
-
-                def _probe_loop():
-                    while not probe_stop.is_set():
-                        p0 = time.monotonic()
-                        try:
-                            st_code, _, _ = _http_json(
-                                env.base,
-                                f"/api/topics/{env.topic_id}/turns",
-                                headers=env.api_headers(),
-                                timeout=3.0,
-                            )
-                            if st_code == 200:
-                                trial_probes["ok"] += 1
-                                trial_probes["ms"].append(round((time.monotonic() - p0) * 1000.0, 2))
-                            else:
-                                trial_probes["err"] += 1
-                        except (OSError, urllib.error.URLError, ValueError):
-                            trial_probes["err"] += 1
-                        probe_stop.wait(0.2)
-
-                probe_thread = threading.Thread(target=_probe_loop, name="e2e-restart-probe", daemon=True)
-                probe_thread.start()
-                try:
-                    t_down_start = time.monotonic()
-                    env.stop_bridge()
-                    time.sleep(max(0.0, restart_gap_s))
-                    t_outage_click, stop_resp = _click_and_expect_outbox(page, stop_btn, "stop")
-                    acc_ms = round((stop_resp["mono"] - t_outage_click) * 1000.0, 2)
-                    # Confirm detached runner stayed alive while Bridge was absent (old page cannot stop directly).
-                    runner_still_alive = _pid_alive(cli_pid)
-                    t_up = env.start_bridge()
-                    down_ms = round((t_up - t_down_start) * 1000.0, 2)
-                    _wait_outbox_done(env, stop_resp["op_id"], timeout_s=45.0)
-                    _, t_conv = _wait_pill(
-                        page,
-                        lambda txt: ("已停" in txt or "停止" in txt or "取消" in txt) and "正在停" not in txt and "在做" not in txt,
-                        timeout_s=30.0,
-                        label="换版后已停",
-                    )
-                    _wait_condition(lambda: not _pid_alive(cli_pid), timeout_s=15.0, interval_s=0.05, label="runner stopped after restart")
-                    conv_ms = round((t_conv - t_outage_click) * 1000.0, 2)
-                finally:
-                    probe_stop.set()
-                    probe_thread.join(timeout=5.0)
-
-                bridge_downtime_ms.append(down_ms)
-                outage_op_accept_ms.append(acc_ms)
-                outage_op_converged_ms.append(conv_ms)
-                probe_ok_total += trial_probes["ok"]
-                probe_err_total += trial_probes["err"]
-                probe_latencies_ms.extend(trial_probes["ms"])
-
-                # Sub-trial B: runner finishes DURING Bridge outage -> measure status blackout until page updates.
-                ev_mark2 = len(env.read_events())
-                marker2 = f"outage-fin-{i}-{int(time.time() * 1000) % 100000}"
-                _focus_and_fill_composer(page, f"[E2E:finish:1800:{marker2}] 换版中跑完 {marker2}")
-                _, say_resp2 = _click_and_expect_outbox(page, page.locator('[data-testid="composer-send-btn"]').first, "say")
-                _wait_outbox_done(env, say_resp2["op_id"], timeout_s=30.0)
-                _wait_pill(page, lambda txt: "在做" in txt, timeout_s=20.0, label="换版跑完前在做")
-                env.stop_bridge()
-                cli_ev2, _ = _wait_cli_event(env, ev_mark2, "cli_result", timeout_s=20.0)
-                # Confirm page is stale while Bridge is still down.
-                stale_while_down = "在做" in page.evaluate(PILL_TEXT_JS)
-                time.sleep(max(0.0, restart_gap_s))
-                env.start_bridge()
-                t_page_fin = _wait_feed_contains(page, f"基线任务已完成（finish:1800:{marker2}）", timeout_s=45.0, not_running=True)
-                blackout_ms = round(max(0.0, (t_page_fin - cli_ev2["mono"]) * 1000.0), 2)
-                outage_finish_blackout_ms.append(blackout_ms)
-
-                restart_trials.append({
-                    "trial": i,
-                    "bridge_downtime_ms": down_ms,
-                    "op_accept_during_outage_ms": acc_ms,
-                    "op_converged_after_restart_ms": conv_ms,
-                    "runner_alive_during_outage": runner_still_alive,
-                    "finish_blackout_ms": blackout_ms,
-                    "page_stale_while_bridge_down": stale_while_down,
-                    "read_probes_ok": trial_probes["ok"],
-                    "read_probes_err": trial_probes["err"],
-                })
-
+            ui = page_type(env, page)
+            trials = trials_type(env, ui, max(0.0, restart_gap_s))
+            try:
+                ui.open()
+                for step in (trials.say_and_finish, trials.stop, trials.stop_settled, trials.answer):
+                    for i in range(1, runs + 1):
+                        step(i)
+                if target == "v2":
+                    trials.no_false_offline()
+                for i in range(1, restart_runs + 1):
+                    trials.stop_while_down(i)
+                    trials.finish_while_down(i)
+                    trials.stop_then_switch(i)
+                    if target == "v2":
+                        trials.stop_then_handover(i)
+                        trials.say_between_hubs(i)
+                if target == "v2":
+                    trials.stop_in_long_outage()
+            except Exception as exc:  # noqa: BLE001 - reported as the run's failure, with what was measured before it
+                traceback.print_exc()
+                failure = f"{type(exc).__name__}: {textwrap.shorten(str(exc), 500, placeholder='…')}"
+                with contextlib.suppress(Exception):
+                    trials.shot("failure")
             context.close()
             chromium.close()
 
         saved_logs = env.copy_logs()
-        logs_copied = True
         # Parse Bridge logs through scripts/bridge_timing.py so log-level web_op/web_sync metrics are included.
         timing_paths = [p for p in (env.bridge_log,) if p.is_file()]
         parsed_rows = sorted(bt.read(timing_paths), key=lambda row: row[0])
         parsed_web = sorted(bt.read_web(timing_paths), key=lambda row: row[0])
-        bridge_timing_summary = bt.summarize_json(parsed_rows, parsed_web)
-        return {
-            "target": "old",
+        samples = trials.samples
+        result = {
+            "target": target,
             "runs": runs,
-            "restart_runs": max(1, restart_runs),
+            "restart_runs": restart_runs,
             "restart_gap_s": restart_gap_s,
+            "failure": failure,
             "console_errors": console_errors,
             "saved_logs": saved_logs,
-            "stop": {
-                "accept_ms": summarize(stop_accept_ms),
-                "display_ms": summarize(stop_display_ms),
-                "runner_exit_ms": summarize(stop_runner_exit_ms),
-                "samples_ms": {"accept": stop_accept_ms, "display": stop_display_ms, "runner_exit": stop_runner_exit_ms},
-            },
-            "say": {
-                "accept_ms": summarize(say_accept_ms),
-                "enqueue_ms": summarize(say_enqueue_ms),
-                "accept_to_enqueue_ms": summarize(say_accept_to_enqueue_ms),
-                "samples_ms": {
-                    "accept": say_accept_ms,
-                    "enqueue": say_enqueue_ms,
-                    "accept_to_enqueue": say_accept_to_enqueue_ms,
-                },
-            },
-            "answer": {
-                "accept_ms": summarize(answer_accept_ms),
-                "cli_received_ms": summarize(answer_cli_received_ms),
-                "converged_ms": summarize(answer_converged_ms),
-                "samples_ms": {
-                    "accept": answer_accept_ms,
-                    "cli_received": answer_cli_received_ms,
-                    "converged": answer_converged_ms,
-                },
-            },
-            "finish": {
-                "display_ms": summarize(finish_display_ms),
-                "job_to_display_ms": summarize(finish_job_to_display_ms),
-                "samples_ms": {"display": finish_display_ms, "job_to_display": finish_job_to_display_ms},
-            },
+            "screenshots": trials.shots,
+            "stop": trials.bucket("stop", "accept", "display", "runner_exit", "runner_process_exit",
+                                  "settled_display", "settled_runner_exit"),
+            "say": trials.bucket("say", "accept", "enqueue", "accept_to_enqueue"),
+            "answer": trials.bucket("answer", "accept", "cli_received", "converged"),
+            "finish": trials.bucket("finish", "display"),
             "restart": {
-                "bridge_downtime_ms": summarize(bridge_downtime_ms),
-                "op_accept_during_outage_ms": summarize(outage_op_accept_ms),
-                "op_converged_after_restart_ms": summarize(outage_op_converged_ms),
-                "finish_blackout_ms": summarize(outage_finish_blackout_ms),
-                "read_latency_ms": summarize(probe_latencies_ms),
-                "read_probes_ok": probe_ok_total,
-                "read_probes_err": probe_err_total,
-                "trials": restart_trials,
+                "bridge_downtime_ms": summarize(samples["restart.bridge_downtime"]),
+                "op_accept_during_outage_ms": summarize(samples["restart.op_accept"]),
+                "op_converged_after_restart_ms": summarize(samples["restart.op_converged"]),
+                "bridge_up_to_stopped_ms": summarize(samples["restart.up_to_stopped"]),
+                "finish_blackout_ms": summarize(samples["restart.finish_blackout"]),
+                "switch_converged_ms": summarize(samples["restart.switch_converged"]),
+                "read_latency_ms": summarize(samples["restart.read_latency"]),
+                "read_probes_ok": sum(row["read_probes_ok"] for row in trials.restarts),
+                "read_probes_err": sum(row["read_probes_err"] for row in trials.restarts),
+                "trials": trials.restarts,
+                "switch_trials": trials.switches,
             },
-            "bridge_timing": bridge_timing_summary,
+            "bridge_timing": bt.summarize_json(parsed_rows, parsed_web),
         }
+        if target == "v2":
+            result["hub"] = {
+                **trials.bucket("hub", "downtime", "page_reconnected", "stop_converged", "gap_say_finished"),
+                "trials": trials.handovers,
+            }
+            result["long_outage"] = trials.outage
+            result["websocket"] = {
+                "connections": ui.sockets,
+                "frames": dict(ui.frames),
+                "turns_pushed_cancelled": sum(status == "cancelled" for _, status in ui.pushed),
+                "turns_pushed_done": sum(status == "done" for _, status in ui.pushed),
+            }
+        return result
     finally:
         cleanup_report = env.close()
-        if not logs_copied:
+        result["cleanup"] = cleanup_report
+        if not saved_logs:
             with contextlib.suppress(OSError):
                 env.copy_logs()
         if not keep_scratch:
             shutil.rmtree(scratch, ignore_errors=True)
         # Attach cleanup audit to stderr if anything survived.
-        if cleanup_report.get("survivors"):
-            sys.stderr.write(f"WARNING: stubborn survivors after cleanup: {cleanup_report}\n")
+        if cleanup_report["survivors"] or cleanup_report["leftover_processes"] or cleanup_report["port_still_listening"]:
+            sys.stderr.write(f"WARNING: left over after cleanup: {cleanup_report}\n")
 
 
 # -- High-load 18,700-record web push & page-DB reconcile performance regression gate -----------------------
@@ -1979,7 +2496,7 @@ def _bench_state_reconcile(scratch: Path, *, records: int, questions: int, run_f
     svc = guard.spawn(
         "state-service",
         [
-            sys.executable, "-B", str(REPO / "bin" / "covey_state.py"),
+            PYTHON, "-B", str(REPO / "bin" / "covey_state.py"),
             "serve",
             "--state-dir", str(base / "page"),
             "--lock-root", str(lock_dir),
@@ -2310,6 +2827,8 @@ def evaluate_gates(report: dict) -> dict:
         e2e_specs = (
             ("stop_p50_ms", (e2e.get("stop") or {}).get("display_ms"), "p50"),
             ("stop_p90_ms", (e2e.get("stop") or {}).get("display_ms"), "p90"),
+            ("say_enqueue_p50_ms", (e2e.get("say") or {}).get("enqueue_ms"), "p50"),
+            ("say_enqueue_p90_ms", (e2e.get("say") or {}).get("enqueue_ms"), "p90"),
             ("say_accept_p50_ms", (e2e.get("say") or {}).get("accept_ms"), "p50"),
             ("say_accept_p90_ms", (e2e.get("say") or {}).get("accept_ms"), "p90"),
             ("answer_accept_p50_ms", (e2e.get("answer") or {}).get("accept_ms"), "p50"),
@@ -2322,6 +2841,12 @@ def evaluate_gates(report: dict) -> dict:
                 val = float(bucket[stat])
                 limit = E2E_TARGETS[name]
                 e2e_checks.append({"name": name, "actual": val, "limit": limit, "unit": "ms", "passed": val <= limit})
+        if "failure" in e2e:
+            checks.append({"name": "trials_completed", "actual": float(bool(e2e["failure"])), "limit": 1.0, "unit": "failed",
+                           "passed": not e2e["failure"]})
+        if "cleanup" in e2e:
+            left = len(e2e["cleanup"]["leftover_processes"]) + int(e2e["cleanup"]["port_still_listening"])
+            checks.append({"name": "sandbox_leftovers", "actual": float(left), "limit": 1.0, "unit": "left", "passed": left == 0})
     enforced = checks + (e2e_checks if e2e.get("target") == "v2" else [])
     return {
         "passed": all(c["passed"] for c in enforced),
@@ -2363,6 +2888,8 @@ def _format_summary_text(report: dict) -> str:
         for label, metric in (
             ("stop.accept_ms", (e2e.get("stop") or {}).get("accept_ms")),
             ("stop.display_ms", (e2e.get("stop") or {}).get("display_ms")),
+            ("stop.runner_process_exit_ms", (e2e.get("stop") or {}).get("runner_process_exit_ms")),
+            ("stop.settled_display_ms", (e2e.get("stop") or {}).get("settled_display_ms")),
             ("say.accept_ms", (e2e.get("say") or {}).get("accept_ms")),
             ("say.enqueue_ms", (e2e.get("say") or {}).get("enqueue_ms")),
             ("answer.accept_ms", (e2e.get("answer") or {}).get("accept_ms")),
@@ -2371,6 +2898,10 @@ def _format_summary_text(report: dict) -> str:
             ("restart.downtime_ms", (e2e.get("restart") or {}).get("bridge_downtime_ms")),
             ("restart.op_converged_ms", (e2e.get("restart") or {}).get("op_converged_after_restart_ms")),
             ("restart.finish_blackout_ms", (e2e.get("restart") or {}).get("finish_blackout_ms")),
+            ("restart.switch_converged_ms", (e2e.get("restart") or {}).get("switch_converged_ms")),
+            ("hub.downtime_ms", (e2e.get("hub") or {}).get("downtime_ms")),
+            ("hub.page_reconnected_ms", (e2e.get("hub") or {}).get("page_reconnected_ms")),
+            ("hub.stop_converged_ms", (e2e.get("hub") or {}).get("stop_converged_ms")),
         ):
             if isinstance(metric, dict):
                 rows.append((label, metric["n"], f"{metric['p50']:.1f}", f"{metric['p90']:.1f}", f"{metric['max']:.1f}"))
@@ -2428,6 +2959,8 @@ def main(argv=None) -> int:
         return run_fake_cli(args_list[1] if len(args_list) > 1 else "", args_list[2:])
     if args_list and args_list[0] == "_reaper":
         return run_reaper(args_list[1] if len(args_list) > 1 else "")
+    if args_list and args_list[0] == "_hub":
+        return run_hub(*args_list[1:4])
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -2440,9 +2973,9 @@ def main(argv=None) -> int:
 
     p_e2e = sub.add_parser("e2e", help="run real-process + headless Chromium 5-metric E2E baseline (use browser_env.playwright_python())")
     _add_common(p_e2e)
-    p_e2e.add_argument("--build", type=Path, required=True, help="self-hosted web build directory (dist-selfhost)")
+    p_e2e.add_argument("--build", type=Path, required=True, help="web build directory (dist-selfhost for old, dist-v2 for v2)")
     p_e2e.add_argument("--target", choices=("old", "v2"), default="old",
-                       help="workbench target (old for current main baseline; v2 reserved for upcoming v2 packages)")
+                       help="page under test: the self-hosted one (old) or Covey 2.0's behind covey-hub (v2)")
     p_e2e.add_argument("--runs", type=int, default=3, help="trials per core metric (stop/say/answer/finish)")
     p_e2e.add_argument("--restart-runs", type=int, default=2, help="restart/upgrade blackout trials")
     p_e2e.add_argument("--restart-gap", type=float, default=1.0, help="seconds Bridge stays down before restart")
@@ -2457,9 +2990,9 @@ def main(argv=None) -> int:
 
     p_all = sub.add_parser("all", help="run both E2E 5-metric baseline and high-load perf regression gate")
     _add_common(p_all)
-    p_all.add_argument("--build", type=Path, required=True, help="self-hosted web build directory (dist-selfhost)")
+    p_all.add_argument("--build", type=Path, required=True, help="web build directory (dist-selfhost for old, dist-v2 for v2)")
     p_all.add_argument("--target", choices=("old", "v2"), default="old",
-                       help="workbench target (old for current main baseline; v2 reserved for upcoming v2 packages)")
+                       help="page under test: the self-hosted one (old) or Covey 2.0's behind covey-hub (v2)")
     p_all.add_argument("--runs", type=int, default=3, help="trials per core metric")
     p_all.add_argument("--restart-runs", type=int, default=2, help="restart/upgrade blackout trials")
     p_all.add_argument("--restart-gap", type=float, default=1.0, help="seconds Bridge stays down before restart")
@@ -2500,11 +3033,10 @@ def main(argv=None) -> int:
 
     report: dict = {"schema_version": 1, "host": host_snapshot()}
     if args.cmd in ("e2e", "all"):
-        if args.target == "v2":
-            raise SystemExit("target=v2 awaits Page DB / Hub / v2 frontend packages; use --target old for current main baseline")
-        report["e2e"] = run_e2e_old(
+        report["e2e"] = run_e2e(
             args.build.expanduser().resolve(),
             args.out.expanduser().resolve(),
+            target=args.target,
             runs=args.runs,
             restart_runs=args.restart_runs,
             restart_gap_s=args.restart_gap,
@@ -2531,6 +3063,9 @@ def main(argv=None) -> int:
     (out_dir / "summary.txt").write_text(summary_text + "\n", encoding="utf-8")
     print(summary_text)
     print(f"\nReport written to: {report_path}")
+    if report.get("e2e", {}).get("failure"):
+        print(f"error: the trials stopped at: {report['e2e']['failure']}", file=sys.stderr)
+        return 1
     if args.enforce_gates and not report["gates"]["passed"]:
         return 1
     return 0
