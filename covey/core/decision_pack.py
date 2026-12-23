@@ -1,4 +1,4 @@
-"""Compact decision pack for high-value web question cards (``decision`` and ``owner_asked`` only).
+"""Compact decision pack of a question card: the whole of it for ``decision`` and ``owner_asked``, the cost alone for others.
 
 Provides a single boundary for validating and projecting the four optional summary fields shown above
 options on high-value decision cards: background (preserving paragraph line breaks), core measured
@@ -7,17 +7,17 @@ detailed plan document.
 
 Ordinary tier-1 confirmation cards (deploy, delete, spend, send, occupy, secret or any approval
 metadata — even empty ``deploy``/``approval`` mappings or ``grants_approval: false``) and simple
-follow-up questions (``other``, ``blocked``) never emit a decision pack so confirmation cards remain
-concise. Standard library and ``covey.core`` only.
+follow-up questions (``other``, ``blocked``) emit nothing but the ``cost`` written in the question's own
+field, so they remain concise while what the gate took for a cost is what the owner reads, in Feishu and
+on the page alike (``extract``). Standard library and ``covey.core`` only.
 """
 from __future__ import annotations
 
-import ipaddress
 import re
 from collections.abc import Callable, Mapping
-from urllib.parse import urlsplit
 
-from covey.core import ask_kinds, daily_briefing, question_gate
+from covey.core import ask_kinds, question_gate
+from covey.core.plan_link import URL_CHARS, links, valid_plan_url
 
 ELIGIBLE_KINDS = frozenset({ask_kinds.DECISION, "owner_asked"})
 BACKGROUND_CHARS = 240
@@ -25,10 +25,6 @@ EXPANDED_BACKGROUND_CHARS = 2000
 EVIDENCE_CHARS = 320
 COST_CHARS = 240
 PLAN_TITLE_CHARS = 60
-URL_CHARS = daily_briefing.URL_CHARS
-_URL_TOKEN_RE = re.compile(r"https?://[^\s<>\"'`()（）【】\[\]《》，。；！？、：“”‘’「」『』…—\u200b\u200c\u200d\ufeff]+", re.IGNORECASE)
-_URL_TRAIL_STRIP = "·.,;:"
-_IPV4_PART_RE = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)$", re.IGNORECASE)
 _COVEY_DEVICE_RE = re.compile(r"(?<![A-Za-z0-9_-])covey\s+device(?![A-Za-z0-9_-])", re.IGNORECASE)
 
 
@@ -67,44 +63,6 @@ def _trim_multiline(value: object, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 1].rstrip() + "…"
-
-
-def _is_noncanonical_ip_or_local(host: str) -> bool:
-    """Reject localhost, *.localhost, localhost.localdomain, numeric TLDs and canonical/non-canonical IP literals."""
-    if not host or host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost") or ":" in host:
-        return True
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        pass
-    labels = host.rstrip(".").split(".")
-    if not labels or not labels[-1]:
-        return True
-    # WHATWG IPv4 parsing treats 1..4 all-numeric labels (decimal/octal/hex) as IPv4, and ICANN forbids numeric TLDs.
-    if _IPV4_PART_RE.fullmatch(labels[-1]) is not None:
-        return True
-    if len(labels) <= 4 and all(_IPV4_PART_RE.fullmatch(part) is not None for part in labels):
-        return True
-    return False
-
-
-def valid_plan_url(value: object) -> str:
-    """Return a normalized safe ``https://`` plan URL matching ``daily_briefing.PLAN_URL``, or ''."""
-    if not isinstance(value, str):
-        return ""
-    url = value.strip()
-    if not url or len(url) > URL_CHARS:
-        return ""
-    if daily_briefing.PLAN_URL.fullmatch(url) is None or daily_briefing.BAD_ESCAPE.search(url):
-        return ""
-    parsed = urlsplit(url)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or parsed.username or parsed.password or parsed.port is not None:
-        return ""
-    if _is_noncanonical_ip_or_local(host):
-        return ""
-    return url
 
 
 def _has_any_approval_marker(question: Mapping) -> bool:
@@ -160,21 +118,11 @@ def validate_fields(raw: Mapping, where: str) -> list[str]:
 
 
 def _extract_context_url(context: str) -> tuple[str, str]:
-    """Extract a single safe whole-token ``https://`` link from ``context`` while preserving line breaks.
-
-    Strips trailing CJK punctuation, semicolons and zero-width characters around the URL token instead of dropping it,
-    while never slicing a port-bearing or malformed URL in half.
-    """
-    matches = list(_URL_TOKEN_RE.finditer(context))
-    valid_matches: list[tuple[int, int, str]] = []
-    for match in matches:
-        token = match.group(0).rstrip(_URL_TRAIL_STRIP)
-        end = match.start() + len(token)
-        valid_matches.append((match.start(), end, valid_plan_url(token)))
-    good = [(start, end, url) for start, end, url in valid_matches if url]
-    if len(good) != 1 or len(valid_matches) != 1:
+    """Extract a single safe whole-token ``https://`` link from ``context`` while preserving line breaks."""
+    found = links(context)
+    if len(found) != 1 or not found[0][2]:
         return "", context
-    start, end, url = good[0]
+    start, end, url = found[0]
     before_raw = context[:start]
     after_raw = context[end:]
     after_trimmed = after_raw.lstrip(" \t\u3000\u00a0")
@@ -193,13 +141,18 @@ def _extract_context_url(context: str) -> tuple[str, str]:
 
 
 def extract(question: Mapping, scrub: Callable[[str], str] | None = None) -> dict[str, str] | None:
-    """Project optional compact decision pack fields for an eligible ``decision`` or ``owner_asked`` question.
+    """Project optional compact decision pack fields for an eligible ``decision`` or ``owner_asked`` question, and the
+    ``cost`` alone for any other. Returns ``None`` when there is nothing of it to show.
 
-    Returns ``None`` when ``question`` is ineligible or carries none of the four summary fields.
+    The cost is the one the gate took for written (core/question_gate.py ``stated_cost``). Only an eligible question also
+    repeats the one its recommended option's description says: on any other card that description is read right below.
     """
-    if not eligible(question):
+    if not isinstance(question, Mapping):
         return None
     clean_text = scrub if callable(scrub) else (lambda s: s)
+    if not eligible(question):
+        cost = _trim_line(clean_text(question_gate.cost_field(question)), COST_CHARS)
+        return {"cost": cost} if cost else None
     pack = question.get("decision_pack") if isinstance(question.get("decision_pack"), Mapping) else {}
 
     raw_bg = pack.get("background") if isinstance(pack.get("background"), str) and pack.get("background").strip() else question.get("background")
@@ -237,8 +190,7 @@ def extract(question: Mapping, scrub: Callable[[str], str] | None = None) -> dic
         expanded_background = ""
 
     evidence = _trim_line(clean_text(raw_evidence) if isinstance(raw_evidence, str) else "", EVIDENCE_CHARS)
-    # The same reading as the gate's (core/question_gate.py missing_cost): a cost it takes for written is one the card shows.
-    cost = _trim_line(clean_text(question_gate.cost_field(question) or question_gate.described_cost(question)), COST_CHARS)
+    cost = _trim_line(clean_text(question_gate.stated_cost(question)), COST_CHARS)
     plan_title = _trim_line(clean_text(raw_title) if isinstance(raw_title, str) else "", PLAN_TITLE_CHARS) if plan_url else ""
 
     out: dict[str, str] = {}

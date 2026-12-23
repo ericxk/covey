@@ -149,7 +149,7 @@ test('服务端 questionItemsOf：严格门控决策包范围并清洗样张非�
   assert.equal(shaped[0].options[2].sample?.kind, 'card');
   assert.equal(shaped[0].options[2].sample?.title, '卡片标题');
 
-  // 一档高危 deploy 与普通追问 other 一律剥离 decision_pack
+  // 一档高危 deploy 与普通追问 other 没写代价时不带决策包，背景、依据和方案链接一律剥离
   assert.equal(shaped[1].kind, 'deploy');
   assert.equal(shaped[1].decision_pack, undefined);
   assert.equal(shaped[2].kind, 'other');
@@ -229,6 +229,53 @@ test('前端 questionDecision.ts：仅 decision / owner_asked 显示决策包，
   assert.equal(gallery.entries[0].galleryIndex, 0);
   assert.equal(gallery.entries[1].galleryIndex, -1);
   assert.equal(gallery.entries[2].galleryIndex, 1);
+});
+
+test('不选推荐的代价：各类题都和飞书卡片显示同一句（Python 投影 → 服务端整形 → 前端），其他字段照旧只给决策题', () => {
+  const pyScript = `
+import json
+from covey.cards import question_cards
+from covey.core import ask_kinds
+from covey.app.web import web_pairing
+
+PHONE, REDO = "手机入口会跟着往后推", "不选的话要返工一次"
+cases = [
+    ("只写在 cost", {"cost": PHONE}, "改动小"),
+    ("只写在决策包", {"decision_pack": {"cost": PHONE}}, "改动小"),
+    ("决策包里太短，外层写全", {"cost": PHONE, "decision_pack": {"cost": "低"}}, "改动小"),
+    ("cost 太短，说明写全", {"cost": "低"}, REDO),
+    ("哪都没写", {}, "改动小"),
+]
+out = []
+for name, fields, description in cases:
+    for kind in ask_kinds.QUESTION_KINDS:
+        q = {"id": "q1", "kind": kind, "question": "按哪种做？", "evidence": "实测 3 次", **fields,
+             "options": [{"label": "甲（推荐）", "description": description}, {"label": "乙"}]}
+        row = {"status": "pending", "topic_id": "t", "question_message_id": "om_q", "created_at": "2026-12-12T08:15:00Z", "questions": [q]}
+        block, _ = question_cards._question_context_block(q)
+        card = [line.rsplit(">", 1)[-1] for line in (block or {}).get("content", "").splitlines() if "不选代价" in line]
+        out.append({"name": name, "kind": kind, "card": card[0] if card else "", "item": web_pairing.question(row, "t", 0)["questions"][0]})
+print(json.dumps(out, ensure_ascii=False))
+`;
+  const cases = JSON.parse(execFileSync('python3', ['-B', '-c', pyScript], { cwd: REPO_ROOT, encoding: 'utf8' }));
+  assert.equal(cases.length, 45);
+  for (const { name, kind, card, item } of cases) {
+    const where = `${name} / ${kind}`;
+    const [shaped] = Shapes.questionItemsOf([item]);
+    const pack = QD.visibleDecisionPack(shaped);
+    assert.equal(pack?.cost ?? '', card, `网页和飞书的代价要一样：${where}`);
+    const whole = kind === 'decision' || kind === 'owner_asked';
+    assert.equal(pack?.evidence, whole ? '实测 3 次' : undefined, where);
+    if (!whole) assert.deepEqual(pack, card ? { cost: card } : null, where);
+    if (name.startsWith('只写在') || name.startsWith('决策包')) assert.equal(card, '手机入口会跟着往后推', where);
+  }
+
+  // 后端多给了也不放行：服务端和前端各自只留代价
+  const extra = { background: '背景', evidence: '依据', cost: '手机入口会跟着往后推', plan_url: 'https://docs.example.com/docx/1' };
+  for (const kind of ['deploy', 'other', undefined]) {
+    assert.deepEqual(Shapes.questionDecisionPackOf(extra, kind), { cost: extra.cost });
+    assert.deepEqual(QD.visibleDecisionPack({ id: 'q', kind, question: '？', options: [], decision_pack: extra }), { cost: extra.cost });
+  }
 });
 
 test('端到端 55+3 条真实边界用例（Python decision_pack → 服务端 questionItemsOf → 前端 visibleDecisionPack）：0 重复、0 多余展开', () => {

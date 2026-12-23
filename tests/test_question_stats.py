@@ -110,6 +110,8 @@ class QuestionStatsTest(unittest.TestCase):
         self.job(1, "2026-11-11", question_bounce={"reasons": ["small", "cost"], "how": "replaced"})
         self.job(2, "2026-11-11", question_bounce={"reasons": ["cost"], "how": "refused"})
         self.job(3, "2026-11-20", question_bounce={"reasons": ["small"], "how": "refused"})  # Outside the window.
+        self.job(4, "2026-11-11", question_bounce={"reasons": ["small", "cost"], "how": "skipped"})  # Never went back.
+        self.job(5, "2026-11-11", question_bounce={"reasons": ["small"]})  # No end on record.
         row = self.run_json("2026-11-11:2026-11-11")["windows"][0]
         seen = row["observed"]
         self.assertEqual((seen["decision"], seen["decision_answered"], seen["decision_picked"], seen["mark_no_cost"]), (2, 2, 1, 2))

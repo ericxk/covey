@@ -1681,10 +1681,11 @@ export function questionOptionSampleOf(v: unknown): QuestionOptionSample | undef
   return undefined;
 }
 
-/** v111：整形紧凑决策包；仅 decision / owner_asked 题放行，一档确认卡与普通追问一律返回 undefined */
+/** v111：整形紧凑决策包；decision / owner_asked 题整份放行，其他题只留不选推荐的代价（与飞书卡片同口径，见 decision_pack.extract） */
 export function questionDecisionPackOf(v: unknown, kind: QuestionKind | undefined): QuestionDecisionPack | undefined {
-  if (!kind || !DECISION_PACK_KINDS.has(kind) || !isObj(v)) return undefined;
-  const d: Record<string, unknown> = obj(v);
+  if (!isObj(v)) return undefined;
+  const all: Record<string, unknown> = obj(v);
+  const d: Record<string, unknown> = kind && DECISION_PACK_KINDS.has(kind) ? all : { cost: all.cost };
   const background: string = clipText(d.background, 240);
   const rawExpanded: string = background ? clipText(d.expanded_background, 2000) : '';
   const expandedBackground: string = rawExpanded && rawExpanded !== background ? rawExpanded : '';

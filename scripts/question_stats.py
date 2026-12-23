@@ -42,7 +42,7 @@ OTHER = "其他"
 # An option's 推荐 mark, as covey/core/look.py RECOMMENDED_MARK says it (tests/test_question_stats.py checks they agree): this
 # script runs where only python3 is, so it does not import covey. "不推荐" or "推荐方案 A" is not the mark.
 RECOMMENDED_MARK = re.compile(r"[（(]\s*(?:推荐|recommended)\s*[）)]", re.IGNORECASE)
-# What says the cost of not taking the recommended option, as covey/core/question_gate.py ``missing_cost`` reads it: the
+# What says the cost of not taking the recommended option, as covey/core/question_gate.py ``stated_cost`` reads it: the
 # question's own ``cost`` (its ``decision_pack``'s first), or the option's description with a phrase of CONSEQUENCE, neither
 # shorter than COST_MIN_CHARS. Copies tests/test_question_gate.py compares with the core's, on the same questions too.
 COST_MIN_CHARS = 6
@@ -154,11 +154,9 @@ def items(card: dict):
 
 def says_cost(question: dict, option: dict) -> bool:
     """Whether ``question`` says what not taking its recommended ``option`` costs, in its ``cost`` or that option's words."""
-    pack = question.get("decision_pack")
-    fields = [source.get("cost") for source in (pack, question) if isinstance(source, dict)]
-    field = next((text for text in fields if isinstance(text, str) and text.strip()), "")
+    fields = [source.get("cost") for source in (question.get("decision_pack"), question) if isinstance(source, dict)]
     words = str(option.get("description") or "")
-    return (len("".join(field.split())) >= COST_MIN_CHARS
+    return (any(isinstance(text, str) and len("".join(text.split())) >= COST_MIN_CHARS for text in fields)
             or (len("".join(words.split())) >= COST_MIN_CHARS and bool(CONSEQUENCE.search(words))))
 
 
@@ -313,7 +311,9 @@ def stats(all_cards: list[dict], jobs: list[dict], since: str, until: str, first
         "non_five_questions": non_five, "non_five_pct": share(non_five, total),
         "answered_option_count": answered_opt, "answered_picked_recommended": picked_opt,
         "answered_picked_recommended_pct": share(picked_opt, answered_opt),
+        # Those that went back, as ``plain_ask_stats`` counts them: not one skipped, nor one whose second run has no end on record.
         "card_bounces": {reason: sum(1 for job in window_jobs if isinstance(job.get(BOUNCE_FIELD), dict)
+                                     and job[BOUNCE_FIELD].get("how") not in (None, "", BOUNCE_SKIPPED)
                                      and reason in (job[BOUNCE_FIELD].get("reasons") or ())) for reason in CARD_REASONS},
         "plain_ask_detected": plain["detected"],
         "plain_ask_bounces": plain["bounces"],

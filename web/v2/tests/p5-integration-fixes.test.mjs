@@ -1537,3 +1537,52 @@ test('[缺陷 3d] 同一题卡多条失败记录：不论沿用原 op_id 还是�
   engine.dispose();
   store.dispose();
 });
+
+test('QuestionCard：不选推荐的代价不看题目类别，普通小题和一档确认题带了也显示，没带不占位', async (t) => {
+  const now = 1_700_000_000;
+  const cost = '手机入口会跟着往后推';
+  const store = new ViteEntityStore('light');
+  t.after(() => store.dispose());
+  store.applyBootstrap({
+    bot_id: 'bot_1',
+    generation: 'gen-q-cost',
+    head_seq: 1,
+    min_seq: 1,
+    bridge: { online: true, at: now },
+    desk_topics: [],
+    pending_questions: [
+      {
+        id: 'q_cost',
+        token: 'tok_cost',
+        topic_id: 't_1',
+        project_id: null,
+        title: '按哪种做',
+        status: 'open',
+        created_at: now,
+        rev: 1,
+        questions: [
+          { id: 'other', kind: 'other', question: '按哪种做？', options: [{ label: '甲（推荐）' }], decision_pack: { cost } },
+          { id: 'deploy', kind: 'deploy', question: '现在部署吗？', options: [{ label: '部署（推荐）' }], decision_pack: { cost } },
+          { id: 'bare', kind: 'other', question: '先做哪件？', options: [{ label: '甲（推荐）' }] },
+        ],
+      },
+    ],
+  });
+  store.flush();
+  const view = render(
+    React.createElement(
+      StoreProvider,
+      { store },
+      React.createElement(
+        FeatureWorkspaceProvider,
+        { hubClient: { async sendOp() { throw new Error('不该发送'); } } },
+        React.createElement(QuestionCard, { questionId: 'q_cost' }),
+      ),
+    ),
+  );
+  t.after(() => view.unmount());
+  const blocks = [...view.container.querySelectorAll('[data-sub-question]')].map((el) => el.textContent ?? '');
+  assert.equal(blocks.length, 3);
+  for (const text of blocks.slice(0, 2)) assert.ok(text.includes(`不选推荐的代价${cost}`), text);
+  assert.ok(!blocks[2].includes('不选推荐的代价'), blocks[2]);
+});

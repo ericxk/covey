@@ -64,10 +64,10 @@ export function isDecisionPackKind(kind: QuestionKind | undefined): boolean {
   return Boolean(kind && DECISION_PACK_KINDS.has(kind));
 }
 
-/** 仅高价值决策卡（decision / owner_asked）返回可见的紧凑决策包；普通一档确认与简单追问返回 null */
+/** 高价值决策卡（decision / owner_asked）返回整份可见的紧凑决策包；其他题只显示写明的不选推荐代价，和飞书卡片一致，没写返回 null */
 export function visibleDecisionPack(q: QuestionItem): QuestionDecisionPack | null {
-  if (!isDecisionPackKind(q.kind) || !q.decision_pack) return null;
-  const raw: QuestionDecisionPack = q.decision_pack;
+  if (!q.decision_pack) return null;
+  const raw: QuestionDecisionPack = isDecisionPackKind(q.kind) ? q.decision_pack : { cost: q.decision_pack.cost };
   const background: string = typeof raw.background === 'string' ? raw.background.trim() : '';
   const rawExpanded: string = background && typeof raw.expanded_background === 'string' ? raw.expanded_background.trim() : '';
   const expandedBackground: string = rawExpanded && rawExpanded !== background ? rawExpanded : '';

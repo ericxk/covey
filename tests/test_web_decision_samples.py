@@ -68,7 +68,7 @@ class DecisionPackTest(unittest.TestCase):
             with self.subTest(url=bad):
                 self.assertEqual(decision_pack.valid_plan_url(bad), "")
 
-    def test_only_decision_and_owner_asked_emit_decision_pack(self):
+    def test_only_decision_and_owner_asked_emit_the_whole_pack_and_the_others_their_cost(self):
         base = {
             "id": "q1",
             "question": "采用哪一版交互方案？",
@@ -92,12 +92,15 @@ class DecisionPackTest(unittest.TestCase):
                 self.assertEqual(pack["plan_url"], "https://docs.example.com/docx/plan123")
                 self.assertEqual(pack["plan_title"], "样张与决策包方案")
 
-        # Tier-1 confirmation cards, approval metadata, and simple follow-ups NEVER emit a decision pack.
-        for blocked in ("deploy", "delete", "spend", "send", "occupy", "other", "blocked"):
-            with self.subTest(kind=blocked):
-                self.assertIsNone(decision_pack.extract({**base, "kind": blocked}))
-        self.assertIsNone(decision_pack.extract({**base, "kind": "decision", "deploy": {"commits": ["abc"], "target": "prod"}}))
-        self.assertIsNone(decision_pack.extract({**base, "kind": "decision", "approval": {"target": "prod"}}))
+        # Tier-1 confirmation cards, approval metadata, and simple follow-ups emit only the cost written in its own field,
+        # which the Feishu card shows too, and nothing without one.
+        no_cost = {key: value for key, value in base.items() if key != "cost"}
+        for other in (*({"kind": kind} for kind in ("deploy", "delete", "spend", "send", "occupy", "other", "blocked")),
+                      {"kind": "decision", "deploy": {"commits": ["abc"], "target": "prod"}},
+                      {"kind": "decision", "approval": {"target": "prod"}}):
+            with self.subTest(other=other):
+                self.assertEqual(decision_pack.extract({**base, **other}), {"cost": "不选方案 A 对比需反复翻屏"})
+                self.assertIsNone(decision_pack.extract({**no_cost, **other}))
 
     def test_extracts_embedded_url_and_omits_missing_fields(self):
         q = {

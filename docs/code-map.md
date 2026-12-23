@@ -486,7 +486,7 @@
 | `core/criteria.py` | A topic's completion criteria (完成标准) |
 | `core/daily_briefing.py` | 群日报's files under <state>/daily-briefings/: what is read once at their edge and kept |
 | `core/danger_guard.py` | 本机高危命令拦截: four things a topic's own Harness does not do on this machine before the owner said yes, read from … |
-| `core/decision_pack.py` | Compact decision pack for high-value web question cards (`decision` and `owner_asked` only) |
+| `core/decision_pack.py` | Compact decision pack of a question card |
 | `core/defaults.py` | Product defaults, separate from provider-native default metadata |
 | `core/deliveries.py` | Supplements sent into a running task: one delivery record each |
 | `core/delivery_pipeline.py` | 交付进度: where the changes are between landing on main and being live on this machine's Bridge and web page, and … |
@@ -594,6 +594,7 @@
 | `core/path_probe.py` | What a path is, looked at with a bound on each look |
 | `core/paths.py` | Resolve service storage independently of the execution workspace |
 | `core/placement.py` | Where a turn's words go in the private chat: one table, the layout by the role |
+| `core/plan_link.py` | The `https://` link to a plan a question may carry |
 | `core/plugin_cache.py` | What the hot paths build from the plugin files, kept in memory and built again only when those files change |
 | `core/plugin_catalog.py` | Unified read-only plugin catalog projecting new plugins and legacy `core_hook` extensions |
 | `core/plugin_gateways.py` | Model gateways that enabled plugins contribute (`contributes.model_gateways`), read from the plugin files |

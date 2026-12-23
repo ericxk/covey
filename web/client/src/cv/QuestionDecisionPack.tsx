@@ -3,7 +3,7 @@ import { ExternalLink } from 'lucide-react';
 import type { QuestionDecisionPack as DecisionPackData } from '@shared/api.interface';
 import { TopicText } from './TopicChip';
 
-/** 仅在高价值决策卡（decision / owner_asked）选项上方展示的紧凑决策包摘要：
+/** 选项上方展示的紧凑决策包摘要（高价值决策卡 decision / owner_asked 各项都有，其他题只有不选代价一行）：
  *  按「背景 / 实测依据 / 不选代价 / 方案文档」展示已有字段，保留多行背景换行；
  *  完整展开文本统一由后端 expanded_background 给出，结合真实 DOM 溢出测量（useLayoutEffect + ResizeObserver）按需显示「展开全文 / 收起」。 */
 export const QuestionDecisionPack: React.FC<{

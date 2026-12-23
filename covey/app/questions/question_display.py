@@ -32,7 +32,7 @@ from covey.app.channels.plain_presenter import (
     render_question_prompt,
     resolve_plain_channel,
 )
-from covey.core import ask_kinds, card_limits
+from covey.core import ask_kinds, card_limits, decision_pack
 from covey.core.card_sequence import file_card, reserve
 from covey.core.checkpoint import QUESTION_ONLY_REPLY, checkpoint_reply_display, read_checkpoint
 from covey.core.locks import resource_lock
@@ -186,7 +186,10 @@ def owner_view(ctx, record):
                 continue
             pack = q.get("decision_pack") if isinstance(q.get("decision_pack"), dict) else {}
             for key in ("context", "background", "evidence", "cost"):
-                text_val = pack.get(key) if (key != "context" and isinstance(pack.get(key), str) and pack[key].strip()) else q.get(key)
+                if key == "cost":
+                    text_val = (decision_pack.extract(q) or {}).get("cost")  # The one the card shows, wherever it is written.
+                else:
+                    text_val = pack.get(key) if (key != "context" and isinstance(pack.get(key), str) and pack[key].strip()) else q.get(key)
                 if isinstance(text_val, str) and text_val.strip() and "T" in text_val:
                     slots.append(("field", idx, key, _escape_card_text(text_val)))
 

@@ -999,7 +999,7 @@ def _question_context_block(q: Mapping, compact: int = 0) -> tuple[dict | None, 
 
     bg_raw = _explicit_pack_field(q, pack, nested, "background")
     ev_raw = _explicit_pack_field(q, pack, nested, "evidence")
-    cost_raw = _explicit_pack_field(q, pack, nested, "cost")
+    cost_raw = pack.get("cost", "")  # The page shows the same, and the gate read the same.
     plan_url = str(pack.get("plan_url") or "")
     if not plan_url:
         for src in (nested, q):

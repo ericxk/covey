@@ -742,7 +742,7 @@ export interface QuestionOptionSample {
   elements_count?: number;
 }
 
-/** v111：仅对高价值决策卡（decision / owner_asked）下发的紧凑决策包摘要，缺哪项就不下发、不占空间 */
+/** v111：紧凑决策包摘要，缺哪项就不下发、不占空间：高价值决策卡（decision / owner_asked）下发各项，其他题只下发写明的 cost */
 export interface QuestionDecisionPack {
   /** 摘要背景（最多 240 字，保留段落换行，行首缩进与连续水平空白已压平） */
   background?: string;
@@ -772,7 +772,7 @@ export interface QuestionItem {
   must_owner?: boolean;
   /** v111：问题分类 */
   kind?: QuestionKind;
-  /** v111：仅 decision / owner_asked 题携带的紧凑决策包摘要 */
+  /** v111：紧凑决策包摘要；decision / owner_asked 以外的题只有 cost */
   decision_pack?: QuestionDecisionPack;
 }
 
