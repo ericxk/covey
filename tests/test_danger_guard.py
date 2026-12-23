@@ -747,7 +747,8 @@ class OptionAbbreviationAndEnvBypassTests(Places):
         for command in (
             f"python3 -c\"open('{self.user}/.codex/auth.json').read()\"",
             f"python3 -Bc\"open('{self.user}/.codex/auth.json').read()\"",
-            "node -e\"require('fs').readFileSync('~/.codex/auth.json')\"",
+            f"perl -we\"open(F, '{self.user}/.codex/auth.json')\"",
+            f"node -e \"require('fs').readFileSync('{self.user}/.codex/auth.json')\"",
         ):
             with self.subTest(command=command):
                 found = self.hit(command)
@@ -764,6 +765,19 @@ class OptionAbbreviationAndEnvBypassTests(Places):
             with self.subTest(command=command):
                 found = self.hit(command)
                 self.assertEqual(found.kind if found else None, guard.PUSH, command)
+
+    def test_env_clear_preserves_covey_approved(self):
+        for command, expected_approval in (
+            ('COVEY_APPROVED=q1 env -i git push --force origin main', 'q1'),
+            ('COVEY_APPROVED=q1 env - rm -rf ~', 'q1'),
+            ('export COVEY_APPROVED=q1; env -i git push --force origin main', 'q1'),
+            ('COVEY_APPROVED=q1 env -i COVEY_APPROVED=q2 git push --force origin main', 'q2'),
+            ('COVEY_APPROVED=q1 env -u COVEY_APPROVED git push --force origin main', ''),
+        ):
+            with self.subTest(command=command):
+                found = self.hit(command)
+                self.assertIsNotNone(found, command)
+                self.assertEqual(found.approval, expected_approval, command)
 
 
 if __name__ == '__main__':

@@ -621,27 +621,52 @@ class DeviceSecurityHardeningTest(ChannelCase):
             with self.subTest(env=env), self.assertRaisesRegex(access.Refused, "COVEY_TASK_DIR"):
                 access.turn_from_env(env)
 
-    def test_approval_rejects_negative_card_or_question_supplement(self):
+    def test_approval_allows_normal_consent_supplements_without_polarity_false_positives(self):
         turn = self.turn()
-        # Card-level negative supplement overrides positive choice.
-        tok1 = "b1b2c3d4e5f60718"
-        self.question(tok1)
-        path1 = self.state / "questions" / f"{tok1}.json"
-        rec1 = json.loads(path1.read_text())
-        rec1["supplement"] = "等等，先暂停别删"
-        path1.write_text(json.dumps(rec1, ensure_ascii=False))
-        with self.assertRaisesRegex(access.Refused, "补充了反对|暂缓"):
-            access.approval(turn, "wipe_build")
+        for idx, supplement in enumerate((
+            "部署完不用通知我",
+            "不错，上吧",
+            "同意，别忘了先备份",
+            "没问题，不需要额外审批",
+            "不用再确认了，直接推",
+        )):
+            with self.subTest(supplement=supplement):
+                tok = f"b{idx:015x}"
+                self.question(tok)
+                path = self.state / "questions" / f"{tok}.json"
+                rec = json.loads(path.read_text())
+                rec["supplement"] = supplement
+                rec["answers"]["wipe_build"]["supplement"] = supplement
+                path.write_text(json.dumps(rec, ensure_ascii=False))
+                got = access.approval(turn, f"{tok}-2")
+                self.assertEqual(got["question"], tok)
 
-        # Per-question negative supplement overrides positive choice.
-        tok2 = "c1b2c3d4e5f60718"
-        self.question(tok2)
-        path2 = self.state / "questions" / f"{tok2}.json"
-        rec2 = json.loads(path2.read_text())
-        rec2["answers"]["wipe_build"]["supplement"] = "不，先保留"
-        path2.write_text(json.dumps(rec2, ensure_ascii=False))
-        with self.assertRaisesRegex(access.Refused, "补充了反对|暂缓"):
-            access.approval(turn, f"{tok2}-2")
+    def test_approval_checks_only_latest_answered_card_and_never_falls_back_to_older_yes(self):
+        turn = self.turn()
+        # Old card (t=100) approved, newer card (t=200) explicitly declined / skipped / feedback / non-owner -> refused!
+        for case, patch_new in (
+            ("declined", lambda r: r["answers"]["wipe_build"].__setitem__("answers", ["先不删"])),
+            ("skipped", lambda r: r["answers"]["wipe_build"].__setitem__("answers", ["用户选择不回答此题（不表示同意或授权）"])),
+            ("feedback", lambda r: r.__setitem__("response_kind", "feedback")),
+            ("non_owner", lambda r: r.__setitem__("answer_by", {"party": "lead", "channel": "tool"})),
+        ):
+            with self.subTest(case=case):
+                qdir = self.state / "questions"
+                if qdir.exists():
+                    for p in qdir.glob("*.json"):
+                        p.unlink()
+                old_tok, new_tok = "a" * 16, "b" * 16
+                self.question(old_tok)
+                self.question(new_tok)
+                for tok, at in ((old_tok, 100.0), (new_tok, 200.0)):
+                    p = qdir / f"{tok}.json"
+                    rec = json.loads(p.read_text())
+                    rec["answered_at"] = at
+                    if tok == new_tok:
+                        patch_new(rec)
+                    p.write_text(json.dumps(rec, ensure_ascii=False))
+                with self.assertRaises(access.Refused):
+                    access.approval(turn, "wipe_build")
 
     def test_device_danger_catches_env_dash_combined_flags_and_gnu_long_option_prefixes(self):
         for argv in (

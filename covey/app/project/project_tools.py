@@ -588,19 +588,19 @@ def project_topic_send(env, request):
         row, head = claim_approval(env, pid, request, topic, words)
     except ValueError as exc:
         return reply(False, f"没有转：{exc}", refused="approval")
-    if topic not in (record.get("threads") or ()):
-        refused = take_in(env, chat, pid, topic, request.args.get("text"))
-        if refused:
-            if row is not None:
-                project_approvals.release(env.state_dir, pid, row["id"], request=req_id)
-            return reply(False, refused)
-    args = {"topic": topic, "text": unforged(with_rework(request.args.get("text"), new) if new else request.args.get("text")), "note": unforged(request.args.get("note")),
-            "delivery": delivery, "attachments": request.args.get("attachments"), "memory": request.args.get("memory"),
-            **({"_reuse": reuse} if reuse else {}),
-            **({APPROVAL: head} if head else {})}
-    asked = criteria.guard_asked(env.state_dir, topic)
-    unasked = ask_check(env, new) if new and new.guard else ""
     try:
+        if topic not in (record.get("threads") or ()):
+            refused = take_in(env, chat, pid, topic, request.args.get("text"))
+            if refused:
+                if row is not None:
+                    project_approvals.release(env.state_dir, pid, row["id"], request=req_id)
+                return reply(False, refused)
+        args = {"topic": topic, "text": unforged(with_rework(request.args.get("text"), new) if new else request.args.get("text")), "note": unforged(request.args.get("note")),
+                "delivery": delivery, "attachments": request.args.get("attachments"), "memory": request.args.get("memory"),
+                **({"_reuse": reuse} if reuse else {}),
+                **({APPROVAL: head} if head else {})}
+        asked = criteria.guard_asked(env.state_dir, topic)
+        unasked = ask_check(env, new) if new and new.guard else ""
         answer = butler_topics.topic_send(env, dataclasses.replace(request, args=args))
     except Exception:
         if row is not None:

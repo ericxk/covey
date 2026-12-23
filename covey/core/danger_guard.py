@@ -836,6 +836,11 @@ class _Walk:
         exported = {} if parsed.clear_env else dict(shell.exported)
         variables = dict(shell.variables)
         child_assigned = {} if parsed.clear_env else dict(assigned)
+        if parsed.clear_env:
+            if APPROVED in shell.exported:
+                exported[APPROVED] = shell.exported[APPROVED]
+            if APPROVED in assigned:
+                child_assigned[APPROVED] = assigned[APPROVED]
         for key in parsed.unsets:
             exported.pop(key, None)
             child_assigned.pop(key, None)

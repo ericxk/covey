@@ -159,7 +159,12 @@ def _item(row) -> dict | None:
             "topics": list(dict.fromkeys(topic for topic in (clean(each, 64) for each in row.get("topics") or ()
                                                               if isinstance(each, str)) if topic))[:TOPICS],
             "waiting_since": since if isinstance(since, (int, float)) and not isinstance(since, bool) else 0,
-            "stage": row["stage"] if row.get("stage") in STAGES else ""}
+            "stage": row["stage"] if row.get("stage") in STAGES else "",
+            "verify_pending": row.get("verify_pending") is True,
+            "deployed_topics": list(dict.fromkeys(
+                topic for topic in (clean(each, 64) for each in row.get("deployed_topics") or ()
+                                    if isinstance(each, str)) if topic
+            ))[:TOPICS + 1]}
 
 
 NO_TITLE = f"新加的条目要写 title（不超过 {SHORT} 字的短标题，网页上就用它叫这一条）"
@@ -202,8 +207,8 @@ def stored(item) -> dict:
     """``item`` as the record keeps it: the optional fields only when they say something (a record stays as before for an
     item that has none; an older release reads it the same)."""
     return {key: value for key, value in item.items()
-            if not (key in ("title", "topics", "done_at", "waiting_since", "stage") and not value
-                    or key == "waiting_on" and value is None)}
+            if not (key in ("title", "topics", "done_at", "waiting_since", "stage", "verify_pending", "deployed_topics")
+                    and not value or key == "waiting_on" and value is None)}
 
 
 def items(record) -> list:
@@ -374,11 +379,20 @@ def _resolve_topic_ref(state_dir: Path, ref: str, chat_id: str, topics_mod) -> t
     return token, topics_mod.topic_label(state_dir, token) or token[:8]
 
 
+VERIFY_GUIDE = (
+    "另开一个独立验收话题（用 project_topic_start，在任务说明里写明只看不改、实测通过后在最新检查点写 acceptance.passed=true）"
+)
+
+
 def _check_verifier_checkpoint(state_dir: Path, topic_id: str, label: str, jobs_mod, checkpoint_mod) -> str:
-    """Return '' when ``topic_id``'s latest checkpoint explicitly records ``acceptance.passed is True``; else why not."""
+    """Return '' when ``topic_id``'s latest turn finished cleanly (``status == 'done'``) and its checkpoint explicitly
+    records ``acceptance.passed is True``; else why not."""
     latest = next(jobs_mod.topic_turns(state_dir, topic_id), None)
     if latest is None:
         return f"{label} 尚无任务记录"
+    turn_status = str(latest.get("status") or "").strip()
+    if turn_status != "done":
+        return f"{label} 最新轮次尚未正常完成（当前状态：{turn_status or '未知'}）"
     cp_raw = str(latest.get("checkpoint_path") or "").strip()
     if cp_raw:
         cp_path = Path(cp_raw)
@@ -399,19 +413,22 @@ def _check_verifier_checkpoint(state_dir: Path, topic_id: str, label: str, jobs_
     return f"{label} 最新检查点 acceptance.passed 不是布尔值 true"
 
 
-def deployed_verifications(state_dir, record, rows) -> dict[str, str]:
-    """Pre-check ``deployed -> done`` transitions against unified state routing (file and DB modes, read outside lock).
+def deployed_verifications(state_dir, record, rows) -> dict[str, dict]:
+    """Pre-check ``deployed -> done`` (and pending-verification) transitions against unified state routing (file and DB
+    modes, read outside lock).
 
-    Returns ``{item_id: reason}`` for every item transitioning from ``stage == 'deployed'`` to ``state == 'done'``:
-    ``''`` when an independent verification topic distinct from the main delivery topic records
-    ``acceptance.passed is True`` in its latest checkpoint; otherwise a clear Chinese refusal naming what is missing
-    and how to satisfy it.
+    Returns ``{item_id: {reason, verifier, delivery_topic}}`` for every item needing verification before ``done``:
+    ``reason == ''`` when the item names a main delivery ``topic`` and THIS call's ``topics`` or ``evidence`` cites an
+    in-project independent verification topic whose latest turn finished (``status == 'done'``) with
+    ``acceptance.passed is True``; otherwise ``reason`` names what is missing and how to satisfy it.
     """
     from covey.core import checkpoint as checkpoint_mod, jobs as jobs_mod, topics as topics_mod
 
     state = Path(state_dir)
     prior = {item["id"]: item for item in items(record)}
     merged: dict[str, dict] = {}
+    call_topics: dict[str, list[str]] = {}
+    call_evidence: dict[str, str] = {}
     for row in rows or ():
         if not isinstance(row, dict):
             continue
@@ -423,26 +440,41 @@ def deployed_verifications(state_dir, record, rows) -> dict[str, str]:
             eff["topic"] = clean(row.get("topic"), 64)
         if "topics" in row:
             given = row.get("topics") if isinstance(row.get("topics"), list) else [row.get("topics")] if row.get("topics") else []
-            eff["topics"] = list(dict.fromkeys(clean(each, 64) for each in given if clean(each, 64)))
+            parsed = list(dict.fromkeys(clean(each, 64) for each in given if clean(each, 64)))
+            eff["topics"] = parsed
+            call_topics[item_id] = parsed
         if "evidence" in row:
-            eff["evidence"] = clean(row.get("evidence"))
+            ev = clean(row.get("evidence"))
+            eff["evidence"] = ev
+            call_evidence[item_id] = ev
         if "state" in row and row.get("state") in STATES:
             eff["state"] = row["state"]
 
     lead_topic = str(record.get("lead_topic_id") or "").strip()
     project_threads = {t for t in (record.get("threads") or ()) if isinstance(t, str) and t}
     chat_id = str(record.get("chat_id") or "").strip()
-    results: dict[str, str] = {}
+    results: dict[str, dict] = {}
     for item_id, eff in merged.items():
         was = prior[item_id]
-        if was["stage"] != STAGE_DEPLOYED or was["state"] == DONE or eff["state"] != DONE:
+        needs_verify = was["stage"] == STAGE_DEPLOYED or was["verify_pending"]
+        if not needs_verify or was["state"] == DONE or eff["state"] != DONE:
             continue
         delivery_topics = set()
-        for raw_delivery in (was["topic"], eff["topic"]):
+        for raw_delivery in (was["topic"], eff["topic"], *was["deployed_topics"]):
             dtid, _ = _resolve_topic_ref(state, raw_delivery, chat_id, topics_mod)
             if dtid:
                 delivery_topics.add(dtid)
-        raw_refs = list(eff["topics"]) + [f"T{num}" for num in TOPIC_REF.findall(eff["evidence"])]
+        if not delivery_topics:
+            results[item_id] = {
+                "reason": (
+                    f"{item_id} 从「已上线待核实」标 done 前须先写明主交付话题（topic），否则无法核对验收是否独立："
+                    f"请先在 topic 里填清主交付话题，再{VERIFY_GUIDE}，在本次 topics 或 evidence 中引用该验收话题的 T 号标 done"
+                ),
+                "verifier": "",
+                "delivery_topic": was["topic"],
+            }
+            continue
+        raw_refs = list(call_topics.get(item_id, ())) + [f"T{num}" for num in TOPIC_REF.findall(call_evidence.get(item_id, ""))]
         candidates: list[tuple[str, str]] = []
         seen_ids: set[str] = set()
         self_refs, lead_refs, outside_refs, missing_refs = [], [], [], []
@@ -460,7 +492,7 @@ def deployed_verifications(state_dir, record, rows) -> dict[str, str]:
                 if label not in lead_refs:
                     lead_refs.append(label)
                 continue
-            if project_threads and tid not in project_threads:
+            if tid not in project_threads:
                 if label not in outside_refs:
                     outside_refs.append(label)
                 continue
@@ -469,51 +501,51 @@ def deployed_verifications(state_dir, record, rows) -> dict[str, str]:
                 candidates.append((tid, label))
         if not candidates:
             if outside_refs:
-                results[item_id] = (
+                reason = (
                     f"{item_id} 从「已上线待核实」标 done 引用的话题（{'、'.join(outside_refs)}）不在本专项里，"
-                    "不能作为独立验收话题：请改引本专项内与主交付话题不同的独立只读验收话题（project_topic_start 带 readonly=true），"
-                    "并在其最新检查点写 acceptance.passed=true"
+                    f"不能作为独立验收话题：请在本专项内{VERIFY_GUIDE}，并在本次 topics 或 evidence 中引用该验收话题的 T 号"
                 )
             elif missing_refs:
-                results[item_id] = (
+                reason = (
                     f"{item_id} 从「已上线待核实」标 done 引用的验收话题（{'、'.join(missing_refs)}）不存在："
-                    "请先用 project_topic_start（readonly=true）另开本专项的独立只读验收话题，"
-                    "实测通过并在最新检查点写 acceptance.passed=true 后再引用其 T 号标 done"
+                    f"请{VERIFY_GUIDE}，并在本次 topics 或 evidence 中引用该验收话题的 T 号再标 done"
                 )
             elif self_refs:
-                results[item_id] = (
+                reason = (
                     f"{item_id} 从「已上线待核实」标 done 不能由主交付话题（{'、'.join(self_refs)}）自验："
-                    "请用 project_topic_start（readonly=true）另开独立只读验收话题，"
-                    "实测通过并在最新检查点写 acceptance.passed=true 后，在 topics 或 evidence 中引用该验收话题的 T 号再标 done"
+                    f"请{VERIFY_GUIDE}，并在本次 topics 或 evidence 中引用该验收话题的 T 号再标 done"
                 )
             elif lead_refs:
-                results[item_id] = (
+                reason = (
                     f"{item_id} 从「已上线待核实」标 done 不能由负责人话题自验："
-                    "请用 project_topic_start（readonly=true）另开独立只读验收话题，"
-                    "实测通过并在最新检查点写 acceptance.passed=true 后再引用其 T 号标 done"
+                    f"请{VERIFY_GUIDE}，并在本次 topics 或 evidence 中引用该验收话题的 T 号再标 done"
                 )
             else:
-                results[item_id] = (
-                    f"{item_id} 从「已上线待核实」标 done 须引用与主交付话题不同的独立验收话题："
-                    "请用 project_topic_start（readonly=true）另开独立只读验收话题，"
-                    "实测通过并在最新检查点写 acceptance.passed=true 后，在 topics 或 evidence 中写上该验收话题的 T 号"
+                reason = (
+                    f"{item_id} 从「已上线待核实」标 done 须在本次调用中引用与主交付话题不同的独立验收话题："
+                    f"请{VERIFY_GUIDE}，并在本次 topics 或 evidence 中写上该验收话题的 T 号"
                 )
+            results[item_id] = {"reason": reason, "verifier": "", "delivery_topic": was["topic"]}
             continue
         reasons = []
-        passed = False
+        passed_tid = ""
         for tid, label in candidates:
             why = _check_verifier_checkpoint(state, tid, label, jobs_mod, checkpoint_mod)
             if not why:
-                passed = True
+                passed_tid = tid
                 break
             reasons.append(why)
-        if passed:
-            results[item_id] = ""
+        if passed_tid:
+            results[item_id] = {"reason": "", "verifier": passed_tid, "delivery_topic": was["topic"]}
         else:
-            results[item_id] = (
-                f"{item_id} 从「已上线待核实」标 done 未通过独立验收校验（{'；'.join(reasons)}）："
-                '请让独立只读验收话题实测确认后用 covey checkpoint set \'{"acceptance":{"passed":true}}\' 写明，再标 done'
-            )
+            results[item_id] = {
+                "reason": (
+                    f"{item_id} 从「已上线待核实」标 done 未通过独立验收校验（{'；'.join(reasons)}）："
+                    '请让独立验收话题正常完成实测后用 covey checkpoint set \'{"acceptance":{"passed":true}}\' 写明，再标 done'
+                ),
+                "verifier": "",
+                "delivery_topic": was["topic"],
+            }
     return results
 
 
@@ -564,7 +596,8 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
             item_id = f"c{number}"
             item = by_id[item_id] = {"id": item_id, "criterion": "", "topic": "", "needs": [], "evidence": "", "gap": "",
                                      "state": OPEN, "at": stamp, "job": clean(job, 120), "title": "", "waiting_on": None,
-                                     "done_at": 0, "topics": [], "waiting_since": 0, "stage": ""}
+                                     "done_at": 0, "topics": [], "waiting_since": 0, "stage": "",
+                                     "verify_pending": False, "deployed_topics": []}
             order.append(item_id)
         for key in ("criterion", "evidence", "gap"):
             if key in row:
@@ -622,13 +655,31 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
         if item["state"] == DONE and not kept_done and not checkable(item["evidence"]):
             problems.append(NO_PROOF.format(item=item_id))
         was = prior.get(item_id)
-        if (verifications is not None and was is not None and was["stage"] == STAGE_DEPLOYED
-                and before.get(item_id) != DONE and item["state"] == DONE):
-            why = verifications.get(item_id)
-            if why is None:
+        needs_verify = was is not None and (was["stage"] == STAGE_DEPLOYED or was["verify_pending"])
+        if verifications is not None and needs_verify and before.get(item_id) != DONE and item["state"] == DONE:
+            entry = verifications.get(item_id)
+            if entry is None:
                 problems.append(f"{item_id} 从「已上线待核实」标 done 缺少独立验收核验结果")
-            elif why:
-                problems.append(why)
+            elif isinstance(entry, str):
+                if entry:
+                    problems.append(entry)
+            else:
+                why = str(entry.get("reason") or "")
+                if why:
+                    problems.append(why)
+                else:
+                    verifier = str(entry.get("verifier") or "")
+                    snapshot_topic = str(entry.get("delivery_topic") or "")
+                    live_delivery = {t for t in (was["topic"], item["topic"], *was["deployed_topics"]) if t}
+                    live_threads = {t for t in (record.get("threads") or ()) if isinstance(t, str) and t}
+                    if not live_delivery:
+                        problems.append(f"{item_id} 缺少主交付话题（topic），无法核对验收是否独立")
+                    elif verifier in live_delivery:
+                        problems.append(f"{item_id} 的主交付话题已变更为验收话题，不能自验，请重新核对后再标 done")
+                    elif was["topic"] != snapshot_topic:
+                        problems.append(f"{item_id} 的主交付话题在核验期间被并发修改，请重新调用一次 project_checklist 核验后再标 done")
+                    elif verifier not in live_threads:
+                        problems.append(f"{item_id} 引用的验收话题已不在本专项里，请重新核对后再标 done")
         if item["state"] == BLOCKED and not (item["needs"] or item["gap"]):
             problems.append(f"{item_id} 标 blocked 要写卡在哪（needs 或 gap）")
         if item["state"] == DROPPED and not item["gap"]:
@@ -641,6 +692,23 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
         # 已上线待核实 only means something while the item is not met: done or dropped ends it.
         if item["state"] in MET:
             item["stage"] = ""
+            item["verify_pending"] = False
+            item["deployed_topics"] = []
+        else:
+            was_deployed = was is not None and was["stage"] == STAGE_DEPLOYED
+            was_pending = was is not None and was["verify_pending"]
+            if item["stage"] == STAGE_DEPLOYED:
+                item["verify_pending"] = False
+            elif was_deployed or was_pending:
+                item["verify_pending"] = True
+            if item["stage"] == STAGE_DEPLOYED or item["verify_pending"]:
+                tracked = list(item["deployed_topics"])
+                for candidate_topic in (was["topic"] if was is not None else "", item["topic"]):
+                    if candidate_topic and candidate_topic not in tracked:
+                        tracked.append(candidate_topic)
+                item["deployed_topics"] = tracked[:TOPICS + 1]
+            else:
+                item["deployed_topics"] = []
         # 完成时间: when it turns done (kept while it stays done), none once it turns back.
         if item["state"] == DONE:
             if before.get(item_id) != DONE:

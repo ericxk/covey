@@ -666,8 +666,14 @@ def approval(turn: Turn, given, local=False) -> dict:
         raise Refused("不在话题的任务里，核对不了用户的回答" + ("" if local else "；要在设备上做这件事，请用户自己 ssh 过去"))
     entry = QUESTION_ENTRY.fullmatch(given)
     token = entry.group(1) if entry else given if QUESTION_TOKEN.fullmatch(given) else ""
+    records = _approval_records(turn, given, token, "COVEY_APPROVED=" if local else "--approved ")
+    if not token:
+        # Check ONLY the latest answered/set-aside card for this question id: never fall back to an older card's "yes"
+        # when a newer card declined, skipped, gave feedback only, or was answered by someone other than the owner.
+        acted = [rec for rec in records if rec.get("status") in ("answered", "set_aside")]
+        records = acted[:1] if acted else records[:1]
     why = ""
-    for record in _approval_records(turn, given, token, "COVEY_APPROVED=" if local else "--approved "):
+    for record in records:
         questions = [q for q in record.get("questions") or () if isinstance(q, dict)]
         if entry:
             index = int(entry.group(2))
@@ -683,18 +689,9 @@ def approval(turn: Turn, given, local=False) -> dict:
         elif str(record.get("response_kind") or "answer") != "answer" or by.get("channel") == "auto":
             why = why or f"用户没有亲自答「{given}」（只写了补充说明、交给你定、点了不处理，或是夜间自动推进答的），不能放行"
         else:
-            card_sup = str(record.get("supplement") or "").strip()
-            if card_sup and ask_kinds.polarity(card_sup) == "no":
-                why = why or f"用户对「{given}」补充了反对/暂缓意见（{redact(card_sup)[:APPROVAL_SAID]}），不能放行"
-                continue
-            answers_map = record.get("answers") if isinstance(record.get("answers"), dict) else {}
             for index, question in chosen:
                 words = _answered(record, question)
-                q_entry = answers_map.get(str(question.get("id") or ""))
-                q_sup = str(q_entry.get("supplement") or "").strip() if isinstance(q_entry, dict) else ""
-                if q_sup and ask_kinds.polarity(q_sup) == "no":
-                    why = why or f"用户对「{given}」补充了反对/暂缓意见（{redact(q_sup)[:APPROVAL_SAID]}），不能放行"
-                elif words and _declined(question, words):
+                if words and _declined(question, words):
                     why = why or f"用户对「{given}」答的是不同意（{redact(' / '.join(words))[:APPROVAL_SAID]}），不能放行"
                 elif words:
                     return {"answer": given, "question": str(record.get("token") or token), "index": index,

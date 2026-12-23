@@ -27,7 +27,7 @@ from support.records import write_topic
 from support.state_db import db_home, file_home
 from test_project_lead import CHAT, LEAD, NOW, PID, ToolsCase
 
-from covey.app.project import project_tools
+from covey.app.project import project_approvals, project_tools
 from covey.backends.codex.bridge import CodexBackend
 from covey.core import (
     board_read,
@@ -265,6 +265,110 @@ class ChecklistDeployedVerifyGateTest(unittest.TestCase):
         self.assertEqual(done_item2["state"], project_checklist.DONE)
         self.assertEqual(done_item2["stage"], "")
 
+        # 9. Empty main delivery topic (e.g. opened via item= which populates topics only) MUST be refused.
+        no_main = copy.deepcopy(record)
+        no_main["checklist"]["items"][0]["topic"] = ""
+        no_main["checklist"]["items"][0]["topics"] = [DELIVERY]
+        with self.assertRaises(ValueError) as ctx_no_main:
+            project_checklist.apply(
+                no_main,
+                [{"id": "c1", "state": "done", "evidence": f"{delivery_label} 自验通过 18/18"}],
+                state_dir=state,
+                now=NOW + 2,
+            )
+        self.assertIn("主交付话题", str(ctx_no_main.exception))
+        self.assertNotIn("readonly=true", str(ctx_no_main.exception))
+
+        # 10. Pre-existing topics on the item are NOT inherited as verifier refs unless passed in THIS call.
+        pre_attached = copy.deepcopy(record)
+        pre_attached["checklist"]["items"][0]["topics"] = [VERIFIER]
+        with self.assertRaises(ValueError) as ctx_inherit:
+            project_checklist.apply(
+                pre_attached,
+                [{"id": "c1", "state": "done", "evidence": "线上实测抽检 18/18 通过"}],
+                state_dir=state,
+                now=NOW + 2,
+            )
+        self.assertIn("独立验收话题", str(ctx_inherit.exception))
+        self.assertNotIn("readonly=true", str(ctx_inherit.exception))
+
+        # 11. Empty project threads refuses any cited verifier topic as outside the project.
+        empty_threads = copy.deepcopy(record)
+        empty_threads["threads"] = []
+        with self.assertRaisesRegex(ValueError, "不在本专项"):
+            project_checklist.apply(
+                empty_threads,
+                [{"id": "c1", "state": "done", "evidence": f"{verify_label} 验收通过 18/18"}],
+                state_dir=state,
+                now=NOW + 2,
+            )
+
+        # 12. Verifier latest turn must have status == 'done' (running or failed turn with passed=True is refused).
+        for bad_status, jid in (("running", 5), ("failed", 6)):
+            _seed_turn(state, VERIFIER, jid, status=bad_status, acceptance={"passed": True})
+            with self.assertRaisesRegex(ValueError, "尚未正常完成|未正常完成"):
+                project_checklist.apply(
+                    copy.deepcopy(record),
+                    [{"id": "c1", "state": "done", "evidence": f"{verify_label} 验收通过 18/18"}],
+                    state_dir=state,
+                    now=NOW + 2,
+                )
+        _seed_turn(state, VERIFIER, 7, status="done", acceptance={"passed": True})
+
+        # 13. Two-call bypass: clearing stage=none in call 1 leaves verify_pending so call 2 still requires verification.
+        two_step = copy.deepcopy(record)
+        project_checklist.apply(two_step, [{"id": "c1", "stage": "none"}], state_dir=state, now=NOW + 2)
+        self.assertEqual(project_checklist.items(two_step)[0]["stage"], "")
+        with self.assertRaisesRegex(ValueError, "独立验收话题"):
+            project_checklist.apply(
+                two_step,
+                [{"id": "c1", "state": "done", "evidence": "线上抽检 18/18 通过"}],
+                state_dir=state,
+                now=NOW + 3,
+            )
+        # Satisfying with real independent verifier clears verify_pending and succeeds.
+        project_checklist.apply(
+            two_step,
+            [{"id": "c1", "state": "done", "evidence": f"{verify_label} 独立实测通过 18/18"}],
+            state_dir=state,
+            now=NOW + 4,
+        )
+        self.assertEqual(project_checklist.items(two_step)[0]["state"], project_checklist.DONE)
+        self.assertNotIn("verify_pending", two_step["checklist"]["items"][0])
+
+        # 14. Two-call bypass: swapping topic in call 1 does NOT allow citing original delivery topic in call 2.
+        swap_two = copy.deepcopy(record)
+        other_in_proj = "d" * 32
+        _seed_topic(state, other_in_proj, 13, "另一成员话题")
+        swap_two["threads"] = [DELIVERY, VERIFIER, other_in_proj]
+        project_checklist.apply(swap_two, [{"id": "c1", "topic": other_in_proj}], state_dir=state, now=NOW + 2)
+        with self.assertRaisesRegex(ValueError, "主交付话题"):
+            project_checklist.apply(
+                swap_two,
+                [{"id": "c1", "state": "done", "evidence": f"{delivery_label} 自验通过 18/18"}],
+                state_dir=state,
+                now=NOW + 3,
+            )
+
+        # 15. Concurrent in-lock mutation: topic rewritten to verifier after pre-check is caught inside apply().
+        raced = copy.deepcopy(record)
+        rows = [{"id": "c1", "state": "done", "evidence": f"{verify_label} 验收通过 18/18"}]
+        prechecked = project_checklist.deployed_verifications(state, raced, rows)
+        raced["checklist"]["items"][0]["topic"] = VERIFIER
+        with self.assertRaisesRegex(ValueError, "主交付话题"):
+            project_checklist.apply(raced, rows, verifications=prechecked, now=NOW + 3)
+
+        # 16. Refusal wording never advertises removed readonly=true parameter.
+        for bad_row in (
+            {"id": "c1", "state": "done", "evidence": "线上抽检 18/18"},
+            {"id": "c1", "state": "done", "evidence": f"{delivery_label} 自验 18/18"},
+            {"id": "c1", "state": "done", "evidence": f"{outside_label} 外专项 18/18"},
+            {"id": "c1", "state": "done", "evidence": "T9999 不存在 18/18"},
+        ):
+            with self.assertRaises(ValueError) as caught:
+                project_checklist.apply(copy.deepcopy(record), [bad_row], state_dir=state, now=NOW + 2)
+            self.assertNotIn("readonly=true", str(caught.exception))
+
     def test_deployed_to_done_rules_in_file_mode(self):
         self._assert_deployed_to_done_rules("file")
 
@@ -278,15 +382,15 @@ class ChecklistToolDeployedGateTest(ToolsCase):
         mock.patch.dict(os.environ, COLLAB).start()
         self.addCleanup(mock.patch.stopall)
 
-    def _member(self, req: str, title: str, *, readonly: bool = True) -> tuple[str, str]:
+    def _member(self, req: str, title: str, **extra) -> tuple[str, str]:
         ans = self.tool(
             "project_topic_start",
             request_id=req,
             title=title,
             prompt=title,
             workspace="project",
-            readonly=readonly,
             why="验证",
+            **extra,
         )
         self.assertTrue(ans["ok"], ans)
         return ans["data"]["topic_id"], ans["data"]["label"]
@@ -351,6 +455,58 @@ class ChecklistToolDeployedGateTest(ToolsCase):
         self.assertFalse(refused["ok"])
         self.assertTrue(refused["data"].get("waiting"))
         self.assertNotIn(external, self.reload().get("threads") or ())
+
+    def test_item_dispatched_topic_cannot_self_verify_when_main_topic_empty(self):
+        opened = self.tool(
+            "project_checklist",
+            items=[{"title": "接口上线", "criterion": "线上接口无回退"}],
+        )
+        self.assertTrue(opened["ok"], opened)
+        delivery_id, delivery_label = self._member("dev_item", "交付实现", item="c1")
+        _seed_turn(self.state, delivery_id, 20, status="done", acceptance={"passed": True})
+        dep = self.tool("project_checklist", items=[{"id": "c1", "stage": "deployed", "evidence": "提交 abc1234 已部署"}])
+        self.assertTrue(dep["ok"], dep)
+        bad = self.tool("project_checklist", items=[{"id": "c1", "state": "done", "evidence": f"{delivery_label} 自验通过 18/18"}])
+        self.assertFalse(bad["ok"])
+        self.assertIn("主交付话题", bad["text"])
+        self.assertNotIn("readonly=true", bad["text"])
+        self.assertEqual(project_checklist.items(self.reload())[0]["state"], "open")
+
+    def test_project_topic_send_releases_approval_when_take_in_raises(self):
+        external = "f" * 32
+        ext_label = _seed_topic(self.state, external, 78, "外部待收话题")
+
+        def add_approval(data):
+            data["approvals"] = [{
+                "id": "A1",
+                "kind": "deploy",
+                "token": "tok_a1",
+                "item": "deploy_it",
+                "answer": "部署吧",
+                "commits": ["abc1234"],
+                "topics": [external],
+                "target": "本机服务",
+                "asked_at": NOW - 60,
+                "approved_at": NOW - 30,
+                "by": {"party": "owner", "channel": "card"},
+                "expires_at": NOW + 3600,
+                "revoked_at": 0,
+                "state": project_approvals.ACTIVE,
+                "used_by": None,
+            }]
+        projects.update(self.state, PID, add_approval)
+
+        with mock.patch.object(project_tools, "take_in", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.tool(
+                    "project_topic_send",
+                    request_id="ap_err_1",
+                    thread=ext_label,
+                    text="把提交 abc1234 部署到本机服务",
+                    approval="A1",
+                )
+        row = project_approvals.rows(self.reload())[0]
+        self.assertEqual(project_approvals.state_of(row, now=NOW), project_approvals.ACTIVE)
 
 
 class UniversalSafetyAndStabilityFixesTest(unittest.TestCase):
